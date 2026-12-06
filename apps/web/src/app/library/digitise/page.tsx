@@ -8,7 +8,7 @@ import {
   ArrowLeft, CassetteTape, Check, Disc, Disc3, Gift, Lock, Minus, Package, Plus, Recycle, RotateCcw, Sparkles, Truck, Usb, Wand2,
 } from 'lucide-react';
 import { hasRole } from '@/lib/roles';
-import { DIGITISE_DRAFT_KEY as DRAFT_KEY, formatMoney, type DigitiseCounts, type DigitiseDraft } from '@/lib/digitisation';
+import { DIGITISE_DRAFT_KEY as DRAFT_KEY, formatMoney, policySlug, type DigitiseCounts, type DigitiseDraft } from '@/lib/digitisation';
 
 // "Digitise your records" - the public configurator of the digitisation
 // service (docs/plans/digitisation-service.md, slice 2). Anyone may build a
@@ -25,6 +25,10 @@ const GET_OFFER = gql`
       rules { discountTiers { minItems percent } }
     }
   }
+`;
+
+const GET_POLICIES = gql`
+  query DigitisationPolicies { digitisationPolicies { id kind title } }
 `;
 
 const GET_QUOTE = gql`
@@ -108,6 +112,8 @@ export default function DigitisePage() {
   const { data: session, status } = useSession();
   const isAdmin = hasRole((session as any)?.roles, 'ADMIN');
   const { data: offerData, loading: offerLoading, error: offerError } = useQuery(GET_OFFER);
+  const { data: policyData } = useQuery(GET_POLICIES);
+  const policies: any[] = policyData?.digitisationPolicies ?? [];
   const offer = offerData?.digitisationOffer;
 
   const [draft, setDraft] = useState<DigitiseDraft | null>(null);
@@ -396,6 +402,15 @@ export default function DigitisePage() {
               </details>
             ))}
           </div>
+          {policies.length > 0 && (
+            <nav className="mt-6 flex flex-wrap gap-x-5 gap-y-2 text-sm" aria-label="Terms and policies">
+              {policies.map((policy) => (
+                <Link key={policy.id} href={`/library/digitise/policies/${policySlug(policy.kind)}`} className="text-primary-700 hover:underline">
+                  {policy.title}
+                </Link>
+              ))}
+            </nav>
+          )}
         </div>
       </section>
     </main>

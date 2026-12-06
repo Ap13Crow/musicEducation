@@ -23,3 +23,8 @@ export function formatMoney(cents: number, currency: string): string {
     minimumFractionDigits: cents % 100 === 0 ? 0 : 2,
   }).format(cents / 100);
 }
+
+// Policy documents in URLs: DIGITISATION_TERMS <-> digitisation-terms.
+export const policySlug = (kind: string) => kind.toLowerCase().replace(/_/g, '-');
+export const policyKindFromSlug = (slug: string | undefined) =>
+  slug && /^[a-z-]{3,60}$/.test(slug) ? slug.toUpperCase().replace(/-/g, '_') : null;

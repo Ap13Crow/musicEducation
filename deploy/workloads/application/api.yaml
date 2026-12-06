@@ -71,6 +71,34 @@ spec:
                 secretKeyRef:
                   name: application-runtime
                   key: JWT_SECRET
+            # Encrypts secrets entered in the admin back office (courier API
+            # keys, lib/secretBox.ts). Without it they cannot be stored there.
+            - name: SETTINGS_ENCRYPTION_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: application-runtime
+                  key: SETTINGS_ENCRYPTION_KEY
+                  optional: true
+            # EasyPost keys as a fallback to the ones stored in Admin >
+            # Digitisation > Logistics API keys (lib/logisticsCredentials.ts).
+            - name: EASYPOST_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: application-integrations
+                  key: EASYPOST_API_KEY
+                  optional: true
+            - name: EASYPOST_TEST_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: application-integrations
+                  key: EASYPOST_TEST_API_KEY
+                  optional: true
+            - name: EASYPOST_WEBHOOK_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: application-integrations
+                  key: EASYPOST_WEBHOOK_SECRET
+                  optional: true
             - name: STRIPE_SECRET_KEY
               valueFrom:
                 secretKeyRef:

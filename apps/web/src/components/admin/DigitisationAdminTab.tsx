@@ -4,12 +4,58 @@ import { useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import { gql, useMutation, useQuery } from '@apollo/client';
 import { ExternalLink, History, Plus, Trash2 } from 'lucide-react';
+import { LabsSection } from './digitisation/LabsSection';
+import { LogisticsKeysSection } from './digitisation/LogisticsKeysSection';
+import { PoliciesSection } from './digitisation/PoliciesSection';
+import { RightsSection } from './digitisation/RightsSection';
+import { EmailsSection } from './digitisation/EmailsSection';
+import { AuditLogSection } from './digitisation/AuditLogSection';
 import { formatMoney } from '@/lib/digitisation';
 
 // Admin → Digitisation (docs/plans/digitisation-service.md, slices 2 + 5b):
-// open the service to visitors, and edit the price list. Every save
-// publishes a new version; orders keep the version they were quoted on.
-// Labs, delivery, API keys and policy documents join this tab in slice 5b.
+// the back office for the digitisation service - open it to visitors,
+// prices (every save publishes a new version; orders keep theirs), labs and
+// delivery, courier API keys, policy documents, copyright rules, e-mail
+// texts and the change log. Every change is recorded in AdminAuditLog.
+
+const SECTIONS = [
+  { id: 'prices', label: 'Service & prices' },
+  { id: 'labs', label: 'Labs' },
+  { id: 'keys', label: 'API keys' },
+  { id: 'policies', label: 'Documents' },
+  { id: 'rights', label: 'Copyright' },
+  { id: 'emails', label: 'E-mails' },
+  { id: 'log', label: 'Change log' },
+] as const;
+type SectionId = (typeof SECTIONS)[number]['id'];
+
+export function DigitisationAdminTab() {
+  const [section, setSection] = useState<SectionId>('prices');
+  return (
+    <div className="space-y-6">
+      <nav className="flex flex-wrap gap-1 rounded-xl border border-gray-200 bg-white p-1" aria-label="Digitisation settings">
+        {SECTIONS.map((entry) => (
+          <button
+            key={entry.id}
+            type="button"
+            onClick={() => setSection(entry.id)}
+            aria-current={section === entry.id ? 'page' : undefined}
+            className={`rounded-lg px-3 py-1.5 text-sm font-medium ${section === entry.id ? 'bg-primary-600 text-white' : 'text-gray-600 hover:bg-gray-50'}`}
+          >
+            {entry.label}
+          </button>
+        ))}
+      </nav>
+      {section === 'prices' && <PricesSection />}
+      {section === 'labs' && <LabsSection />}
+      {section === 'keys' && <LogisticsKeysSection />}
+      {section === 'policies' && <PoliciesSection />}
+      {section === 'rights' && <RightsSection />}
+      {section === 'emails' && <EmailsSection />}
+      {section === 'log' && <AuditLogSection />}
+    </div>
+  );
+}
 
 const CURRENCIES = ['USD', 'EUR', 'GBP', 'CHF'] as const;
 
@@ -45,7 +91,7 @@ type Grid = Record<string, Record<string, Cell>>; // sku -> currency -> cell
 
 const toAmount = (cents: number) => (cents / 100).toFixed(2).replace(/\.00$/, '');
 
-export function DigitisationAdminTab() {
+function PricesSection() {
   const { data, loading, error, refetch } = useQuery(GET_DIGITISATION_ADMIN, { fetchPolicy: 'cache-and-network' });
   const [saveSetting, { loading: savingSetting }] = useMutation(SAVE_SETTING);
   const [publish, { loading: publishing }] = useMutation(PUBLISH);

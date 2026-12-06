@@ -104,7 +104,8 @@ export type UploadPurpose =
   | 'COURSE_SLIDE'
   | 'TEACHER_PROFILE_IMAGE'
   | 'COURSE_LESSON_AUDIO'
-  | 'LIBRARY_RECORDING';
+  | 'LIBRARY_RECORDING'
+  | 'POLICY_DOCUMENT';
 
 // Matches the instrument/style/level vocabulary elsewhere in the codebase:
 // keep the allowed content types narrow and purpose-specific rather than a
@@ -135,6 +136,9 @@ const PURPOSES: Record<UploadPurpose, { prefix: string; allowedContentTypes: str
   // A teacher's or admin's own recording for the public Library (lib/
   // libraryRecordings.ts moves it into the Library's store). Formats every
   // current browser plays: MP3, AAC/M4A, WAV, FLAC.
+  // ADMIN: a PDF version of a digitisation policy document (resolvers/
+  // digitisationAdmin.ts savePolicyDraft moves it into the Library store).
+  POLICY_DOCUMENT: { prefix: 'policy-documents', allowedContentTypes: ['application/pdf'] },
   LIBRARY_RECORDING: {
     prefix: 'library-recordings',
     allowedContentTypes: [

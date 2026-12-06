@@ -1,6 +1,7 @@
 import { GraphQLError } from 'graphql';
 import { requireRole } from '../middleware/auth.js';
 import type { GraphQLContext } from '../types.js';
+import { auditAdminChange } from '../lib/adminAudit.js';
 import {
   DIGITISATION_COUNTRIES,
   DIGITISATION_CURRENCIES,
@@ -130,6 +131,12 @@ export const digitisationResolvers = {
       const version = await prisma.digitisationPriceVersion.create({
         data: { rules, note, createdById: user!.id, prices: { create: rows } },
         include: { prices: true },
+      });
+      await auditAdminChange(prisma, user!.id, {
+        area: 'digitisation.prices',
+        action: 'publish',
+        target: version.id,
+        after: { note, rules, prices: rows.length },
       });
       return { ...presentOffer(version, rules), enabled: null, createdBy: null };
     },

@@ -22,6 +22,7 @@ import { scheduleMembershipSettlement } from './lib/membershipRevenue.js';
 import { libraryFolderShareUrl, libraryQrCode, libraryShareUrl } from './lib/libraryLinks.js';
 import { libraryMediaStoreConfigured, putStoredUpload, sendLibraryObject, sendStoredUpload } from './lib/libraryMediaStore.js';
 import { isPrivateItem, mediaRequestAllowed } from './lib/libraryVisibility.js';
+import { verifyPolicyToken } from './resolvers/digitisationAdmin.js';
 import { verifyLocalUploadToken } from './lib/storage.js';
 import { libraryMirrorPending } from './lib/libraryMirror.js';
 import { eventCardImage } from './lib/eventImages.js';
@@ -378,6 +379,22 @@ async function main() {
   // Card thumbnails, generated once by lib/libraryThumbnails.ts. The URL
   // never changes for an item, but a regenerated image must show up, so a
   // week of caching rather than immutable.
+  // A PDF policy document of the digitisation service: published versions
+  // are public; a draft needs the admin's signed link (?t=).
+  app.get('/digitisation/policies/:id/file', async (req, res) => {
+    try {
+      const doc = await prisma.policyDocument.findUnique({ where: { id: req.params.id } });
+      if (!doc || doc.format !== 'PDF' || !doc.fileSha256) return res.status(404).send('Not found');
+      const isPublic = Boolean(doc.publishedAt);
+      if (!isPublic && !verifyPolicyToken(doc.id, req.query.t)) return res.status(404).send('Not found');
+      res.setHeader('content-disposition', `inline; filename="${(doc.fileName ?? 'document.pdf').replace(/"/g, '')}"`);
+      return await sendLibraryObject(req, res, doc.fileSha256, { private: !isPublic });
+    } catch (error) {
+      logger.error({ error, id: req.params.id }, 'Policy document fetch failed');
+      if (!res.headersSent) res.status(500).send('Document unavailable');
+    }
+  });
+
   app.get('/library/items/:id/thumbnail', async (req, res) => {
     try {
       const thumbnail = await prisma.libraryItemThumbnail.findUnique({

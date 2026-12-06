@@ -37,6 +37,8 @@ export const uploadResolvers = {
       requireAuth(user);
       if (purpose === 'COURSE_SLIDE' || purpose === 'LIBRARY_RECORDING') {
         requireRole(user, 'TEACHER', 'ADMIN');
+      } else if (purpose === 'POLICY_DOCUMENT') {
+        requireRole(user, 'ADMIN');
       } else if (!SELF_SERVICE_PURPOSES.has(purpose)) {
         throw new GraphQLError('Unknown upload purpose.', { extensions: { code: 'BAD_USER_INPUT' } });
       }

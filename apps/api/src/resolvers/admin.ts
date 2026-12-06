@@ -4,6 +4,7 @@ import { requireRole } from '../middleware/auth.js';
 import { deleteKeycloakUser, setKeycloakUserRealmRole, type ApplicationRealmRole } from '../lib/keycloakAdmin.js';
 import { siteSearch, searchInfo, USER_SEARCH } from '../lib/siteSearch.js';
 import type { GraphQLContext } from '../types.js';
+import { auditAdminChange, redactSetting } from '../lib/adminAudit.js';
 
 async function adminUserPage(
   { role, search: query, page = 1, limit = 50, includeDeactivated = false }: any,
@@ -164,11 +165,22 @@ export const adminResolvers = {
   Mutation: {
     async updateAdminSetting(_: unknown, { key, value }: any, { prisma, user }: GraphQLContext) {
       requireRole(user, 'ADMIN');
-      return prisma.adminSetting.upsert({
+      const before = await prisma.adminSetting.findUnique({ where: { key } });
+      const saved = await prisma.adminSetting.upsert({
         where: { key },
         create: { key, value },
         update: { value },
       });
+      if (before?.value !== value) {
+        await auditAdminChange(prisma, user!.id, {
+          area: key.startsWith('digitisation.') ? 'digitisation.settings' : 'settings',
+          action: 'update',
+          target: key,
+          before: redactSetting(key, before?.value),
+          after: redactSetting(key, value),
+        });
+      }
+      return saved;
     },
 
     // "Retry" only ever means requeuing a message that actually failed

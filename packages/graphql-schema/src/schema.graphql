@@ -52,6 +52,8 @@ enum UploadPurpose {
   # TEACHER/ADMIN: one audio file of a recording for the Library
   # (createLibraryRecording).
   LIBRARY_RECORDING
+  # ADMIN: a PDF version of a digitisation policy document (savePolicyDraft).
+  POLICY_DOCUMENT
 }
 
 type UploadTarget {
@@ -2384,6 +2386,188 @@ input PublishDigitisationPriceListInput {
   note: String
 }
 
+# ── Digitisation back office (slice 5b) ─────────────────────────────────────
+type DigitisationParcelPreset {
+  name: String!
+  maxItems: Int!
+  lengthCm: Float!
+  widthCm: Float!
+  heightCm: Float!
+  weightKg: Float!
+}
+
+input DigitisationParcelPresetInput {
+  name: String!
+  maxItems: Int!
+  lengthCm: Float!
+  widthCm: Float!
+  heightCm: Float!
+  weightKg: Float!
+}
+
+type DigitisationLab {
+  code: String!
+  enabled: Boolean!
+  name: String!
+  legalName: String
+  street1: String
+  street2: String
+  postalCode: String
+  city: String
+  region: String
+  country: String!
+  phone: String
+  email: String
+  routingCountries: [String!]!
+  pickupDays: [Int!]!
+  pickupLeadDays: Int!
+  receivingHours: String
+  inboundServices: [String!]!
+  returnServices: [String!]!
+  parcelPresets: [DigitisationParcelPreset!]!
+  notes: String
+  # Address, phone and e-mail all filled in.
+  complete: Boolean!
+  updatedAt: DateTime!
+  updatedBy: String
+}
+
+input DigitisationLabInput {
+  enabled: Boolean!
+  name: String!
+  legalName: String
+  street1: String
+  street2: String
+  postalCode: String
+  city: String
+  region: String
+  phone: String
+  email: String
+  routingCountries: [String!]!
+  pickupDays: [Int!]!
+  pickupLeadDays: Int!
+  receivingHours: String
+  inboundServices: [String!]!
+  returnServices: [String!]!
+  parcelPresets: [DigitisationParcelPresetInput!]!
+  notes: String
+}
+
+type IntegrationCredential {
+  provider: String!
+  mode: String!
+  last4: String!
+  hasWebhookSecret: Boolean!
+  lastTestedAt: DateTime
+  lastTestOk: Boolean
+  lastTestMessage: String
+  updatedAt: DateTime!
+  updatedBy: String
+}
+
+type LogisticsProviderStatus {
+  provider: String!
+  label: String!
+  activeMode: String!
+  # SETTINGS_ENCRYPTION_KEY is set, so keys can be stored.
+  encryptionConfigured: Boolean!
+  # Modes with a key in the k8s Secret (used when none is stored here).
+  environmentKeys: [String!]!
+  webhookUrl: String!
+  credentials: [IntegrationCredential!]!
+}
+
+input IntegrationCredentialInput {
+  provider: String!
+  mode: String!
+  apiKey: String
+  webhookSecret: String
+}
+
+type IntegrationTestResult {
+  ok: Boolean!
+  message: String!
+  testedAt: DateTime!
+}
+
+type PolicyDocument {
+  id: ID!
+  kind: String!
+  kindLabel: String!
+  version: Int!
+  title: String!
+  # MARKDOWN or PDF
+  format: String!
+  body: String
+  fileName: String
+  fileUrl: String
+  effectiveAt: DateTime!
+  # Null for a draft.
+  publishedAt: DateTime
+  createdAt: DateTime!
+  createdBy: String
+}
+
+type PolicyDocumentKind {
+  kind: String!
+  label: String!
+  # Must be published before checkout opens.
+  required: Boolean!
+  currentId: ID
+  upcomingId: ID
+  versions: [PolicyDocument!]!
+}
+
+input PolicyDraftInput {
+  # Edit this draft; omit to start a new version.
+  id: ID
+  kind: String!
+  title: String
+  format: String!
+  body: String
+  # PDF: a requestUploadUrl(purpose: POLICY_DOCUMENT) fileUrl.
+  fileUrl: String
+  fileName: String
+  effectiveAt: DateTime
+}
+
+type DigitisationRightsSettings {
+  historicCutoffYear: Int!
+  composerDeathYears: Int!
+  commercialCdFromYear: Int!
+  moderationRequired: Boolean!
+}
+
+input DigitisationRightsSettingsInput {
+  historicCutoffYear: Int
+  composerDeathYears: Int
+  commercialCdFromYear: Int
+  moderationRequired: Boolean
+}
+
+type DigitisationEmailTemplate {
+  kind: String!
+  label: String!
+  placeholders: [String!]!
+  subject: String!
+  intro: String!
+  isDefault: Boolean!
+  defaultSubject: String!
+  defaultIntro: String!
+}
+
+type AdminAuditEntry {
+  id: ID!
+  area: String!
+  action: String!
+  target: String
+  # JSON text
+  before: String
+  after: String
+  createdAt: DateTime!
+  actor: String!
+}
+
 type Query {
   # Auth
   me: User
@@ -2553,6 +2737,16 @@ type Query {
   digitisationQuote(input: DigitisationQuoteInput!): DigitisationQuote!
   # Admin: published price lists, newest first.
   digitisationPriceVersions(limit: Int): [DigitisationOffer!]!
+  # Digitisation back office (ADMIN, except the two public policy queries).
+  digitisationLabs: [DigitisationLab!]!
+  logisticsProviders: [LogisticsProviderStatus!]!
+  # Public: the documents in force now, one per kind.
+  digitisationPolicies: [PolicyDocument!]!
+  digitisationPolicy(kind: String!): PolicyDocument
+  policyDocumentKinds: [PolicyDocumentKind!]!
+  digitisationRightsSettings: DigitisationRightsSettings!
+  digitisationEmailTemplates: [DigitisationEmailTemplate!]!
+  adminAuditLog(area: String, limit: Int): [AdminAuditEntry!]!
   myLibraryFolderItems(folderId: ID!, page: Int, limit: Int): LibraryItemConnection!
   myLibraryItemStates(itemIds: [ID!]!): [LibraryItemState!]!
   myLibraryEngagement(itemId: ID!): [LibraryEngagement!]!
@@ -2662,6 +2856,19 @@ type Mutation {
   submitQuiz(lessonId: ID!, answers: [QuizSubmissionAnswerInput!]!): QuizAttempt!
   # Admin: publish a new digitisation price list (older ones stay for past orders).
   publishDigitisationPriceList(input: PublishDigitisationPriceListInput!): DigitisationOffer!
+  updateDigitisationLab(code: String!, input: DigitisationLabInput!): DigitisationLab!
+  # The key is encrypted at rest and never returned; leave apiKey empty to
+  # change only the webhook secret.
+  saveIntegrationCredential(input: IntegrationCredentialInput!): IntegrationCredential!
+  deleteIntegrationCredential(provider: String!, mode: String!): Boolean!
+  setLogisticsMode(provider: String!, mode: String!): String!
+  testIntegrationCredential(provider: String!, mode: String!): IntegrationTestResult!
+  savePolicyDraft(input: PolicyDraftInput!): PolicyDocument!
+  publishPolicyDocument(id: ID!, effectiveAt: DateTime): PolicyDocument!
+  deletePolicyDraft(id: ID!): Boolean!
+  updateDigitisationRightsSettings(input: DigitisationRightsSettingsInput!): DigitisationRightsSettings!
+  updateDigitisationEmailTemplate(kind: String!, subject: String!, intro: String!): DigitisationEmailTemplate!
+  resetDigitisationEmailTemplate(kind: String!): DigitisationEmailTemplate!
   # Older per-question flow, kept for clients still loaded in a browser.
   submitQuizAnswer(input: SubmitQuizAnswerInput!): QuizAnswer!
   completeQuizAttempt(attemptId: ID!): QuizAttempt!

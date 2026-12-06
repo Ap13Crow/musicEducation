@@ -1969,3 +1969,95 @@ model DigitisationPrice {
 
   @@unique([versionId, sku, currency])
 }
+
+// A digitisation lab (CH, later US): its address for couriers, the
+// countries it serves, pickup days and parcel presets. Edited in
+// Admin > Digitisation > Labs & delivery.
+model DigitisationLab {
+  code             String   @id
+  enabled          Boolean  @default(false)
+  name             String
+  legalName        String?
+  street1          String?
+  street2          String?
+  postalCode       String?
+  city             String?
+  region           String?
+  country          String
+  phone            String?
+  email            String?
+  routingCountries String[] @default([])
+  // ISO weekdays, 1 = Monday.
+  pickupDays       Int[]    @default([1, 2, 3, 4, 5])
+  // Earliest pickup, in working days after payment.
+  pickupLeadDays   Int      @default(2)
+  receivingHours   String?
+  inboundServices  String[] @default([])
+  returnServices   String[] @default([])
+  // [{ name, maxItems, lengthCm, widthCm, heightCm, weightKg }]
+  parcelPresets    Json     @default("[]")
+  notes            String?
+  updatedById      String?
+  updatedAt        DateTime @default(now()) @updatedAt
+}
+
+// An API key of a logistics provider (EASYPOST), per mode (TEST/LIVE),
+// encrypted with SETTINGS_ENCRYPTION_KEY (apps/api/src/lib/secretBox.ts).
+// The plain key never leaves the API; admins see only its last 4 characters.
+model IntegrationCredential {
+  id                String    @id @default(cuid())
+  provider          String
+  mode              String
+  secretCiphertext  String
+  last4             String
+  webhookCiphertext String?
+  lastTestedAt      DateTime?
+  lastTestOk        Boolean?
+  lastTestMessage   String?
+  updatedById       String?
+  createdAt         DateTime  @default(now())
+  updatedAt         DateTime  @default(now()) @updatedAt
+
+  @@unique([provider, mode])
+}
+
+// A versioned customer-facing document (terms, price policy, packing guide,
+// ...), Markdown or PDF. Drafts have no publishedAt; the current version of
+// a kind is the newest published one whose effectiveAt has passed. Orders
+// store the ids of the versions the customer accepted.
+model PolicyDocument {
+  id          String    @id @default(cuid())
+  kind        String
+  version     Int
+  title       String
+  // MARKDOWN or PDF
+  format      String    @default("MARKDOWN")
+  body        String?
+  // PDF: the file in the content-addressed Library store.
+  fileSha256  String?
+  fileName    String?
+  effectiveAt DateTime  @default(now())
+  publishedAt DateTime?
+  createdById String?
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @default(now()) @updatedAt
+
+  @@unique([kind, version])
+  @@index([kind, publishedAt])
+}
+
+// Every settings change made in the admin back office: who, what, before
+// and after (secrets are never logged, only their last 4 characters).
+model AdminAuditLog {
+  id        String   @id @default(cuid())
+  actorId   String?
+  area      String
+  action    String
+  target    String?
+  before    Json?
+  after     Json?
+  createdAt DateTime @default(now())
+
+  @@index([createdAt])
+  @@index([area, createdAt])
+}
