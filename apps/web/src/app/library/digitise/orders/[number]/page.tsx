@@ -115,7 +115,7 @@ export default function DigitisationOrderPage() {
   return (
     <main className="min-h-screen bg-gray-50 print:bg-white">
       <div className="mx-auto box-content max-w-5xl px-6 py-8 print:hidden">
-        <Link href="/library/digitise/orders" className="mb-4 flex w-fit items-center gap-1 text-sm text-gray-600 hover:text-gray-900">
+        <Link href="/library?tab=orders" className="mb-4 flex w-fit items-center gap-1 text-sm text-gray-600 hover:text-gray-900">
           <ArrowLeft className="h-4 w-4" /> My orders
         </Link>
         <div className="flex flex-wrap items-start justify-between gap-4">

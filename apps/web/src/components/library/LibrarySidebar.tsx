@@ -4,7 +4,7 @@ import { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
 import Link from 'next/link';
 import {
-  ChevronDown, ChevronRight, Disc3, ExternalLink, Folder, FolderOpen, Globe, Library, MoreHorizontal, Plus, Star, Trash2, X,
+  ChevronDown, ChevronRight, ExternalLink, Folder, FolderOpen, Globe, Library, MoreHorizontal, Plus, Star, Trash2, X,
 } from 'lucide-react';
 import { childFolders, folderPath, isDescendant, useLibraryCollections, type LibraryFolder } from './LibraryCollections';
 import { CopyLinkButton, QrCodePanel, useIsAdmin } from './ShareBar';
@@ -296,9 +296,6 @@ export function LibrarySidebar({ view, onSelect }: { view: LibraryView; onSelect
       </button>
       <button type="button" className={navClass(view.kind === 'favorites')} onClick={() => onSelect({ kind: 'favorites' })}>
         <Star className="h-4 w-4" /> Favorites
-      </button>
-      <button type="button" className={navClass(view.kind === 'mine')} onClick={() => onSelect({ kind: 'mine' })}>
-        <Disc3 className="h-4 w-4" /> My recordings
       </button>
 
       <div className="flex items-center justify-between px-2 pt-4">

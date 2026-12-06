@@ -133,7 +133,7 @@ export default function DigitiseCheckoutPage() {
       <main className="mx-auto box-content max-w-3xl px-6 py-20 text-center">
         <h1 className="text-2xl font-bold text-ink">Nothing to check out yet</h1>
         <p className="mt-3 text-muted">Choose your cassettes, CDs or records first.</p>
-        <Link href="/library/digitise" className="btn-primary mt-6">Choose what to digitise</Link>
+        <Link href="/library?tab=digitise" className="btn-primary mt-6">Choose what to digitise</Link>
       </main>
     );
   }
@@ -177,7 +177,7 @@ export default function DigitiseCheckoutPage() {
   return (
     <main className="min-h-screen bg-gray-50">
       <div className="mx-auto box-content max-w-6xl px-6 py-8">
-        <Link href="/library/digitise" className="mb-4 flex w-fit items-center gap-1 text-sm text-gray-600 hover:text-gray-900">
+        <Link href="/library?tab=digitise" className="mb-4 flex w-fit items-center gap-1 text-sm text-gray-600 hover:text-gray-900">
           <ArrowLeft className="h-4 w-4" /> Change your selection
         </Link>
         <h1 className="mb-6 text-3xl font-bold text-ink">Checkout</h1>

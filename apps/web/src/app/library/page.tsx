@@ -3,7 +3,7 @@
 import { Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import { gql, useQuery } from '@apollo/client';
-import { Disc3, Folder, Lock, PanelLeft, Settings2, Star } from 'lucide-react';
+import { CassetteTape, Disc3, Folder, Library as LibraryIcon, Lock, PanelLeft, Package, Settings2, Star } from 'lucide-react';
 import { childFolders, folderPath, useLibraryCollections } from '@/components/library/LibraryCollections';
 import { FolderBreadcrumb } from '@/components/library/ItemCollectionActions';
 import { FolderDialog, LibrarySidebar, type LibraryView } from '@/components/library/LibrarySidebar';
@@ -11,9 +11,10 @@ import { CARD_FIELDS, ItemGrid, LoadingGrid } from '@/components/library/Library
 import { LibrarySearchView } from '@/components/library/LibrarySearchView';
 import { LibraryRecommendations } from '@/components/library/LibraryRecommendations';
 import { PillarHeader } from '@/components/PillarHeader';
-import Link from 'next/link';
 import { useSession } from 'next-auth/react';
 import { hasRole } from '@/lib/roles';
+import { DigitiseConfigurator } from '@/components/digitise/DigitiseConfigurator';
+import { DigitisationOrdersList } from '@/components/digitise/DigitisationOrdersList';
 
 const PAGE_SIZE = 24;
 
@@ -21,27 +22,63 @@ const DIGITISATION_OPEN = gql`
   query DigitisationOpen { digitisationOffer { priceVersionId enabled } }
 `;
 
-// "Digitise your records" entry point - shown once the service is open (and
-// to admins before that, to preview it).
-function DigitiseCallout() {
+// The tabs under the Library header. Switching only changes the URL query
+// (client-side), so the visitor stays on the page and back/forward work.
+// "My recordings" keeps its old address ?view=mine (used in e-mails).
+type LibraryTab = 'catalogue' | 'mine' | 'digitise' | 'orders';
+
+function tabFromParams(params: URLSearchParams): LibraryTab {
+  const tab = params.get('tab');
+  if (tab === 'digitise' || tab === 'orders') return tab;
+  if (params.get('view') === 'mine' || tab === 'mine') return 'mine';
+  return 'catalogue';
+}
+
+function tabHref(pathname: string, tab: LibraryTab) {
+  if (tab === 'mine') return `${pathname}?view=mine`;
+  if (tab === 'catalogue') return pathname;
+  return `${pathname}?tab=${tab}`;
+}
+
+function LibraryTabs({ active, signedIn, onSelect }: { active: LibraryTab; signedIn: boolean; onSelect(tab: LibraryTab): void }) {
   const { data: session } = useSession();
   const isAdmin = hasRole((session as any)?.roles, 'ADMIN');
   const { data } = useQuery(DIGITISATION_OPEN);
-  const enabled = data?.digitisationOffer?.enabled;
-  if (!data || (!enabled && !isAdmin)) return null;
+  const enabled = Boolean(data?.digitisationOffer?.enabled);
+  // Admins see the Digitise tab before the service opens, marked "preview".
+  const digitiseVisible = enabled || isAdmin;
+  const tabs = [
+    { id: 'catalogue' as const, label: 'Catalogue', icon: LibraryIcon, show: true },
+    { id: 'mine' as const, label: 'My recordings', icon: Disc3, show: signedIn },
+    { id: 'digitise' as const, label: 'Digitise your records', icon: CassetteTape, show: digitiseVisible, preview: !enabled },
+    { id: 'orders' as const, label: 'My orders', icon: Package, show: signedIn && digitiseVisible },
+  ].filter((tab) => tab.show || tab.id === active);
+
+  if (tabs.length < 2) return <div className="pb-10" />;
   return (
-    <Link
-      href="/library/digitise"
-      className="mt-5 inline-flex max-w-full items-center gap-3 rounded-xl border border-primary-100 bg-primary-50 px-4 py-3 text-sm text-primary-800 hover:border-primary-300"
-      data-testid="digitise-callout"
-    >
-      <Disc3 className="h-5 w-5 shrink-0 text-primary-600" />
-      <span>
-        <span className="font-semibold">Digitise your cassettes, CDs and records</span>
-        <span className="hidden sm:inline"> - we collect them at home and keep the recordings privately in your Library.</span>
-        {!enabled && <span className="ml-1 text-xs text-amber-700">(admin preview)</span>}
-      </span>
-    </Link>
+    <nav role="tablist" aria-label="Library sections" className="-mb-px mt-8 flex gap-1 overflow-x-auto" data-testid="library-tabs">
+      {tabs.map((tab) => {
+        const selected = tab.id === active;
+        return (
+          <button
+            key={tab.id}
+            type="button"
+            role="tab"
+            aria-selected={selected}
+            onClick={() => onSelect(tab.id)}
+            data-testid={`library-tab-${tab.id}`}
+            className={`inline-flex min-h-[2.75rem] shrink-0 items-center gap-2 whitespace-nowrap border-b-2 px-4 text-sm font-medium transition-colors ${
+              selected ? 'border-primary-600 text-primary-700' : 'border-transparent text-gray-600 hover:border-gray-300 hover:text-gray-900'
+            }`}
+          >
+            <tab.icon className="h-4 w-4" /> {tab.label}
+            {'preview' in tab && tab.preview && (
+              <span className="rounded-full bg-amber-100 px-1.5 py-0.5 text-[0.65rem] font-semibold uppercase tracking-wide text-amber-800">preview</span>
+            )}
+          </button>
+        );
+      })}
+    </nav>
   );
 }
 
@@ -183,7 +220,6 @@ function viewFromParams(params: URLSearchParams): LibraryView {
   const folder = params.get('folder');
   if (folder) return { kind: 'folder', id: folder };
   if (params.get('view') === 'favorites') return { kind: 'favorites' };
-  if (params.get('view') === 'mine') return { kind: 'mine' };
   return { kind: 'all' };
 }
 
@@ -194,6 +230,11 @@ function LibraryPageContent() {
   const pathname = usePathname();
   const searchParams = useSearchParams();
   const view = signedIn ? viewFromParams(searchParams) : { kind: 'all' as const };
+  const tab = tabFromParams(searchParams);
+  const selectTab = useCallback(
+    (next: LibraryTab) => router.push(tabHref(pathname, next), { scroll: false }),
+    [pathname, router],
+  );
   const [sidebarOpen, setSidebarOpen] = useState(false);
 
   // The view lives in the URL so back/forward and reloads keep it.
@@ -201,7 +242,6 @@ function LibraryPageContent() {
     (next: LibraryView) => {
       const params = new URLSearchParams();
       if (next.kind === 'favorites') params.set('view', 'favorites');
-      if (next.kind === 'mine') params.set('view', 'mine');
       if (next.kind === 'folder') params.set('folder', next.id);
       const query = params.toString();
       router.push(query ? `${pathname}?${query}` : pathname);
@@ -216,14 +256,14 @@ function LibraryPageContent() {
   return (
     <main className="min-h-screen bg-gray-50">
       {/* Same white header band over a grey page as Courses, Teachers and Events. */}
-      <div className="border-b border-gray-200 bg-white px-6 py-10">
+      <div className="border-b border-gray-200 bg-white px-6 pt-10">
         <div className={`mx-auto ${width}`}>
           <PillarHeader pillar="library" title="Sheet Music, Recordings and Books">
             Browse historical scores, recordings and music literature from the Bibliothèque nationale de France, the
             Deutsche Nationalbibliothek and openly licensed collections.
             {signedIn ? ' Star what you like and keep it in your own folders.' : ' Sign in to keep favorites and folders.'}
           </PillarHeader>
-          <DigitiseCallout />
+          <LibraryTabs active={tab} signedIn={signedIn} onSelect={selectTab} />
         </div>
       </div>
 
@@ -234,6 +274,16 @@ function LibraryPageContent() {
           </p>
         )}
 
+        {tab === 'digitise' ? (
+          <DigitiseConfigurator embedded />
+        ) : tab === 'orders' ? (
+          <>
+            <h2 className="mb-4 flex items-center gap-2 text-2xl font-bold"><Package className="h-6 w-6 text-primary-600" /> My digitisation orders</h2>
+            <DigitisationOrdersList />
+          </>
+        ) : tab === 'mine' && signedIn ? (
+          <MyRecordingsView />
+        ) : (
         <div className={signedIn ? 'lg:grid lg:grid-cols-[16rem_minmax(0,1fr)] lg:gap-8' : ''}>
           {signedIn && (
             <aside className="mb-6 lg:mb-0">
@@ -253,8 +303,6 @@ function LibraryPageContent() {
           <div className="min-w-0">
             {view.kind === 'favorites' ? (
               <FavoritesView />
-            ) : view.kind === 'mine' ? (
-              <MyRecordingsView />
             ) : view.kind === 'folder' ? (
               <FolderView key={view.id} folderId={view.id} onSelect={selectView} />
             ) : (
@@ -266,6 +314,7 @@ function LibraryPageContent() {
             )}
           </div>
         </div>
+        )}
       </section>
     </main>
   );
