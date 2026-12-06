@@ -135,6 +135,7 @@ enum CheckoutOrderItemType {
   SUBSCRIPTION
   COURSE
   EVENT
+  DIGITISATION
 }
 
 enum TeacherTransferStatus {
@@ -185,6 +186,7 @@ model User {
   eventBookings      EventBooking[]
   payments           Payment[]
   checkoutOrders     CheckoutOrder[]
+  digitisationOrders DigitisationOrder[]
   bookingCarts       BookingCart[]
   assessments        Assessment[]
   feedPosts          FeedPost[]
@@ -1099,6 +1101,7 @@ model CheckoutOrder {
   payment        Payment?        @relation(fields: [paymentId], references: [id])
   items          CheckoutOrderItem[]
   bookings       Booking[]
+  digitisationOrder DigitisationOrder?
 
   @@index([userId, status])
   @@index([teacherProfileId, status])
@@ -1284,6 +1287,7 @@ enum MailOutboxKind {
   EVENT_CONFIRMATION
   EVENT_CANCELLED
   STUDENT_WEEKLY_DIGEST
+  DIGITISATION
 }
 
 // Durable transactional-email outbox (see 021-mail-outbox.sql). A booking
@@ -2060,4 +2064,77 @@ model AdminAuditLog {
 
   @@index([createdAt])
   @@index([area, createdAt])
+}
+
+// A digitisation order (slice 3). Status: PENDING_PAYMENT → PAID →
+// PICKUP_BOOKED → IN_TRANSIT → RECEIVED → IN_PROGRESS → QUALITY_CHECK →
+// FILES_READY → RETURN_SHIPPED → COMPLETED, or ON_HOLD / CANCELLED /
+// REFUNDED (apps/api/src/lib/digitisationOrders.ts).
+model DigitisationOrder {
+  id                 String                  @id @default(cuid())
+  // MMC-D-YYYY-NNNN
+  number             String                  @unique
+  userId             String
+  labCode            String
+  country            String
+  currency           String
+  status             String                  @default("PENDING_PAYMENT")
+  // RETURN, DONATE or DISPOSE
+  originalsChoice    String
+  pickupAddress      Json
+  returnAddress      Json?
+  // YYYY-MM-DD, the day the customer chose for the pickup.
+  pickupDate         String
+  declaredValueCents Int                     @default(0)
+  insured            Boolean                 @default(false)
+  priceVersionId     String
+  // The full quote at checkout, including shipping and insurance.
+  quote              Json
+  totalCents         Int
+  // [{ kind, id, version }] - the documents the customer accepted.
+  acceptedPolicies   Json                    @default("[]")
+  customerNotes      String?
+  checkoutOrderId    String?                 @unique
+  paidAt             DateTime?
+  cancelledAt        DateTime?
+  refundedAt         DateTime?
+  createdAt          DateTime                @default(now())
+  updatedAt          DateTime                @default(now()) @updatedAt
+  user               User                    @relation(fields: [userId], references: [id])
+  checkoutOrder      CheckoutOrder?          @relation(fields: [checkoutOrderId], references: [id], onDelete: SetNull)
+  lines              DigitisationOrderLine[]
+  events             OrderEvent[]
+
+  @@index([userId, createdAt])
+  @@index([status, createdAt])
+}
+
+model DigitisationOrderLine {
+  id         String            @id @default(cuid())
+  orderId    String
+  position   Int
+  sku        String
+  label      String
+  quantity   Int
+  unitCents  Int
+  totalCents Int
+  order      DigitisationOrder @relation(fields: [orderId], references: [id], onDelete: Cascade)
+
+  @@index([orderId])
+}
+
+// Append-only timeline of an order (a database trigger refuses updates and
+// deletes). customerVisible events appear on the customer's order page.
+model OrderEvent {
+  id              String            @id @default(cuid())
+  orderId         String
+  type            String
+  message         String
+  customerVisible Boolean           @default(true)
+  actorId         String?
+  data            Json?
+  createdAt       DateTime          @default(now())
+  order           DigitisationOrder @relation(fields: [orderId], references: [id], onDelete: Restrict)
+
+  @@index([orderId, createdAt])
 }

@@ -203,6 +203,9 @@ export default function DigitisePage() {
               Preview for admins - visitors see &ldquo;opens soon&rdquo; until the service is switched on in Admin → Digitisation.
             </p>
           )}
+          {status === 'authenticated' && (
+            <Link href="/library/digitise/orders" className="float-right text-sm font-medium text-primary-700 hover:underline">My orders</Link>
+          )}
           <p className="mb-3 inline-flex items-center gap-1.5 rounded-full bg-emerald-50 px-3 py-1 text-xs font-semibold text-emerald-700">
             <Disc3 className="h-3.5 w-3.5" /> Digitisation service
           </p>
@@ -383,10 +386,14 @@ export default function DigitisePage() {
                     </p>
                   </>
                 )}
-                <button type="button" disabled className="btn-primary w-full" title="Online checkout opens soon">
-                  Continue to checkout
-                </button>
-                <p className="text-center text-xs text-muted">Checkout opens soon. Your selection is saved on this device.</p>
+                {quote ? (
+                  <Link href="/library/digitise/checkout" className="btn-primary flex w-full justify-center" data-testid="digitise-continue">
+                    Continue to checkout
+                  </Link>
+                ) : (
+                  <button type="button" disabled className="btn-primary w-full">Continue to checkout</button>
+                )}
+                <p className="text-center text-xs text-muted">Your selection is saved on this device.</p>
               </div>
             </aside>
           </div>

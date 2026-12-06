@@ -32,7 +32,7 @@ export default function Navbar() {
   const showBecomeTeacher = !hasRole(session?.roles, 'TEACHER', 'ADMIN');
 
   return (
-    <nav className="sticky top-0 z-50 border-b border-gray-200 bg-white/95 backdrop-blur">
+    <nav className="sticky top-0 z-50 print:hidden border-b border-gray-200 bg-white/95 backdrop-blur">
       <div className="mx-auto box-content max-w-6xl px-4 sm:px-6">
         <div className="flex h-16 items-center justify-between">
           {/* Logo */}

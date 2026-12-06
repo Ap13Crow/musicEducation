@@ -1,0 +1,306 @@
+'use client';
+
+import { useEffect, useMemo, useState } from 'react';
+import Link from 'next/link';
+import { useRouter } from 'next/navigation';
+import { gql, useMutation, useQuery } from '@apollo/client';
+import { signIn, useSession } from 'next-auth/react';
+import { ArrowLeft, Lock, ShieldCheck, Truck, UserPlus } from 'lucide-react';
+import {
+  COUNTRY_NAMES,
+  DIGITISE_DRAFT_KEY,
+  EMPTY_ADDRESS,
+  draftToInput,
+  formatMoney,
+  formatPickupDate,
+  policySlug,
+  type AddressForm,
+  type DigitiseDraft,
+} from '@/lib/digitisation';
+
+// Checkout of the digitisation service (slice 3): account, pickup address,
+// pickup day, insurance, acceptance of the terms, then payment with Stripe.
+// The selection comes from the configurator (localStorage), so it survives
+// creating an account on the way.
+
+const GET_CHECKOUT = gql`
+  query DigitisationCheckout($input: DigitisationCheckoutInput!) {
+    digitisationCheckout(input: $input) {
+      available problems currency itemCount serviceCents totalCents shippingEstimated pickupDates
+      lines { sku label quantity totalCents }
+      extraLines { sku label quantity totalCents }
+      lab { code name country }
+      policies { id kind version title required }
+    }
+  }
+`;
+
+const CREATE_ORDER = gql`
+  mutation CreateDigitisationOrder($input: CreateDigitisationOrderInput!) {
+    createDigitisationOrder(input: $input) { number checkoutUrl }
+  }
+`;
+
+function AddressFields({ value, onChange, country, idPrefix }: { value: AddressForm; onChange(next: AddressForm): void; country: string; idPrefix: string }) {
+  const input = (key: keyof AddressForm, label: string, props: Record<string, any> = {}) => (
+    <label className="block text-sm">
+      <span className="font-medium text-gray-700">{label}</span>
+      <input
+        id={`${idPrefix}-${key}`}
+        value={value[key]}
+        onChange={(event) => onChange({ ...value, [key]: event.target.value })}
+        className="input mt-1 w-full"
+        {...props}
+      />
+    </label>
+  );
+  return (
+    <div className="grid gap-3 sm:grid-cols-2">
+      {input('name', 'Full name', { autoComplete: 'name', required: true })}
+      {input('company', 'Company (optional)', { autoComplete: 'organization' })}
+      <div className="sm:col-span-2">{input('street1', 'Street and number', { autoComplete: 'address-line1', required: true })}</div>
+      <div className="sm:col-span-2">{input('street2', 'Apartment, floor, c/o (optional)', { autoComplete: 'address-line2' })}</div>
+      {input('postalCode', country === 'US' ? 'ZIP code' : 'Postal code', { autoComplete: 'postal-code', required: true })}
+      {input('city', 'City', { autoComplete: 'address-level2', required: true })}
+      {country === 'US' && input('region', 'State', { autoComplete: 'address-level1', required: true, placeholder: 'NY' })}
+      <label className="block text-sm">
+        <span className="font-medium text-gray-700">Country</span>
+        <input value={COUNTRY_NAMES[country] ?? country} disabled className="input mt-1 w-full bg-gray-50" />
+      </label>
+      {input('phone', 'Phone (for the courier)', { autoComplete: 'tel', inputMode: 'tel', required: true, placeholder: '+' })}
+    </div>
+  );
+}
+
+const toAddressInput = (form: AddressForm, country: string) => ({
+  name: form.name,
+  company: form.company || null,
+  street1: form.street1,
+  street2: form.street2 || null,
+  postalCode: form.postalCode,
+  city: form.city,
+  region: form.region || null,
+  country,
+  phone: form.phone,
+  email: form.email || null,
+});
+
+export default function DigitiseCheckoutPage() {
+  const router = useRouter();
+  const { data: session, status } = useSession();
+  const signedIn = status === 'authenticated';
+  const [draft, setDraft] = useState<DigitiseDraft | null>(null);
+  const [loaded, setLoaded] = useState(false);
+  useEffect(() => {
+    try {
+      setDraft(JSON.parse(localStorage.getItem(DIGITISE_DRAFT_KEY) ?? 'null'));
+    } catch {
+      setDraft(null);
+    }
+    setLoaded(true);
+  }, []);
+
+  const [pickup, setPickup] = useState<AddressForm>(EMPTY_ADDRESS);
+  const [sameReturn, setSameReturn] = useState(true);
+  const [returnAddress, setReturnAddress] = useState<AddressForm>(EMPTY_ADDRESS);
+  const [pickupDate, setPickupDate] = useState('');
+  const [declaredValue, setDeclaredValue] = useState('');
+  const [insured, setInsured] = useState(false);
+  const [notes, setNotes] = useState('');
+  const [accepted, setAccepted] = useState<Record<string, boolean>>({});
+  const [error, setError] = useState('');
+  const [createOrder, { loading: creating }] = useMutation(CREATE_ORDER);
+
+  useEffect(() => {
+    if (session?.user?.name) setPickup((current) => (current.name ? current : { ...current, name: session.user!.name! }));
+  }, [session?.user?.name]);
+
+  const base = draft ? draftToInput(draft) : null;
+  const declaredValueCents = Math.round((Number(declaredValue.replace(',', '.')) || 0) * 100);
+  const checkoutInput = useMemo(
+    () => (base && base.lines.length ? { ...base, declaredValueCents: insured ? declaredValueCents : 0, insured: insured && declaredValueCents > 0 } : null),
+    [JSON.stringify(base), insured, declaredValueCents], // eslint-disable-line react-hooks/exhaustive-deps
+  );
+  const { data, previousData, loading, error: checkoutError } = useQuery(GET_CHECKOUT, { variables: { input: checkoutInput }, skip: !checkoutInput });
+  const checkout = (data ?? previousData)?.digitisationCheckout;
+  useEffect(() => {
+    if (checkout?.pickupDates?.length && !checkout.pickupDates.includes(pickupDate)) setPickupDate(checkout.pickupDates[0]);
+  }, [checkout?.pickupDates]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  if (!loaded) return null;
+  if (!draft || !base?.lines.length) {
+    return (
+      <main className="mx-auto box-content max-w-3xl px-6 py-20 text-center">
+        <h1 className="text-2xl font-bold text-ink">Nothing to check out yet</h1>
+        <p className="mt-3 text-muted">Choose your cassettes, CDs or records first.</p>
+        <Link href="/library/digitise" className="btn-primary mt-6">Choose what to digitise</Link>
+      </main>
+    );
+  }
+
+  const currency = checkout?.currency ?? 'USD';
+  const requiredPolicies = (checkout?.policies ?? []).filter((doc: any) => doc.required);
+  const allAccepted = requiredPolicies.every((doc: any) => accepted[doc.id]);
+  const callbackUrl = '/library/digitise/checkout';
+
+  async function onSubmit(event: React.FormEvent) {
+    event.preventDefault();
+    setError('');
+    if (!allAccepted) {
+      setError('Please accept the terms to continue.');
+      return;
+    }
+    try {
+      const { data: result } = await createOrder({
+        variables: {
+          input: {
+            ...base,
+            declaredValueCents: insured ? declaredValueCents : 0,
+            insured: insured && declaredValueCents > 0,
+            pickupAddress: toAddressInput({ ...pickup, email: pickup.email || session?.user?.email || '' }, draft!.country),
+            returnAddress: draft!.originals === 'RETURN' && !sameReturn ? toAddressInput(returnAddress, draft!.country) : null,
+            pickupDate,
+            acceptedPolicyIds: (checkout?.policies ?? []).filter((doc: any) => accepted[doc.id]).map((doc: any) => doc.id),
+            customerNotes: notes || null,
+          },
+        },
+      });
+      localStorage.removeItem(DIGITISE_DRAFT_KEY);
+      const { number, checkoutUrl } = result.createDigitisationOrder;
+      if (checkoutUrl) window.location.assign(checkoutUrl);
+      else router.push(`/library/digitise/orders/${number}?payment=unavailable`);
+    } catch (e: any) {
+      setError(e?.graphQLErrors?.[0]?.message ?? e?.message ?? 'The order could not be placed.');
+    }
+  }
+
+  return (
+    <main className="min-h-screen bg-gray-50">
+      <div className="mx-auto box-content max-w-6xl px-6 py-8">
+        <Link href="/library/digitise" className="mb-4 flex w-fit items-center gap-1 text-sm text-gray-600 hover:text-gray-900">
+          <ArrowLeft className="h-4 w-4" /> Change your selection
+        </Link>
+        <h1 className="mb-6 text-3xl font-bold text-ink">Checkout</h1>
+
+        <div className="lg:grid lg:grid-cols-[minmax(0,1fr)_22rem] lg:gap-8">
+          <div className="space-y-6">
+            {status === 'loading' ? (
+              <div className="card p-5 text-sm text-gray-500">Loading…</div>
+            ) : !signedIn ? (
+              <div className="card space-y-4 p-6" data-testid="checkout-account">
+                <h2 className="flex items-center gap-2 text-lg font-semibold text-ink"><UserPlus className="h-5 w-5 text-primary-600" /> Your account</h2>
+                <p className="text-sm text-muted">
+                  Your recordings will be kept privately in your Library account, so we need one to continue. Your selection is saved and waits for you here.
+                </p>
+                <div className="flex flex-wrap gap-3">
+                  <button type="button" onClick={() => signIn('keycloak', { callbackUrl }, { prompt: 'create' })} className="btn-primary">Create an account</button>
+                  <button type="button" onClick={() => signIn('keycloak', { callbackUrl })} className="btn-secondary">I have an account - sign in</button>
+                </div>
+              </div>
+            ) : (
+              <form id="checkout-form" onSubmit={onSubmit} className="space-y-6">
+                <fieldset className="card space-y-4 p-5">
+                  <legend className="sr-only">Pickup</legend>
+                  <h2 className="flex items-center gap-2 text-lg font-semibold text-ink"><Truck className="h-5 w-5 text-primary-600" /> Pickup</h2>
+                  <AddressFields value={pickup} onChange={setPickup} country={draft.country} idPrefix="pickup" />
+                  <label className="block text-sm">
+                    <span className="font-medium text-gray-700">Pickup day</span>
+                    <select value={pickupDate} onChange={(event) => setPickupDate(event.target.value)} className="input mt-1 w-full max-w-sm" required>
+                      {(checkout?.pickupDates ?? []).map((day: string) => <option key={day} value={day}>{formatPickupDate(day)}</option>)}
+                    </select>
+                    <span className="mt-1 block text-xs text-muted">The courier comes during business hours. We e-mail the label and a packing slip before.</span>
+                  </label>
+                  {draft.originals === 'RETURN' && (
+                    <div className="space-y-3 border-t border-gray-100 pt-4">
+                      <label className="flex items-center gap-2 text-sm">
+                        <input type="checkbox" checked={sameReturn} onChange={(event) => setSameReturn(event.target.checked)} />
+                        Send my originals back to the same address
+                      </label>
+                      {!sameReturn && <AddressFields value={returnAddress} onChange={setReturnAddress} country={draft.country} idPrefix="return" />}
+                    </div>
+                  )}
+                </fieldset>
+
+                <fieldset className="card space-y-3 p-5">
+                  <legend className="sr-only">Insurance</legend>
+                  <h2 className="flex items-center gap-2 text-lg font-semibold text-ink"><ShieldCheck className="h-5 w-5 text-primary-600" /> Shipping insurance</h2>
+                  <label className="flex items-start gap-2 text-sm">
+                    <input type="checkbox" checked={insured} onChange={(event) => setInsured(event.target.checked)} className="mt-1" />
+                    <span>Insure the parcel{draft.originals === 'RETURN' ? ' both ways' : ''} for its replacement value. Sentimental value cannot be insured.</span>
+                  </label>
+                  {insured && (
+                    <label className="block text-sm">
+                      <span className="font-medium text-gray-700">Value of the contents ({currency})</span>
+                      <input value={declaredValue} onChange={(event) => setDeclaredValue(event.target.value)} inputMode="decimal" className="input mt-1 w-40" placeholder="500" />
+                    </label>
+                  )}
+                </fieldset>
+
+                <div className="card space-y-3 p-5">
+                  <label className="block text-sm">
+                    <span className="font-medium text-gray-700">Anything we should know? (optional)</span>
+                    <textarea value={notes} onChange={(event) => setNotes(event.target.value)} rows={3} maxLength={2000} className="input mt-1 w-full" placeholder="e.g. a tape is damaged, track names, which side first…" />
+                  </label>
+                </div>
+
+                <div className="card space-y-3 p-5">
+                  {requiredPolicies.length === 0 && <p className="text-sm text-amber-800">Our terms are being finalised - ordering opens once they are published.</p>}
+                  {requiredPolicies.map((doc: any) => (
+                    <label key={doc.id} className="flex items-start gap-2 text-sm">
+                      <input type="checkbox" checked={Boolean(accepted[doc.id])} onChange={(event) => setAccepted({ ...accepted, [doc.id]: event.target.checked })} className="mt-1" />
+                      <span>
+                        I have read and accept the{' '}
+                        <Link href={`/library/digitise/policies/${policySlug(doc.kind)}`} target="_blank" className="text-primary-700 underline">{doc.title}</Link>{' '}
+                        (version {doc.version}).
+                      </span>
+                    </label>
+                  ))}
+                </div>
+              </form>
+            )}
+          </div>
+
+          <aside className="mt-6 lg:mt-0">
+            <div className="card space-y-4 p-5 lg:sticky lg:top-20" data-testid="checkout-summary">
+              <h2 className="text-lg font-semibold text-ink">Your order</h2>
+              {checkoutError && <p className="text-sm text-red-700">{checkoutError.message}</p>}
+              {checkout && (
+                <>
+                  <ul className="space-y-1.5 text-sm">
+                    {[...checkout.lines, ...checkout.extraLines].map((line: any) => (
+                      <li key={line.sku} className={`flex justify-between gap-3 ${line.totalCents < 0 ? 'text-emerald-700' : ''}`}>
+                        <span className={line.totalCents < 0 ? '' : 'text-gray-700'}>{line.quantity > 1 ? `${line.quantity} × ` : ''}{line.label}</span>
+                        <span className="tabular-nums">{line.totalCents < 0 ? '−' : ''}{formatMoney(Math.abs(line.totalCents), currency)}</span>
+                      </li>
+                    ))}
+                  </ul>
+                  <div className={`flex items-baseline justify-between border-t border-gray-100 pt-3 ${loading ? 'opacity-60' : ''}`}>
+                    <span className="font-semibold text-ink">Total</span>
+                    <span className="text-xl font-bold tabular-nums text-ink" data-testid="checkout-total">{formatMoney(checkout.totalCents, currency)}</span>
+                  </div>
+                  {checkout.shippingEstimated && <p className="text-xs text-muted">Shipping is charged at a fixed express rate per leg.</p>}
+                  {['FR', 'DE', 'GB'].includes(draft.country) && checkout.lab?.country !== draft.country && (
+                    <p className="text-xs text-muted">When your parcel comes back from Switzerland, your country may charge import VAT and a carrier fee on the service value.</p>
+                  )}
+                  {checkout.problems.map((problem: string) => <p key={problem} className="rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-900">{problem}</p>)}
+                </>
+              )}
+              {error && <p className="text-sm text-red-700" role="alert">{error}</p>}
+              <button
+                type="submit"
+                form="checkout-form"
+                disabled={!signedIn || !checkout?.available || creating || !allAccepted || requiredPolicies.length === 0}
+                className="btn-primary flex w-full items-center justify-center gap-2"
+                data-testid="checkout-pay"
+              >
+                <Lock className="h-4 w-4" /> {creating ? 'Opening payment…' : checkout ? `Pay ${formatMoney(checkout.totalCents, currency)}` : 'Pay'}
+              </button>
+              <p className="text-center text-xs text-muted">Secure card payment with Stripe. You can cancel for a full refund until the courier is booked.</p>
+              <p className="text-center text-xs text-muted">Seller: Bruneau Music &amp; Media Group LLC (Texas, US), operating mymusic.coach.</p>
+            </div>
+          </aside>
+        </div>
+      </div>
+    </main>
+  );
+}

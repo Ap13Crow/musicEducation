@@ -53,6 +53,13 @@ export const EMAIL_TEMPLATES = [
     intro: 'Hello {{name}}, as you asked, your originals have been {{decision}}. Thank you for giving them a second life.',
   },
   {
+    kind: 'ORDER_CANCELLED',
+    label: 'Order cancelled / refunded',
+    placeholders: [...COMMON, 'total'],
+    subject: 'Your digitisation order {{orderNumber}} is cancelled',
+    intro: 'Hello {{name}}, your order {{orderNumber}} has been cancelled. If you had paid, the full amount of {{total}} is refunded to your card within a few days.',
+  },
+  {
     kind: 'TICKET_UPDATE',
     label: 'Support request updated',
     placeholders: ['name', 'ticketNumber', 'ticketUrl', 'status'],

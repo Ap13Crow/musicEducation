@@ -18,6 +18,7 @@ import {
 } from '../lib/pricing.js';
 import { grantCredits } from '../lib/lessonCredits.js';
 import type { GraphQLContext } from '../types.js';
+import { applyPaidDigitisationCheckout } from './digitisationOrders.js';
 
 // No explicit apiVersion - the SDK pins and sends its own default (the
 // installed stripe package version determines it), per the integration
@@ -117,7 +118,7 @@ async function refreshStripePayoutReadiness(
   }
 }
 
-async function recordSucceededCheckoutPayment(
+export async function recordSucceededCheckoutPayment(
   prisma: GraphQLContext['prisma'],
   session: Stripe.Checkout.Session,
 ) {
@@ -323,6 +324,8 @@ export async function handleStripeWebhook(prisma: import('@my-music-coach/databa
           amount: payment.amount.toNumber(), currency: payment.currency,
         });
       }
+    } else if (type === 'digitisation') {
+      await applyPaidDigitisationCheckout(prisma, session, payment);
     } else if (type === 'booking') {
       await applyPaidBookingCheckout(prisma, session, payment);
     } else if (type === 'booking_cart') {

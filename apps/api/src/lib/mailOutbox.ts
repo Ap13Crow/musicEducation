@@ -45,7 +45,8 @@ export async function enqueueMail(
       | 'BOOKING_CANCELLED'
       | 'EVENT_CONFIRMATION'
       | 'EVENT_CANCELLED'
-      | 'STUDENT_WEEKLY_DIGEST';
+      | 'STUDENT_WEEKLY_DIGEST'
+      | 'DIGITISATION';
     bookingId?: string;
     eventBookingId?: string;
     recipients: string[];

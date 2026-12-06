@@ -10,6 +10,7 @@ import { PoliciesSection } from './digitisation/PoliciesSection';
 import { RightsSection } from './digitisation/RightsSection';
 import { EmailsSection } from './digitisation/EmailsSection';
 import { AuditLogSection } from './digitisation/AuditLogSection';
+import { OrdersSection } from './digitisation/OrdersSection';
 import { formatMoney } from '@/lib/digitisation';
 
 // Admin → Digitisation (docs/plans/digitisation-service.md, slices 2 + 5b):
@@ -19,6 +20,7 @@ import { formatMoney } from '@/lib/digitisation';
 // texts and the change log. Every change is recorded in AdminAuditLog.
 
 const SECTIONS = [
+  { id: 'orders', label: 'Orders' },
   { id: 'prices', label: 'Service & prices' },
   { id: 'labs', label: 'Labs' },
   { id: 'keys', label: 'API keys' },
@@ -30,7 +32,7 @@ const SECTIONS = [
 type SectionId = (typeof SECTIONS)[number]['id'];
 
 export function DigitisationAdminTab() {
-  const [section, setSection] = useState<SectionId>('prices');
+  const [section, setSection] = useState<SectionId>('orders');
   return (
     <div className="space-y-6">
       <nav className="flex flex-wrap gap-1 rounded-xl border border-gray-200 bg-white p-1" aria-label="Digitisation settings">
@@ -46,6 +48,7 @@ export function DigitisationAdminTab() {
           </button>
         ))}
       </nav>
+      {section === 'orders' && <OrdersSection />}
       {section === 'prices' && <PricesSection />}
       {section === 'labs' && <LabsSection />}
       {section === 'keys' && <LogisticsKeysSection />}
@@ -189,7 +192,7 @@ function PricesSection() {
         </div>
         {!enabled && (
           <p className="mt-3 rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-900">
-            Checkout, shipping and support are not built yet - keep the service closed until they are (plan: no paid order before support tickets).
+            Shipping (live courier pickups) and support tickets are not built yet - keep the service closed until they are. Admins can already place test orders; they are charged for real and can be cancelled for a full refund.
           </p>
         )}
       </section>

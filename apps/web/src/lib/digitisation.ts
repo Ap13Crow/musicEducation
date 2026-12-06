@@ -28,3 +28,27 @@ export function formatMoney(cents: number, currency: string): string {
 export const policySlug = (kind: string) => kind.toLowerCase().replace(/_/g, '-');
 export const policyKindFromSlug = (slug: string | undefined) =>
   slug && /^[a-z-]{3,60}$/.test(slug) ? slug.toUpperCase().replace(/-/g, '_') : null;
+
+export const COUNTRY_NAMES: Record<string, string> = { US: 'United States', FR: 'France', DE: 'Germany', GB: 'United Kingdom', CH: 'Switzerland' };
+
+export function formatPickupDate(ymd: string, options: Intl.DateTimeFormatOptions = { weekday: 'long', day: 'numeric', month: 'long' }): string {
+  return new Date(`${ymd}T12:00:00Z`).toLocaleDateString(undefined, { ...options, timeZone: 'UTC' });
+}
+
+// The draft as GraphQL quote/checkout input.
+export function draftToInput(draft: DigitiseDraft) {
+  return {
+    country: draft.country,
+    lines: Object.entries(draft.media)
+      .filter(([, counts]) => counts.quantity > 0)
+      .map(([sku, counts]) => ({ sku, quantity: counts.quantity, restoration: counts.restoration, remaster: counts.remaster, long: counts.long })),
+    usbStick: draft.usbStick,
+    cdCopies: draft.cdCopies,
+    originals: draft.originals,
+  };
+}
+
+export type AddressForm = {
+  name: string; company: string; street1: string; street2: string; postalCode: string; city: string; region: string; phone: string; email: string;
+};
+export const EMPTY_ADDRESS: AddressForm = { name: '', company: '', street1: '', street2: '', postalCode: '', city: '', region: '', phone: '', email: '' };

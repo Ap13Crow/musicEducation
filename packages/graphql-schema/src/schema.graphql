@@ -2568,6 +2568,139 @@ type AdminAuditEntry {
   actor: String!
 }
 
+# ── Digitisation orders (slice 3) ───────────────────────────────────────────
+input DigitisationAddressInput {
+  name: String!
+  company: String
+  street1: String!
+  street2: String
+  postalCode: String!
+  city: String!
+  region: String
+  country: String!
+  phone: String!
+  email: String
+}
+
+input DigitisationCheckoutInput {
+  country: String!
+  lines: [DigitisationQuoteLineInput!]!
+  usbStick: Boolean
+  cdCopies: Int
+  # RETURN, DONATE or DISPOSE
+  originals: String!
+  declaredValueCents: Int
+  insured: Boolean
+}
+
+input CreateDigitisationOrderInput {
+  country: String!
+  lines: [DigitisationQuoteLineInput!]!
+  usbStick: Boolean
+  cdCopies: Int
+  originals: String!
+  declaredValueCents: Int
+  insured: Boolean
+  pickupAddress: DigitisationAddressInput!
+  # Omit to return to the pickup address.
+  returnAddress: DigitisationAddressInput
+  # YYYY-MM-DD, one of digitisationCheckout.pickupDates
+  pickupDate: String!
+  acceptedPolicyIds: [ID!]!
+  customerNotes: String
+}
+
+type DigitisationCheckoutLine {
+  sku: String!
+  label: String!
+  quantity: Int!
+  unitCents: Int!
+  totalCents: Int!
+}
+
+type DigitisationCheckoutLab {
+  code: String!
+  name: String!
+  country: String!
+}
+
+type DigitisationCheckoutPolicy {
+  id: ID!
+  kind: String!
+  version: Int!
+  title: String!
+  required: Boolean!
+}
+
+type DigitisationCheckout {
+  available: Boolean!
+  problems: [String!]!
+  priceVersionId: ID!
+  currency: String!
+  itemCount: Int!
+  # Service lines (incl. a negative DISCOUNT line) and shipping/insurance.
+  lines: [DigitisationCheckoutLine!]!
+  extraLines: [DigitisationCheckoutLine!]!
+  serviceCents: Int!
+  totalCents: Int!
+  # Shipping is a flat estimate until live courier rates are connected.
+  shippingEstimated: Boolean!
+  lab: DigitisationCheckoutLab
+  pickupDates: [String!]!
+  policies: [DigitisationCheckoutPolicy!]!
+}
+
+type DigitisationPaymentStart {
+  number: String!
+  checkoutUrl: String
+}
+
+type DigitisationOrderEvent {
+  id: ID!
+  type: String!
+  message: String!
+  customerVisible: Boolean!
+  createdAt: DateTime!
+}
+
+type DigitisationOrderCustomer {
+  id: ID!
+  email: String
+  name: String
+}
+
+type DigitisationOrder {
+  id: ID!
+  number: String!
+  status: String!
+  statusLabel: String!
+  labCode: String!
+  country: String!
+  currency: String!
+  originalsChoice: String!
+  pickupAddress: JSON!
+  returnAddress: JSON
+  pickupDate: String!
+  declaredValueCents: Int!
+  insured: Boolean!
+  totalCents: Int!
+  shippingEstimated: Boolean!
+  itemCount: Int!
+  lines: [DigitisationCheckoutLine!]!
+  acceptedPolicies: JSON!
+  customerNotes: String
+  canCancel: Boolean!
+  canPay: Boolean!
+  paidAt: DateTime
+  cancelledAt: DateTime
+  refundedAt: DateTime
+  createdAt: DateTime!
+  # Customer-visible events; admins see all.
+  events: [DigitisationOrderEvent!]!
+  # Admins only.
+  customer: DigitisationOrderCustomer
+}
+
 type Query {
   # Auth
   me: User
@@ -2747,6 +2880,11 @@ type Query {
   digitisationRightsSettings: DigitisationRightsSettings!
   digitisationEmailTemplates: [DigitisationEmailTemplate!]!
   adminAuditLog(area: String, limit: Int): [AdminAuditEntry!]!
+  # Digitisation orders (slice 3). digitisationCheckout is public.
+  digitisationCheckout(input: DigitisationCheckoutInput!): DigitisationCheckout!
+  myDigitisationOrders: [DigitisationOrder!]!
+  digitisationOrder(number: String!): DigitisationOrder!
+  adminDigitisationOrders(status: String, limit: Int): [DigitisationOrder!]!
   myLibraryFolderItems(folderId: ID!, page: Int, limit: Int): LibraryItemConnection!
   myLibraryItemStates(itemIds: [ID!]!): [LibraryItemState!]!
   myLibraryEngagement(itemId: ID!): [LibraryEngagement!]!
@@ -2869,6 +3007,14 @@ type Mutation {
   updateDigitisationRightsSettings(input: DigitisationRightsSettingsInput!): DigitisationRightsSettings!
   updateDigitisationEmailTemplate(kind: String!, subject: String!, intro: String!): DigitisationEmailTemplate!
   resetDigitisationEmailTemplate(kind: String!): DigitisationEmailTemplate!
+  # Creates the order and a Stripe Checkout Session (checkoutUrl; null if
+  # Stripe could not be reached - payDigitisationOrder retries).
+  createDigitisationOrder(input: CreateDigitisationOrderInput!): DigitisationPaymentStart!
+  payDigitisationOrder(number: String!): DigitisationPaymentStart!
+  reconcileDigitisationPayment(sessionId: String!): DigitisationOrder!
+  # Before the pickup is booked: unpaid orders are cancelled, paid ones
+  # refunded in full.
+  cancelDigitisationOrder(number: String!, reason: String): DigitisationOrder!
   # Older per-question flow, kept for clients still loaded in a browser.
   submitQuizAnswer(input: SubmitQuizAnswerInput!): QuizAnswer!
   completeQuizAttempt(attemptId: ID!): QuizAttempt!

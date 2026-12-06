@@ -67,3 +67,4 @@ configMapGenerator:
       - 060-library-private-items.sql
       - 061-digitisation-prices.sql
       - 062-digitisation-back-office.sql
+      - 063-digitisation-orders.sql
