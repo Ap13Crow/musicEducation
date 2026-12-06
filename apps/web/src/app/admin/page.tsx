@@ -10,12 +10,13 @@ import { LibraryImportSearch } from '@/components/admin/LibraryImportSearch';
 import { SEARCH_INFO_FIELDS, SearchNotice } from '@/components/SearchNotice';
 import { LibraryUsageTab } from '@/components/admin/LibraryUsageTab';
 import { MembershipRevenueCard } from '@/components/admin/MembershipRevenueCard';
+import { DigitisationAdminTab } from '@/components/admin/DigitisationAdminTab';
 import {
   Users, BookOpen, Calendar, DollarSign, Settings, Shield,
-  Key, Video, CreditCard, BarChart3, UserCog, ChevronRight, UserCheck, Mail, RefreshCw, Library,
+  Key, Video, CreditCard, BarChart3, UserCog, ChevronRight, UserCheck, Mail, RefreshCw, Library, Disc3,
 } from 'lucide-react';
 
-type Tab = 'overview' | 'users' | 'applications' | 'content' | 'library' | 'mail' | 'settings';
+type Tab = 'overview' | 'users' | 'applications' | 'content' | 'library' | 'digitisation' | 'mail' | 'settings';
 
 // Identity/config defaults shown in the admin UI. Driven by NEXT_PUBLIC_* env
 // so they reflect the deployment; defaults target the production domain.
@@ -1107,6 +1108,7 @@ const TABS: { id: Tab; label: string; icon: any }[] = [
   { id: 'applications', label: 'Applications', icon: UserCheck },
   { id: 'content', label: 'Content', icon: BookOpen },
   { id: 'library', label: 'Library use', icon: Library },
+  { id: 'digitisation', label: 'Digitisation', icon: Disc3 },
   { id: 'mail', label: 'Mail queue', icon: Mail },
   { id: 'settings', label: 'Settings', icon: Settings },
 ];
@@ -1221,6 +1223,7 @@ export default function AdminPage() {
             {activeTab === 'applications' && <ApplicationsTab />}
             {activeTab === 'content' && <ContentTab />}
             {activeTab === 'library' && <LibraryUsageTab />}
+            {activeTab === 'digitisation' && <DigitisationAdminTab />}
             {activeTab === 'mail' && <MailOutboxTab />}
             {activeTab === 'settings' && <SettingsTab />}
           </div>

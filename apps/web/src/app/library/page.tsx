@@ -11,8 +11,39 @@ import { CARD_FIELDS, ItemGrid, LoadingGrid } from '@/components/library/Library
 import { LibrarySearchView } from '@/components/library/LibrarySearchView';
 import { LibraryRecommendations } from '@/components/library/LibraryRecommendations';
 import { PillarHeader } from '@/components/PillarHeader';
+import Link from 'next/link';
+import { useSession } from 'next-auth/react';
+import { hasRole } from '@/lib/roles';
 
 const PAGE_SIZE = 24;
+
+const DIGITISATION_OPEN = gql`
+  query DigitisationOpen { digitisationOffer { priceVersionId enabled } }
+`;
+
+// "Digitise your records" entry point - shown once the service is open (and
+// to admins before that, to preview it).
+function DigitiseCallout() {
+  const { data: session } = useSession();
+  const isAdmin = hasRole((session as any)?.roles, 'ADMIN');
+  const { data } = useQuery(DIGITISATION_OPEN);
+  const enabled = data?.digitisationOffer?.enabled;
+  if (!data || (!enabled && !isAdmin)) return null;
+  return (
+    <Link
+      href="/library/digitise"
+      className="mt-5 inline-flex max-w-full items-center gap-3 rounded-xl border border-primary-100 bg-primary-50 px-4 py-3 text-sm text-primary-800 hover:border-primary-300"
+      data-testid="digitise-callout"
+    >
+      <Disc3 className="h-5 w-5 shrink-0 text-primary-600" />
+      <span>
+        <span className="font-semibold">Digitise your cassettes, CDs and records</span>
+        <span className="hidden sm:inline"> - we collect them at home and keep the recordings privately in your Library.</span>
+        {!enabled && <span className="ml-1 text-xs text-amber-700">(admin preview)</span>}
+      </span>
+    </Link>
+  );
+}
 
 const GET_FAVORITES = gql`
   query MyLibraryFavorites($page: Int, $limit: Int) {
@@ -192,6 +223,7 @@ function LibraryPageContent() {
             Deutsche Nationalbibliothek and openly licensed collections.
             {signedIn ? ' Star what you like and keep it in your own folders.' : ' Sign in to keep favorites and folders.'}
           </PillarHeader>
+          <DigitiseCallout />
         </div>
       </div>
 

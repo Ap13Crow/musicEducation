@@ -2267,6 +2267,123 @@ input CreateReviewInput {
 
 # ── Queries ──────────
 
+# ── Digitisation service (docs/plans/digitisation-service.md) ──────────────
+type DigitisationCountry {
+  code: String!
+  name: String!
+  currency: String!
+}
+
+type DigitisationSkuPrice {
+  currency: String!
+  amountCents: Int!
+  active: Boolean!
+}
+
+# MEDIA: one physical item (both sides). MEDIA_OPTION: an extra on one kind
+# of media (appliesTo). ITEM_OPTION: an extra per item. ORDER_OPTION: once
+# per order or per copy. FEE: on every order. INFO: shown, never quoted.
+type DigitisationSku {
+  sku: String!
+  kind: String!
+  label: String!
+  description: String!
+  appliesTo: String
+  prices: [DigitisationSkuPrice!]!
+}
+
+type DigitisationDiscountTier {
+  minItems: Int!
+  percent: Float!
+}
+
+type DigitisationPricingRules {
+  discountTiers: [DigitisationDiscountTier!]!
+  shippingBufferPercent: Float!
+  insurancePercent: Float!
+}
+
+type DigitisationOffer {
+  priceVersionId: ID!
+  # Public offer only: false until an admin opens the service to visitors.
+  enabled: Boolean
+  publishedAt: DateTime!
+  note: String
+  createdBy: String
+  countries: [DigitisationCountry!]!
+  skus: [DigitisationSku!]!
+  rules: DigitisationPricingRules!
+}
+
+type DigitisationQuoteLine {
+  sku: String!
+  label: String!
+  quantity: Int!
+  unitCents: Int!
+  totalCents: Int!
+  discountable: Boolean!
+}
+
+type DigitisationNextTier {
+  minItems: Int!
+  percent: Float!
+  itemsToGo: Int!
+}
+
+# Service price only - shipping and insurance are added at checkout.
+type DigitisationQuote {
+  priceVersionId: ID!
+  country: String!
+  currency: String!
+  lines: [DigitisationQuoteLine!]!
+  itemCount: Int!
+  discountableCents: Int!
+  discountPercent: Float!
+  discountCents: Int!
+  totalCents: Int!
+  nextTier: DigitisationNextTier
+  unavailable: [String!]!
+}
+
+input DigitisationQuoteLineInput {
+  sku: String!
+  quantity: Int!
+  restoration: Int
+  remaster: Int
+  long: Int
+}
+
+input DigitisationQuoteInput {
+  country: String!
+  lines: [DigitisationQuoteLineInput!]!
+  usbStick: Boolean
+  cdCopies: Int
+}
+
+input DigitisationPriceInput {
+  sku: String!
+  currency: String!
+  amountCents: Int!
+  active: Boolean
+}
+
+input DigitisationDiscountTierInput {
+  minItems: Int!
+  percent: Float!
+}
+
+input DigitisationPricingRulesInput {
+  discountTiers: [DigitisationDiscountTierInput!]!
+  shippingBufferPercent: Float!
+  insurancePercent: Float!
+}
+
+input PublishDigitisationPriceListInput {
+  prices: [DigitisationPriceInput!]!
+  rules: DigitisationPricingRulesInput!
+  note: String
+}
+
 type Query {
   # Auth
   me: User
@@ -2431,6 +2548,11 @@ type Query {
   myLibraryFavorites(page: Int, limit: Int): LibraryItemConnection!
   # The signed-in user's own non-public items (e.g. digitised records).
   myPrivateLibraryItems(page: Int, limit: Int): LibraryItemConnection!
+  # Public (no sign-in): the digitisation service's offer and an exact quote.
+  digitisationOffer: DigitisationOffer!
+  digitisationQuote(input: DigitisationQuoteInput!): DigitisationQuote!
+  # Admin: published price lists, newest first.
+  digitisationPriceVersions(limit: Int): [DigitisationOffer!]!
   myLibraryFolderItems(folderId: ID!, page: Int, limit: Int): LibraryItemConnection!
   myLibraryItemStates(itemIds: [ID!]!): [LibraryItemState!]!
   myLibraryEngagement(itemId: ID!): [LibraryEngagement!]!
@@ -2538,6 +2660,8 @@ type Mutation {
   # attempt (and the lesson) and returns it with results revealed. A second
   # submission is a retake. Unanswered questions score 0.
   submitQuiz(lessonId: ID!, answers: [QuizSubmissionAnswerInput!]!): QuizAttempt!
+  # Admin: publish a new digitisation price list (older ones stay for past orders).
+  publishDigitisationPriceList(input: PublishDigitisationPriceListInput!): DigitisationOffer!
   # Older per-question flow, kept for clients still loaded in a browser.
   submitQuizAnswer(input: SubmitQuizAnswerInput!): QuizAnswer!
   completeQuizAttempt(attemptId: ID!): QuizAttempt!

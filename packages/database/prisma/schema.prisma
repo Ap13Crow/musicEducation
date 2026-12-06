@@ -1938,3 +1938,34 @@ model CourseInvitation {
   @@unique([courseId, email])
   @@index([email])
 }
+
+// ── Digitisation service (docs/plans/digitisation-service.md) ────────────────
+// Price lists are versioned: an admin edit publishes a new version and every
+// order keeps the id of the version it was quoted on, so past orders never
+// change. The current list is the newest version.
+model DigitisationPriceVersion {
+  id          String              @id @default(cuid())
+  // Discount tiers, shipping buffer and insurance rate
+  // (apps/api/src/lib/digitisationPricing.ts PricingRules).
+  rules       Json
+  note        String?
+  createdById String?
+  createdAt   DateTime            @default(now())
+  prices      DigitisationPrice[]
+
+  @@index([createdAt])
+}
+
+model DigitisationPrice {
+  id          String                   @id @default(cuid())
+  versionId   String
+  // A SKU of apps/api/src/lib/digitisationPricing.ts DIGITISATION_SKUS.
+  sku         String
+  // USD, EUR, GBP or CHF.
+  currency    String
+  amountCents Int
+  active      Boolean                  @default(true)
+  version     DigitisationPriceVersion @relation(fields: [versionId], references: [id], onDelete: Cascade)
+
+  @@unique([versionId, sku, currency])
+}

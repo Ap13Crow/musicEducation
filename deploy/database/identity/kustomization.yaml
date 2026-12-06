@@ -65,3 +65,4 @@ configMapGenerator:
       - 058-library-audio-restoration.sql
       - 059-library-recordings.sql
       - 060-library-private-items.sql
+      - 061-digitisation-prices.sql
