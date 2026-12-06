@@ -3,6 +3,7 @@
 process.env.JWT_SECRET = 'test-secret-key-for-unit-tests';
 
 import { requireAuth, requireRole } from '../middleware/auth';
+import { gradeQuiz, isAnswerCorrect } from '../lib/quizGrading';
 
 describe('quiz authoring permission checks', () => {
   it('allows TEACHER and ADMIN to author questions', () => {
@@ -24,15 +25,6 @@ describe('quiz-taking permission checks', () => {
     expect(() => requireAuth(null)).toThrow('UNAUTHENTICATED');
   });
 });
-
-// Mirrors the exact-set-match grading in submitQuizAnswer: correct only when
-// the selected option ids are exactly the set of correct option ids - no
-// missing choices on a multi-select question, no extra ones either.
-function isAnswerCorrect(correctOptionIds: string[], selectedOptionIds: string[]): boolean {
-  const correct = new Set(correctOptionIds);
-  const selected = new Set(selectedOptionIds);
-  return correct.size === selected.size && [...correct].every((id) => selected.has(id));
-}
 
 describe('quiz answer grading', () => {
   it('grades a correct single-choice answer', () => {
@@ -57,5 +49,45 @@ describe('quiz answer grading', () => {
 
   it('rejects an empty submission against a question with correct options', () => {
     expect(isAnswerCorrect(['a'], [])).toBe(false);
+  });
+});
+
+describe('whole-quiz grading (submitQuiz)', () => {
+  const questions = [
+    { id: 'q1', points: 1, options: [{ id: 'a', isCorrect: true }, { id: 'b', isCorrect: false }] },
+    { id: 'q2', points: 2, options: [{ id: 'c', isCorrect: true }, { id: 'd', isCorrect: true }, { id: 'e', isCorrect: false }] },
+    { id: 'q3', points: 3, options: [{ id: 'f', isCorrect: false }, { id: 'g', isCorrect: true }] },
+  ];
+
+  it('grades every question in one pass and totals the score', () => {
+    const r = gradeQuiz(questions, [
+      { questionId: 'q1', selectedOptionIds: ['a'] },
+      { questionId: 'q2', selectedOptionIds: ['d', 'c'] },
+      { questionId: 'q3', selectedOptionIds: ['f'] },
+    ]);
+    expect(r.score).toBe(3);
+    expect(r.maxScore).toBe(6);
+    expect(r.answers.map((a) => a.isCorrect)).toEqual([true, true, false]);
+  });
+
+  it('scores an unanswered question 0 but still records it', () => {
+    const r = gradeQuiz(questions, [{ questionId: 'q1', selectedOptionIds: ['a'] }]);
+    expect(r.answers).toHaveLength(3);
+    expect(r.answers[1]).toEqual({ questionId: 'q2', selectedOptionIds: [], isCorrect: false, pointsAwarded: 0 });
+    expect(r.score).toBe(1);
+  });
+
+  it('ignores foreign questions and option ids from the client', () => {
+    const r = gradeQuiz(questions, [
+      { questionId: 'other', selectedOptionIds: ['x'] },
+      { questionId: 'q3', selectedOptionIds: ['g', 'a'] },
+    ]);
+    expect(r.answers).toHaveLength(3);
+    expect(r.answers[2]).toMatchObject({ selectedOptionIds: ['g'], isCorrect: true, pointsAwarded: 3 });
+  });
+
+  it('never awards points for an empty pick on a question without a correct option', () => {
+    const r = gradeQuiz([{ id: 'q', points: 1, options: [{ id: 'z', isCorrect: false }] }], []);
+    expect(r.score).toBe(0);
   });
 });

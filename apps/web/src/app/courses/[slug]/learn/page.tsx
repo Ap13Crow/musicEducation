@@ -65,19 +65,11 @@ const GET_QUIZ_ATTEMPT = gql`
     }
   }
 `;
-const START_QUIZ_ATTEMPT = gql`
-  mutation StartQuizAttemptFromLearn($lessonId: ID!) {
-    startQuizAttempt(lessonId: $lessonId) { id score maxScore completedAt }
-  }
-`;
-const SUBMIT_QUIZ_ANSWER = gql`
-  mutation SubmitQuizAnswerFromLearn($input: SubmitQuizAnswerInput!) {
-    submitQuizAnswer(input: $input) { id questionId selectedOptionIds isCorrect pointsAwarded }
-  }
-`;
-const COMPLETE_QUIZ_ATTEMPT = gql`
-  mutation CompleteQuizAttemptFromLearn($attemptId: ID!) {
-    completeQuizAttempt(attemptId: $attemptId) {
+// The quiz is submitted as a whole: every answer in one call, graded and
+// completed on the server; results are shown only after that.
+const SUBMIT_QUIZ = gql`
+  mutation SubmitQuizFromLearn($lessonId: ID!, $answers: [QuizSubmissionAnswerInput!]!) {
+    submitQuiz(lessonId: $lessonId, answers: $answers) {
       id score maxScore completedAt
       answers { id questionId selectedOptionIds isCorrect pointsAwarded }
     }
@@ -183,7 +175,7 @@ export default function CourseLearnPage() {
     const key = new Map<string, string[]>(
       (answerKeyData?.lessonAnswerKey ?? []).map((k: any) => [k.questionId, k.correctOptionIds]),
     );
-    const reveal = previewQuiz.finished || currentLesson.feedbackMode !== 'AT_END';
+    const reveal = previewQuiz.finished;
     let score = 0;
     const answers = Object.entries(previewQuiz.answers).map(([questionId, selectedOptionIds]) => {
       const question = currentLesson.quizQuestions.find((q: any) => q.id === questionId);
@@ -197,14 +189,17 @@ export default function CourseLearnPage() {
     return { id: 'preview', score, maxScore, completedAt: previewQuiz.finished ? new Date().toISOString() : null, answers };
   }, [preview, previewQuiz, currentLesson, answerKeyData]);
   const attempt = preview ? previewAttempt : attemptData?.myQuizAttempt;
-  const [startQuizAttempt, { loading: startingQuiz }] = useMutation(START_QUIZ_ATTEMPT);
-  const [submitQuizAnswer, { loading: submittingAnswer }] = useMutation(SUBMIT_QUIZ_ANSWER);
-  const [completeQuizAttempt, { loading: completingQuiz }] = useMutation(COMPLETE_QUIZ_ATTEMPT);
-  // Local in-progress picks, keyed by question id, before a question is submitted.
+  const [submitQuiz, { loading: submittingQuiz }] = useMutation(SUBMIT_QUIZ);
+  // Local picks, keyed by question id, until the whole quiz is submitted.
   const [quizSelections, setQuizSelections] = useState<Record<string, string[]>>({});
+  // True while the student is taking the quiz again after seeing results.
+  const [retakingQuiz, setRetakingQuiz] = useState(false);
+  const [quizError, setQuizError] = useState<string | null>(null);
 
   useEffect(() => {
     setQuizSelections({});
+    setRetakingQuiz(false);
+    setQuizError(null);
   }, [currentLesson?.id]);
 
   // Slide deck (contentType SLIDES) - each slide its own uploaded file,
@@ -238,40 +233,43 @@ export default function CourseLearnPage() {
     });
   }
 
-  async function handleStartQuiz() {
+  // Picks for one question: local edits first, else what an unfinished
+  // attempt from the older per-question flow already saved.
+  function selectionsFor(questionId: string): string[] {
+    if (quizSelections[questionId]) return quizSelections[questionId];
+    if (attempt && !attempt.completedAt) {
+      return attempt.answers.find((a: any) => a.questionId === questionId)?.selectedOptionIds ?? [];
+    }
+    return [];
+  }
+
+  async function handleSubmitQuiz() {
     if (!currentLesson) return;
+    const questions = currentLesson.quizQuestions;
+    const answers = questions.map((q: any) => ({ questionId: q.id, selectedOptionIds: selectionsFor(q.id) }));
+    const unanswered = answers.filter((a: any) => a.selectedOptionIds.length === 0).length;
+    if (unanswered > 0 && !confirm(`${unanswered} of ${questions.length} questions have no answer and will score 0. Submit anyway?`)) return;
+    setQuizError(null);
     if (preview) {
-      setPreviewQuiz({ answers: {}, finished: false });
-      setQuizSelections({});
+      setPreviewQuiz({ answers: Object.fromEntries(answers.map((a: any) => [a.questionId, a.selectedOptionIds])), finished: true });
+      setPreviewCompletedIds((prev) => new Set(prev).add(currentLesson.id));
+      setRetakingQuiz(false);
       return;
     }
-    await startQuizAttempt({ variables: { lessonId: currentLesson.id } });
+    try {
+      await submitQuiz({ variables: { lessonId: currentLesson.id, answers } });
+      await Promise.all([refetchAttempt(), refetchEnrollment()]);
+      setRetakingQuiz(false);
+    } catch (e: any) {
+      setQuizError(e?.message ?? 'The quiz could not be submitted. Please try again.');
+    }
+  }
+
+  function handleRetakeQuiz() {
     setQuizSelections({});
-    await refetchAttempt();
-  }
-
-  async function handleSubmitAnswer(question: any) {
-    if (!attempt) return;
-    const selectedOptionIds = quizSelections[question.id] ?? [];
-    if (selectedOptionIds.length === 0) return;
-    if (preview) {
-      setPreviewQuiz((prev) => prev && { ...prev, answers: { ...prev.answers, [question.id]: selectedOptionIds } });
-      return;
-    }
-    await submitQuizAnswer({ variables: { input: { attemptId: attempt.id, questionId: question.id, selectedOptionIds } } });
-    await refetchAttempt();
-  }
-
-  async function handleFinishQuiz() {
-    if (!attempt) return;
-    if (preview) {
-      setPreviewQuiz((prev) => prev && { ...prev, finished: true });
-      if (currentLesson) setPreviewCompletedIds((prev) => new Set(prev).add(currentLesson.id));
-      return;
-    }
-    await completeQuizAttempt({ variables: { attemptId: attempt.id } });
-    await refetchAttempt();
-    await refetchEnrollment();
+    setQuizError(null);
+    if (preview) setPreviewQuiz(null);
+    else setRetakingQuiz(true);
   }
 
   if (loading) {
@@ -290,8 +288,11 @@ export default function CourseLearnPage() {
   const progressPct = preview
     ? Math.round((lessons.length ? previewCompletedIds.size / lessons.length : 0) * 100)
     : Math.round((enrollment?.progress ?? 0) * 100);
-  const allQuestionsAnswered =
-    hasQuiz && attempt && currentLesson.quizQuestions.every((q: any) => attempt.answers.some((a: any) => a.questionId === q.id));
+  // Results view once the quiz is submitted; otherwise the answer form.
+  const showQuizResults = Boolean(attempt?.completedAt) && !retakingQuiz;
+  const answeredCount = hasQuiz
+    ? currentLesson.quizQuestions.filter((q: any) => selectionsFor(q.id).length > 0).length
+    : 0;
 
   return (
     <div className="min-h-screen bg-gray-50">
@@ -484,81 +485,72 @@ export default function CourseLearnPage() {
                 {unlocked && hasQuiz && (
                   <div className="mt-6 border-t border-gray-100 pt-6">
                     <h2 className="text-lg font-semibold">Quiz</h2>
-                    {!attempt ? (
-                      <button onClick={handleStartQuiz} disabled={startingQuiz} className="btn-primary mt-3 rounded-lg px-4 py-2 text-sm">
-                        {startingQuiz ? 'Starting…' : 'Start quiz'}
-                      </button>
-                    ) : (
-                      <div className="mt-3 space-y-4">
-                        {attempt.completedAt && (
-                          <p className="text-sm font-medium text-green-700">
-                            Score: {attempt.score} / {attempt.maxScore}
-                          </p>
-                        )}
-                        {currentLesson.quizQuestions.map((question: any) => {
-                          const answer = attempt.answers.find((a: any) => a.questionId === question.id);
-                          const selections = quizSelections[question.id] ?? answer?.selectedOptionIds ?? [];
-                          const locked = Boolean(answer) || Boolean(attempt.completedAt);
-                          return (
-                            <div key={question.id} className="rounded-lg border border-gray-200 p-3">
-                              <p className="text-sm font-medium">
-                                {question.text}{' '}
-                                <span className="text-xs font-normal text-gray-400">
-                                  ({question.points} pt{question.points === 1 ? '' : 's'}
-                                  {question.type === 'MULTIPLE_CHOICE' ? ' · select all that apply' : ''})
-                                </span>
-                              </p>
-                              {question.imageUrl && (
-                                <img src={question.imageUrl} alt="" className="mt-2 w-full max-w-md rounded border border-gray-100 bg-white" />
-                              )}
-                              <div className="mt-2 space-y-1">
-                                {question.options.map((option: any) => (
-                                  <label key={option.id} className="flex items-center gap-2 text-sm text-gray-700">
-                                    <input
-                                      type={question.type === 'SINGLE_CHOICE' ? 'radio' : 'checkbox'}
-                                      name={`quiz-question-${question.id}`}
-                                      checked={selections.includes(option.id)}
-                                      disabled={locked}
-                                      onChange={() => toggleOption(question, option.id)}
-                                    />
-                                    {option.text}
-                                  </label>
-                                ))}
-                              </div>
-                              {answer ? (
-                                answer.isCorrect === null || answer.isCorrect === undefined ? (
-                                  <p className="mt-2 text-xs text-gray-500">
-                                    Answer saved — you&rsquo;ll see whether it was right once you finish the quiz.
-                                  </p>
-                                ) : (
-                                  <p className={`mt-2 text-xs font-medium ${answer.isCorrect ? 'text-green-600' : 'text-red-600'}`}>
-                                    {answer.isCorrect ? `Correct (+${answer.pointsAwarded} pt)` : 'Incorrect'}
-                                  </p>
-                                )
-                              ) : (
-                                <button
-                                  onClick={() => handleSubmitAnswer(question)}
-                                  disabled={submittingAnswer || selections.length === 0}
-                                  className="btn-secondary mt-2 rounded-lg px-3 py-1 text-xs"
-                                >
-                                  Submit answer
-                                </button>
-                              )}
-                            </div>
-                          );
-                        })}
-                        {!attempt.completedAt && allQuestionsAnswered && (
-                          <button onClick={handleFinishQuiz} disabled={completingQuiz} className="btn-primary rounded-lg px-4 py-2 text-sm">
-                            {completingQuiz ? 'Finishing…' : 'Finish quiz'}
-                          </button>
-                        )}
-                        {attempt.completedAt && (
-                          <button onClick={handleStartQuiz} disabled={startingQuiz} className="btn-secondary rounded-lg px-4 py-2 text-sm">
-                            {startingQuiz ? 'Resetting…' : 'Retake quiz'}
-                          </button>
-                        )}
-                      </div>
+                    {!showQuizResults && (
+                      <p className="mt-1 text-sm text-gray-500">
+                        Answer every question, then submit the quiz once at the end. Your results appear after you submit.
+                      </p>
                     )}
+                    <div className="mt-3 space-y-4">
+                      {showQuizResults && (
+                        <p className="text-sm font-medium text-green-700">
+                          Score: {attempt.score} / {attempt.maxScore}
+                        </p>
+                      )}
+                      {currentLesson.quizQuestions.map((question: any, index: number) => {
+                        const result = showQuizResults ? attempt.answers.find((a: any) => a.questionId === question.id) : null;
+                        const selections = showQuizResults ? result?.selectedOptionIds ?? [] : selectionsFor(question.id);
+                        return (
+                          <div key={question.id} className="rounded-lg border border-gray-200 p-3">
+                            <p className="text-sm font-medium">
+                              <span className="text-gray-400">{index + 1}.</span> {question.text}{' '}
+                              <span className="text-xs font-normal text-gray-400">
+                                ({question.points} pt{question.points === 1 ? '' : 's'}
+                                {question.type === 'MULTIPLE_CHOICE' ? ' · select all that apply' : ''})
+                              </span>
+                            </p>
+                            {question.imageUrl && (
+                              <img src={question.imageUrl} alt="" className="mt-2 w-full max-w-md rounded border border-gray-100 bg-white" />
+                            )}
+                            <div className="mt-2 space-y-1">
+                              {question.options.map((option: any) => (
+                                <label key={option.id} className="flex items-center gap-2 text-sm text-gray-700">
+                                  <input
+                                    type={question.type === 'SINGLE_CHOICE' ? 'radio' : 'checkbox'}
+                                    name={`quiz-question-${question.id}`}
+                                    checked={selections.includes(option.id)}
+                                    disabled={showQuizResults || submittingQuiz}
+                                    onChange={() => toggleOption(question, option.id)}
+                                  />
+                                  {option.text}
+                                </label>
+                              ))}
+                            </div>
+                            {showQuizResults && (
+                              <p className={`mt-2 text-xs font-medium ${result?.isCorrect ? 'text-green-600' : 'text-red-600'}`}>
+                                {result?.isCorrect
+                                  ? `Correct (+${result.pointsAwarded} pt)`
+                                  : (result?.selectedOptionIds?.length ?? 0) === 0 ? 'Not answered' : 'Incorrect'}
+                              </p>
+                            )}
+                          </div>
+                        );
+                      })}
+                      {quizError && <p className="text-sm text-red-600">{quizError}</p>}
+                      {showQuizResults ? (
+                        <button onClick={handleRetakeQuiz} className="btn-secondary rounded-lg px-4 py-2 text-sm">
+                          Retake quiz
+                        </button>
+                      ) : (
+                        <div className="flex flex-wrap items-center gap-3">
+                          <button onClick={handleSubmitQuiz} disabled={submittingQuiz} className="btn-primary rounded-lg px-4 py-2 text-sm">
+                            {submittingQuiz ? 'Submitting…' : 'Submit quiz'}
+                          </button>
+                          <span className="text-sm text-gray-500">
+                            {answeredCount} of {currentLesson.quizQuestions.length} answered
+                          </span>
+                        </div>
+                      )}
+                    </div>
                   </div>
                 )}
               </div>

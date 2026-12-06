@@ -2101,6 +2101,12 @@ input UpdateQuizQuestionInput {
   options: [QuizOptionInput!]
 }
 
+# One question's picks in a whole-quiz submission (submitQuiz).
+input QuizSubmissionAnswerInput {
+  questionId: ID!
+  selectedOptionIds: [ID!]!
+}
+
 input SubmitQuizAnswerInput {
   attemptId: ID!
   questionId: ID!
@@ -2514,6 +2520,11 @@ type Mutation {
   updateQuizQuestion(id: ID!, input: UpdateQuizQuestionInput!): QuizQuestion!
   deleteQuizQuestion(id: ID!): Boolean!
   startQuizAttempt(lessonId: ID!): QuizAttempt!
+  # Submits the whole quiz at once: grades every answer, completes the
+  # attempt (and the lesson) and returns it with results revealed. A second
+  # submission is a retake. Unanswered questions score 0.
+  submitQuiz(lessonId: ID!, answers: [QuizSubmissionAnswerInput!]!): QuizAttempt!
+  # Older per-question flow, kept for clients still loaded in a browser.
   submitQuizAnswer(input: SubmitQuizAnswerInput!): QuizAnswer!
   completeQuizAttempt(attemptId: ID!): QuizAttempt!
   # Slide deck management (contentType SLIDES) - fileUrl comes from a prior

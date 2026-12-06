@@ -2,6 +2,7 @@ import { GraphQLError } from 'graphql';
 import { requireAuth, requireRole } from '../middleware/auth.js';
 import type { GraphQLContext } from '../types.js';
 import { completeLessonForUser, requireOwnedCourse, resolveLessonAccess } from './courses.js';
+import { gradeQuiz } from '../lib/quizGrading.js';
 
 // A QuizAnswer's isCorrect/pointsAwarded are graded and stored the moment a
 // student submits, but must not be *exposed* until the lesson's feedbackMode
@@ -95,6 +96,38 @@ export const quizResolvers = {
         return prisma.quizAttempt.update({ where: { id: existing.id }, data: { score: 0, maxScore: 0, completedAt: null } });
       }
       return prisma.quizAttempt.create({ data: { userId: user.id, lessonId } });
+    },
+
+    // The quiz is the unit a student submits: every answer arrives in one
+    // call, is graded server-side, and the attempt is completed at once
+    // (results shown only after that). Submitting again is a retake: the
+    // user's single attempt row is reset and its answers replaced.
+    async submitQuiz(_: unknown, { lessonId, answers }: any, { prisma, user }: GraphQLContext) {
+      requireAuth(user);
+      const lesson = await prisma.lesson.findUnique({ where: { id: lessonId } });
+      if (!lesson) throw new GraphQLError('Lesson not found.', { extensions: { code: 'NOT_FOUND' } });
+      const { allowed } = await resolveLessonAccess(prisma, user, lesson);
+      if (!allowed) throw new GraphQLError('Enroll in this course to take the quiz.', { extensions: { code: 'FORBIDDEN' } });
+
+      const questions = await prisma.quizQuestion.findMany({ where: { lessonId }, include: { options: true } });
+      if (questions.length === 0) throw new GraphQLError('This lesson has no quiz.', { extensions: { code: 'BAD_USER_INPUT' } });
+      const graded = gradeQuiz(questions, answers ?? []);
+
+      const attempt = await prisma.$transaction(async (tx: any) => {
+        const row = await tx.quizAttempt.upsert({
+          where: { userId_lessonId: { userId: user.id, lessonId } },
+          update: { score: graded.score, maxScore: graded.maxScore, completedAt: new Date() },
+          create: { userId: user.id, lessonId, score: graded.score, maxScore: graded.maxScore, completedAt: new Date() },
+        });
+        await tx.quizAnswer.deleteMany({ where: { attemptId: row.id } });
+        await tx.quizAnswer.createMany({ data: graded.answers.map((a) => ({ ...a, attemptId: row.id })) });
+        return row;
+      });
+
+      // Finishing the quiz completes its lesson - same progress/XP path a
+      // video lesson uses when marked watched.
+      await completeLessonForUser(prisma, user.id, lessonId);
+      return attempt;
     },
 
     async submitQuizAnswer(_: unknown, { input }: any, { prisma, user }: GraphQLContext) {
