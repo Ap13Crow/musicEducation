@@ -19,6 +19,18 @@ import {
   type OriginalsChoice,
 } from '../lib/digitisationOrders.js';
 import { digitisationOrderMail } from '../lib/digitisationMail.js';
+import { SHIPMENT_STATUS_LABELS, ShippingInputError, rateLabel } from '../lib/digitisationShipping.js';
+import {
+  ShippingUnavailableError,
+  buyReturnLabel,
+  chosenRates,
+  kickShippingBookings,
+  quoteHash,
+  quoteShipping,
+  rateSnapshot,
+  runShippingBookings,
+} from '../lib/digitisationShippingService.js';
+import type { PostalAddress } from '../lib/digitisationOrders.js';
 import { enqueueMail, recipientAddresses } from '../lib/mailOutbox.js';
 import { currentPriceList, digitisationEnabled } from './digitisation.js';
 import { getFrontendUrl } from './payments.js';
@@ -62,7 +74,9 @@ async function currentPolicies(prisma: Prisma) {
 // Everything checkout needs to know, computed on the server: the quote,
 // the lab, shipping, insurance, pickup dates and the documents to accept.
 // `problems` lists why an order cannot be placed right now.
-async function prepareCheckout(prisma: Prisma, input: any, user: GraphQLContext['user']) {
+// With `addresses`, the chosen courier rates must have been quoted for
+// exactly these addresses and items (createDigitisationOrder).
+async function prepareCheckout(prisma: Prisma, input: any, user: GraphQLContext['user'], addresses?: { pickup: PostalAddress; ret: PostalAddress | null }) {
   const problems: string[] = [];
   const isAdmin = user?.role === 'ADMIN';
   if (!(await digitisationEnabled(prisma)) && !isAdmin) problems.push('The digitisation service is not open yet.');
@@ -84,6 +98,22 @@ async function prepareCheckout(prisma: Prisma, input: any, user: GraphQLContext[
   const lab = routeToLab(labs, quote.country);
   if (!lab) problems.push('We cannot collect from your country at the moment.');
 
+  const media = quote.lines.map((line) => ({ sku: line.sku, quantity: line.quantity }));
+  const rates = lab
+    ? await chosenRates(prisma, {
+        userId: user?.id ?? null,
+        inboundRateId: input?.inboundRateId ?? null,
+        returnRateId: input?.returnRateId ?? null,
+        labCode: lab.code,
+        currency: quote.currency,
+        hash: addresses
+          ? quoteHash({ lab, media, pickupAddress: addresses.pickup, returnAddress: addresses.ret, originals, currency: quote.currency })
+          : null,
+        wantReturn: originals === 'RETURN',
+      })
+    : { inbound: null, ret: null, problem: null };
+  if (rates.problem) problems.push(rates.problem);
+
   let totals;
   try {
     totals = checkoutTotals(quote, {
@@ -92,6 +122,10 @@ async function prepareCheckout(prisma: Prisma, input: any, user: GraphQLContext[
       declaredValueCents: Math.trunc(Number(input?.declaredValueCents ?? 0)),
       insured: input?.insured === true,
       rules: list.rules,
+      shipping: {
+        inbound: rates.inbound ? { amountCents: rates.inbound.amountCents, label: rateLabel(rates.inbound.carrier, rates.inbound.service) } : null,
+        ret: rates.ret ? { amountCents: rates.ret.amountCents, label: rateLabel(rates.ret.carrier, rates.ret.service) } : null,
+      },
     });
   } catch (error) {
     if (error instanceof OrderInputError) return badInput(error.message);
@@ -107,6 +141,9 @@ async function prepareCheckout(prisma: Prisma, input: any, user: GraphQLContext[
     totals,
     originals,
     lab,
+    media,
+    rates,
+    bufferPercent: list.rules.shippingBufferPercent,
     priceVersionId: list.version.id,
     policies,
     pickupDates: lab ? pickupDates(lab) : [],
@@ -134,6 +171,27 @@ function presentOrder(order: any, viewer: { id: string; role: string }) {
     shippingEstimated: Boolean(order.quote?.shippingEstimated),
     itemCount: order.quote?.itemCount ?? 0,
     lines: [...(order.lines ?? [])].sort((a: any, b: any) => a.position - b.position),
+    shipments: [...(order.shipments ?? [])]
+      .sort((a: any, b: any) => a.createdAt.getTime() - b.createdAt.getTime())
+      .map((shipment: any) => ({
+        id: shipment.id,
+        direction: shipment.direction,
+        carrier: shipment.carrier,
+        service: shipment.service,
+        label: rateLabel(shipment.carrier, shipment.service),
+        status: shipment.status,
+        statusLabel: SHIPMENT_STATUS_LABELS[shipment.status] ?? shipment.status,
+        trackingCode: shipment.trackingCode,
+        trackingUrl: shipment.trackingUrl,
+        // The customer prints the pickup label; return labels stay with the lab.
+        labelUrl: isAdmin || shipment.direction === 'INBOUND' ? shipment.labelUrl : null,
+        pickupConfirmation: shipment.pickupConfirmation,
+        events: Array.isArray(shipment.events) ? shipment.events : [],
+        lastError: isAdmin ? shipment.lastError : null,
+        createdAt: shipment.createdAt,
+      })),
+    shippingError: isAdmin ? order.shippingError ?? null : null,
+    shippingAttempts: isAdmin ? order.shippingAttempts ?? 0 : null,
     acceptedPolicies: order.acceptedPolicies,
     customerNotes: order.customerNotes,
     canCancel: customerCanCancel(order.status),
@@ -150,7 +208,7 @@ function presentOrder(order: any, viewer: { id: string; role: string }) {
   };
 }
 
-const ORDER_INCLUDE = { lines: true, events: true, user: { select: { id: true, email: true, profile: { select: { displayName: true, notificationEmail: true } } } } } as const;
+const ORDER_INCLUDE = { lines: true, events: true, shipments: true, user: { select: { id: true, email: true, profile: { select: { displayName: true, notificationEmail: true } } } } } as const;
 
 async function loadOrder(prisma: Prisma, number: string, viewer: { id: string; role: string }) {
   const order = await prisma.digitisationOrder.findUnique({ where: { number: String(number) }, include: ORDER_INCLUDE });
@@ -254,6 +312,8 @@ export async function applyPaidDigitisationCheckout(prisma: PrismaClient, sessio
     }
     await queueOrderMail(tx, 'ORDER_CONFIRMED', { ...order, status: amountMatches ? 'PAID' : 'ON_HOLD' }, order.user);
   });
+  // Book the label and the courier right away (the job also runs every 2 minutes).
+  if (amountMatches) kickShippingBookings(prisma);
 }
 
 export const digitisationOrderResolvers = {
@@ -277,6 +337,48 @@ export const digitisationOrderResolvers = {
         pickupDates: prepared.pickupDates,
         policies: prepared.policies,
       };
+    },
+
+    // Live courier rates for the entered addresses. Signed in only: each
+    // call creates EasyPost shipments.
+    async digitisationShippingOptions(_: unknown, { input }: any, { prisma, user }: GraphQLContext) {
+      requireAuth(user);
+      const empty = (problems: string[], mode = 'TEST') => ({ inbound: [], returnOptions: [], problems, mode });
+      const prepared = await prepareCheckout(prisma, { ...input, inboundRateId: null, returnRateId: null }, user);
+      if (!prepared.lab) return empty(prepared.problems);
+      let pickup: PostalAddress;
+      let ret: PostalAddress | null = null;
+      try {
+        pickup = validateAddress(input?.pickupAddress, 'Pickup address');
+        if (prepared.originals === 'RETURN' && input?.returnAddress) ret = validateAddress(input.returnAddress, 'Return address');
+      } catch (error) {
+        if (error instanceof OrderInputError) return empty([error.message]);
+        throw error;
+      }
+      if (pickup.country !== prepared.quote.country) return empty(['The pickup address must be in the country you chose for the prices.']);
+      const recent = await prisma.digitisationRateQuote.count({ where: { userId: user.id, createdAt: { gt: new Date(Date.now() - 60 * 60_000) } } });
+      if (recent > 300) return empty(['Too many price requests - please try again in an hour.']);
+      try {
+        return await quoteShipping(prisma, {
+          userId: user.id,
+          lab: prepared.lab as any,
+          currency: prepared.quote.currency,
+          itemCount: prepared.quote.itemCount,
+          media: prepared.media,
+          originals: prepared.originals,
+          pickupAddress: pickup,
+          returnAddress: ret,
+          declaredValueCents: input?.insured ? Math.trunc(Number(input?.declaredValueCents ?? 0)) : 0,
+          bufferPercent: prepared.bufferPercent,
+        });
+      } catch (error: any) {
+        if (error instanceof ShippingUnavailableError || error instanceof ShippingInputError) {
+          logger.warn({ error: error.message }, 'Courier rates unavailable');
+          return empty(['Courier prices are not available at the moment. Please try again later or contact us.']);
+        }
+        logger.error({ error }, 'Courier rates failed');
+        return empty(['Courier prices could not be loaded. Please try again in a moment.']);
+      }
     },
 
     async myDigitisationOrders(_: unknown, __: unknown, { prisma, user }: GraphQLContext) {
@@ -305,21 +407,24 @@ export const digitisationOrderResolvers = {
   Mutation: {
     async createDigitisationOrder(_: unknown, { input }: any, { prisma, user }: GraphQLContext) {
       requireAuth(user);
-      const prepared = await prepareCheckout(prisma, input, user);
-      if (prepared.problems.length) badInput(prepared.problems.join(' '));
-      const lab = prepared.lab!;
-
-      let pickupAddress;
-      let returnAddress = null;
+      let pickupAddress: PostalAddress;
+      let returnAddress: PostalAddress | null = null;
+      let quotedReturn: PostalAddress | null = null;
       try {
         pickupAddress = validateAddress(input?.pickupAddress, 'Pickup address');
-        if (prepared.originals === 'RETURN') {
-          returnAddress = input?.returnAddress ? validateAddress(input.returnAddress, 'Return address') : pickupAddress;
+        if (String(input?.originals ?? 'RETURN') === 'RETURN') {
+          quotedReturn = input?.returnAddress ? validateAddress(input.returnAddress, 'Return address') : null;
+          returnAddress = quotedReturn ?? pickupAddress;
         }
       } catch (error) {
         if (error instanceof OrderInputError) return badInput(error.message);
         throw error;
       }
+      const prepared = await prepareCheckout(prisma, input, user, { pickup: pickupAddress, ret: quotedReturn });
+      if (prepared.problems.length) badInput(prepared.problems.join(' '));
+      const lab = prepared.lab!;
+      if (!prepared.rates.inbound) badInput('Choose a courier for the pickup.');
+      if (prepared.originals === 'RETURN' && !prepared.rates.ret) badInput('Choose a courier for the return of your originals.');
       if (pickupAddress.country !== prepared.quote.country) badInput('The pickup address must be in the country you chose for the prices.');
       if (returnAddress && returnAddress.country !== prepared.quote.country) badInput('The return address must be in the same country as the pickup.');
       const pickupDate = String(input?.pickupDate ?? '');
@@ -367,7 +472,12 @@ export const digitisationOrderResolvers = {
             declaredValueCents: Math.trunc(Number(input?.declaredValueCents ?? 0)),
             insured: input?.insured === true,
             priceVersionId: prepared.priceVersionId,
-            quote: { ...prepared.quote, serviceCents: prepared.totals.serviceCents, shippingEstimated: prepared.totals.shippingEstimated },
+            quote: {
+              ...prepared.quote,
+              serviceCents: prepared.totals.serviceCents,
+              shippingEstimated: prepared.totals.shippingEstimated,
+              shipping: { inbound: rateSnapshot(prepared.rates.inbound), return: prepared.rates.ret ? rateSnapshot(prepared.rates.ret) : null },
+            },
             totalCents: prepared.totals.totalCents,
             acceptedPolicies: prepared.policies.filter((doc) => accepted.has(doc.id)).map(({ id, kind, version }) => ({ id, kind, version })),
             customerNotes,
@@ -419,6 +529,33 @@ export const digitisationOrderResolvers = {
       const order = await prisma.digitisationOrder.findUnique({ where: { id: session.metadata.refId }, include: ORDER_INCLUDE });
       if (!order) notFound();
       return presentOrder(order, user);
+    },
+
+    async retryDigitisationShipping(_: unknown, { number }: { number: string }, { prisma, user }: GraphQLContext) {
+      requireRole(user, 'ADMIN');
+      const order = await loadOrder(prisma, number, user!);
+      if (!['PAID', 'ON_HOLD'].includes(order.status) || !order.paidAt) badInput('Only a paid order without a booked pickup can be booked again.');
+      await prisma.$transaction(async (tx: any) => {
+        await tx.digitisationOrder.update({ where: { id: order.id }, data: { status: 'PAID', shippingAttempts: 0, shippingRetryAt: null, shippingError: null } });
+        await tx.orderEvent.create({ data: { orderId: order.id, type: 'SHIPPING_RETRY', customerVisible: false, actorId: user!.id, message: 'Pickup booking restarted by an admin.' } });
+      });
+      await runShippingBookings(prisma);
+      return presentOrder(await loadOrder(prisma, number, user!), user!);
+    },
+
+    async buyDigitisationReturnLabel(_: unknown, { number }: { number: string }, { prisma, user }: GraphQLContext) {
+      requireRole(user, 'ADMIN');
+      const order = await loadOrder(prisma, number, user!);
+      const lab = await prisma.digitisationLab.findUnique({ where: { code: order.labCode } });
+      if (!lab) badInput('The lab of this order no longer exists.');
+      try {
+        await buyReturnLabel(prisma, order, lab, user!.id);
+      } catch (error: any) {
+        if (error instanceof ShippingInputError || error instanceof ShippingUnavailableError) badInput(error.message);
+        logger.error({ error, order: order.number }, 'Return label purchase failed');
+        badInput(`The return label could not be bought: ${error?.message ?? 'unknown error'}`);
+      }
+      return presentOrder(await loadOrder(prisma, number, user!), user!);
     },
 
     async cancelDigitisationOrder(_: unknown, { number, reason }: { number: string; reason?: string }, { prisma, user }: GraphQLContext) {

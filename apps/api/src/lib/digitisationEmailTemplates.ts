@@ -22,7 +22,7 @@ export const EMAIL_TEMPLATES = [
     label: 'Pickup booked',
     placeholders: [...COMMON, 'pickupDate', 'carrier', 'trackingUrl'],
     subject: 'Pickup booked for {{pickupDate}} - order {{orderNumber}}',
-    intro: 'Hello {{name}}, {{carrier}} will collect your parcel on {{pickupDate}}. Please print the attached label and our packing slip and put both in the box.',
+    intro: 'Hello {{name}}, {{carrier}} will collect your parcel on {{pickupDate}}. Please print your shipping label and our packing slip from your order page: put the slip in the box and stick the label on the outside. Tracking: {{trackingUrl}}',
   },
   {
     kind: 'PARCEL_RECEIVED',

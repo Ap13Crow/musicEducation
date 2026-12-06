@@ -5,7 +5,8 @@ import Link from 'next/link';
 import { useParams, useRouter, useSearchParams } from 'next/navigation';
 import { gql, useMutation, useQuery } from '@apollo/client';
 import { signIn, useSession } from 'next-auth/react';
-import { ArrowLeft, Check, CircleDot, Printer } from 'lucide-react';
+import { ArrowLeft, Check, CircleDot, ExternalLink, Printer, Truck } from 'lucide-react';
+import { hasRole } from '@/lib/roles';
 import { COUNTRY_NAMES, formatMoney, formatPickupDate } from '@/lib/digitisation';
 
 // One digitisation order: where it is, its timeline, what was ordered, the
@@ -17,10 +18,14 @@ const ORDER_FIELDS = `
   insured declaredValueCents shippingEstimated canCancel canPay createdAt paidAt customerNotes
   lines { sku label quantity totalCents }
   events { id type message createdAt }
+  shipments { id direction label status statusLabel trackingCode trackingUrl labelUrl pickupConfirmation lastError createdAt }
+  shippingError shippingAttempts
 `;
 const GET_ORDER = gql`query DigitisationOrder($number: String!) { digitisationOrder(number: $number) { ${ORDER_FIELDS} } }`;
 const RECONCILE = gql`mutation ReconcileDigitisationPayment($sessionId: String!) { reconcileDigitisationPayment(sessionId: $sessionId) { ${ORDER_FIELDS} } }`;
 const CANCEL = gql`mutation CancelDigitisationOrder($number: String!, $reason: String) { cancelDigitisationOrder(number: $number, reason: $reason) { ${ORDER_FIELDS} } }`;
+const RETRY_SHIPPING = gql`mutation RetryDigitisationShipping($number: String!) { retryDigitisationShipping(number: $number) { ${ORDER_FIELDS} } }`;
+const RETURN_LABEL = gql`mutation BuyDigitisationReturnLabel($number: String!) { buyDigitisationReturnLabel(number: $number) { ${ORDER_FIELDS} } }`;
 const PAY = gql`mutation PayDigitisationOrder($number: String!) { payDigitisationOrder(number: $number) { number checkoutUrl } }`;
 
 const STEPS = [
@@ -54,13 +59,16 @@ export default function DigitisationOrderPage() {
   const params = useParams<{ number: string }>();
   const search = useSearchParams();
   const router = useRouter();
-  const { status } = useSession();
+  const { data: session, status } = useSession();
+  const isAdmin = hasRole((session as any)?.roles, 'ADMIN');
   const number = params.number;
   const sessionId = search.get('session_id');
   const { data, loading, error, refetch } = useQuery(GET_ORDER, { variables: { number }, skip: status !== 'authenticated', fetchPolicy: 'cache-and-network' });
   const [reconcile] = useMutation(RECONCILE);
   const [cancel, { loading: cancelling }] = useMutation(CANCEL);
   const [pay, { loading: paying }] = useMutation(PAY);
+  const [retryShipping, { loading: retrying }] = useMutation(RETRY_SHIPPING);
+  const [buyReturn, { loading: buyingReturn }] = useMutation(RETURN_LABEL);
   const [message, setMessage] = useState<{ ok: boolean; text: string } | null>(null);
   const reconciled = useRef(false);
   const order = data?.digitisationOrder;
@@ -99,6 +107,16 @@ export default function DigitisationOrderPage() {
       setMessage({ ok: true, text: paid ? 'Cancelled - the refund is on its way to your card.' : 'Order cancelled.' });
     } catch (e: any) {
       setMessage({ ok: false, text: e?.graphQLErrors?.[0]?.message ?? 'The order could not be cancelled.' });
+    }
+  }
+
+  async function adminAction(run: () => Promise<unknown>, done: string) {
+    setMessage(null);
+    try {
+      await run();
+      setMessage({ ok: true, text: done });
+    } catch (e: any) {
+      setMessage({ ok: false, text: e?.graphQLErrors?.[0]?.message ?? e?.message ?? 'That did not work.' });
     }
   }
 
@@ -183,6 +201,55 @@ export default function DigitisationOrderPage() {
           </div>
 
           <aside className="space-y-6">
+            {order.shipments.length > 0 && (
+              <section className="card space-y-4 p-5" data-testid="order-shipments">
+                <h3 className="flex items-center gap-2 text-sm font-semibold text-ink"><Truck className="h-4 w-4 text-primary-600" /> Courier</h3>
+                {order.shipments.map((shipment: any) => (
+                  <div key={shipment.id} className="space-y-1 text-sm">
+                    <p className="font-medium text-gray-800">{shipment.direction === 'INBOUND' ? 'Pickup to our studio' : 'Return of your originals'}</p>
+                    <p className="text-gray-700">{shipment.label} · <span className={shipment.status === 'EXCEPTION' || shipment.status === 'RETURNED' ? 'text-red-700' : ''}>{shipment.statusLabel}</span></p>
+                    {shipment.pickupConfirmation && <p className="text-xs text-muted">Pickup confirmation {shipment.pickupConfirmation}</p>}
+                    {shipment.trackingCode && (
+                      <p className="text-xs text-muted">
+                        Tracking {shipment.trackingCode}
+                        {shipment.trackingUrl && <> · <a href={shipment.trackingUrl} target="_blank" rel="noreferrer" className="inline-flex items-center gap-0.5 text-primary-700 hover:underline">follow <ExternalLink className="h-3 w-3" /></a></>}
+                      </p>
+                    )}
+                    {shipment.labelUrl && (shipment.direction === 'INBOUND' ? ['LABEL_PURCHASED', 'PICKUP_BOOKED'].includes(shipment.status) : isAdmin) && (
+                      <a href={shipment.labelUrl} target="_blank" rel="noreferrer" className="btn-secondary mt-1 inline-flex items-center gap-2" data-testid={`label-${shipment.direction}`}>
+                        <Printer className="h-4 w-4" /> Print shipping label
+                      </a>
+                    )}
+                    {shipment.direction === 'INBOUND' && ['LABEL_PURCHASED', 'PICKUP_BOOKED'].includes(shipment.status) && (
+                      <p className="text-xs text-muted">Stick the label on the outside of the box. The courier brings no label.</p>
+                    )}
+                  </div>
+                ))}
+              </section>
+            )}
+            {isAdmin && (order.shippingError || ['PAID', 'ON_HOLD'].includes(order.status) || (order.originalsChoice === 'RETURN' && ['RECEIVED', 'IN_PROGRESS', 'QUALITY_CHECK', 'FILES_READY'].includes(order.status))) && (
+              <section className="card space-y-3 border-amber-200 p-5" data-testid="admin-shipping">
+                <h3 className="text-sm font-semibold text-ink">Admin: shipping</h3>
+                {order.shippingError && (
+                  <p className="rounded-lg bg-red-50 px-3 py-2 text-xs text-red-800">Booking failed {order.shippingAttempts}× - {order.shippingError}</p>
+                )}
+                {['PAID', 'ON_HOLD'].includes(order.status) && order.paidAt && (
+                  <button type="button" disabled={retrying} onClick={() => adminAction(() => retryShipping({ variables: { number: order.number } }), 'Booking ran - see the courier card and the timeline.')} className="btn-secondary w-full">
+                    {retrying ? 'Booking…' : 'Book label and pickup again'}
+                  </button>
+                )}
+                {order.originalsChoice === 'RETURN' && ['RECEIVED', 'IN_PROGRESS', 'QUALITY_CHECK', 'FILES_READY'].includes(order.status) && !order.shipments.some((s: any) => s.direction === 'RETURN' && s.status !== 'CANCELLED') && (
+                  <button
+                    type="button"
+                    disabled={buyingReturn}
+                    onClick={() => window.confirm('Buy the return label and mark the originals as sent back?') && adminAction(() => buyReturn({ variables: { number: order.number } }), 'Return label bought - print it from the courier card.')}
+                    className="btn-secondary w-full"
+                  >
+                    {buyingReturn ? 'Buying…' : 'Buy return label'}
+                  </button>
+                )}
+              </section>
+            )}
             {(order.canPay || order.canCancel) && (
               <section className="card space-y-3 p-5">
                 {order.canPay && <button type="button" onClick={onPay} disabled={paying} className="btn-primary w-full">{paying ? 'Opening…' : `Pay ${formatMoney(order.totalCents, order.currency)} now`}</button>}

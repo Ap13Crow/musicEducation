@@ -91,6 +91,9 @@ export function validateLabInput(labCountry: string, input: LabInput) {
     notes: input.notes == null ? null : String(input.notes).trim().slice(0, 2000) || null,
   };
   if (!data.name) throw new LabInputError('The lab needs a name.');
+  // EasyPost names: a carrier ("DHLExpress") or carrier:service ("USPS:Priority").
+  const badService = [...data.inboundServices, ...data.returnServices].find((entry) => !/^[A-Za-z0-9]+(:[A-Za-z0-9_]+)?$/.test(entry));
+  if (badService) throw new LabInputError(`"${badService}" is not an EasyPost name - use a carrier like DHLExpress or USPS, or carrier:service like USPS:Priority.`);
   const unknown = data.routingCountries.filter((code) => !SERVED.has(code));
   if (unknown.length) throw new LabInputError(`We do not collect from ${unknown.join(', ')}.`);
   if (!Number.isFinite(data.pickupLeadDays) || data.pickupLeadDays < 0 || data.pickupLeadDays > 30) {

@@ -5,7 +5,7 @@ import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { gql, useMutation, useQuery } from '@apollo/client';
 import { signIn, useSession } from 'next-auth/react';
-import { ArrowLeft, Lock, ShieldCheck, Truck, UserPlus } from 'lucide-react';
+import { ArrowLeft, Lock, PackageCheck, ShieldCheck, Truck, UserPlus } from 'lucide-react';
 import {
   COUNTRY_NAMES,
   DIGITISE_DRAFT_KEY,
@@ -31,6 +31,16 @@ const GET_CHECKOUT = gql`
       extraLines { sku label quantity totalCents }
       lab { code name country }
       policies { id kind version title required }
+    }
+  }
+`;
+
+const GET_SHIPPING = gql`
+  query DigitisationShippingOptions($input: DigitisationShippingInput!) {
+    digitisationShippingOptions(input: $input) {
+      mode problems
+      inbound { id label deliveryDays amountCents currency }
+      returnOptions { id label deliveryDays amountCents currency }
     }
   }
 `;
@@ -85,6 +95,31 @@ const toAddressInput = (form: AddressForm, country: string) => ({
   email: form.email || null,
 });
 
+const addressComplete = (form: AddressForm, country: string) =>
+  Boolean(form.name.trim() && form.street1.trim() && form.postalCode.trim() && form.city.trim() && form.phone.trim() && (country !== 'US' || form.region.trim()));
+
+function CourierChoice({ title, options, value, onChange, name }: { title: string; options: any[]; value: string; onChange(id: string): void; name: string }) {
+  return (
+    <div>
+      <p className="mb-2 text-sm font-medium text-gray-700">{title}</p>
+      <div className="space-y-2">
+        {options.map((option) => (
+          <label key={option.id} className={`flex cursor-pointer items-center justify-between gap-3 rounded-lg border p-3 text-sm ${value === option.id ? 'border-primary-500 bg-primary-50' : 'border-gray-200'}`}>
+            <span className="flex items-center gap-2">
+              <input type="radio" name={name} checked={value === option.id} onChange={() => onChange(option.id)} />
+              <span>
+                <span className="font-medium text-ink">{option.label}</span>
+                {option.deliveryDays ? <span className="text-muted"> · about {option.deliveryDays} day{option.deliveryDays === 1 ? '' : 's'}</span> : null}
+              </span>
+            </span>
+            <span className="tabular-nums font-medium">{formatMoney(option.amountCents, option.currency)}</span>
+          </label>
+        ))}
+      </div>
+    </div>
+  );
+}
+
 export default function DigitiseCheckoutPage() {
   const router = useRouter();
   const { data: session, status } = useSession();
@@ -117,9 +152,53 @@ export default function DigitiseCheckoutPage() {
 
   const base = draft ? draftToInput(draft) : null;
   const declaredValueCents = Math.round((Number(declaredValue.replace(',', '.')) || 0) * 100);
+
+  // Live courier rates once the address is complete (debounced, so typing
+  // does not ask the courier on every key).
+  const country = draft?.country ?? 'US';
+  const wantReturn = draft?.originals === 'RETURN';
+  const shippingInput = useMemo(() => {
+    if (!signedIn || !base?.lines.length || !addressComplete(pickup, country)) return null;
+    if (wantReturn && !sameReturn && !addressComplete(returnAddress, country)) return null;
+    return {
+      ...base,
+      declaredValueCents: insured ? declaredValueCents : 0,
+      insured: insured && declaredValueCents > 0,
+      pickupAddress: toAddressInput({ ...pickup, email: '' }, country),
+      returnAddress: wantReturn && !sameReturn ? toAddressInput(returnAddress, country) : null,
+    };
+  }, [signedIn, JSON.stringify(base), JSON.stringify(pickup), JSON.stringify(returnAddress), sameReturn, insured, declaredValueCents, country, wantReturn]); // eslint-disable-line react-hooks/exhaustive-deps
+  const [shippingDebounced, setShippingDebounced] = useState<any>(null);
+  useEffect(() => {
+    const timer = setTimeout(() => setShippingDebounced(shippingInput), 900);
+    return () => clearTimeout(timer);
+  }, [JSON.stringify(shippingInput)]); // eslint-disable-line react-hooks/exhaustive-deps
+  const { data: shippingData, loading: shippingLoading } = useQuery(GET_SHIPPING, { variables: { input: shippingDebounced }, skip: !shippingDebounced, fetchPolicy: 'network-only' });
+  const shipping = shippingDebounced ? shippingData?.digitisationShippingOptions : null;
+  const [inboundRateId, setInboundRateId] = useState('');
+  const [returnRateId, setReturnRateId] = useState('');
+  // Keep the choice if it is still offered, else take the cheapest.
+  useEffect(() => {
+    const inbound = shipping?.inbound ?? [];
+    const back = shipping?.returnOptions ?? [];
+    setInboundRateId((current) => (inbound.some((o: any) => o.id === current) ? current : inbound[0]?.id ?? ''));
+    setReturnRateId((current) => (back.some((o: any) => o.id === current) ? current : back[0]?.id ?? ''));
+  }, [shipping]);
+  const ratesChosen = Boolean(inboundRateId) && (!wantReturn || Boolean(returnRateId));
+  const pendingRates = Boolean(shippingInput) && (JSON.stringify(shippingInput) !== JSON.stringify(shippingDebounced) || shippingLoading);
+
   const checkoutInput = useMemo(
-    () => (base && base.lines.length ? { ...base, declaredValueCents: insured ? declaredValueCents : 0, insured: insured && declaredValueCents > 0 } : null),
-    [JSON.stringify(base), insured, declaredValueCents], // eslint-disable-line react-hooks/exhaustive-deps
+    () =>
+      base && base.lines.length
+        ? {
+            ...base,
+            declaredValueCents: insured ? declaredValueCents : 0,
+            insured: insured && declaredValueCents > 0,
+            inboundRateId: shipping && inboundRateId ? inboundRateId : null,
+            returnRateId: shipping && wantReturn && returnRateId ? returnRateId : null,
+          }
+        : null,
+    [JSON.stringify(base), insured, declaredValueCents, inboundRateId, returnRateId, Boolean(shipping), wantReturn], // eslint-disable-line react-hooks/exhaustive-deps
   );
   const { data, previousData, loading, error: checkoutError } = useQuery(GET_CHECKOUT, { variables: { input: checkoutInput }, skip: !checkoutInput });
   const checkout = (data ?? previousData)?.digitisationCheckout;
@@ -160,6 +239,8 @@ export default function DigitiseCheckoutPage() {
             pickupAddress: toAddressInput({ ...pickup, email: pickup.email || session?.user?.email || '' }, draft!.country),
             returnAddress: draft!.originals === 'RETURN' && !sameReturn ? toAddressInput(returnAddress, draft!.country) : null,
             pickupDate,
+            inboundRateId,
+            returnRateId: wantReturn ? returnRateId : null,
             acceptedPolicyIds: (checkout?.policies ?? []).filter((doc: any) => accepted[doc.id]).map((doc: any) => doc.id),
             customerNotes: notes || null,
           },
@@ -221,6 +302,27 @@ export default function DigitiseCheckoutPage() {
                   )}
                 </fieldset>
 
+                <fieldset className="card space-y-4 p-5" data-testid="checkout-courier">
+                  <legend className="sr-only">Courier</legend>
+                  <h2 className="flex items-center gap-2 text-lg font-semibold text-ink"><PackageCheck className="h-5 w-5 text-primary-600" /> Courier</h2>
+                  {!shippingInput ? (
+                    <p className="text-sm text-muted">Enter your address above to see the courier options and prices.</p>
+                  ) : pendingRates && !shipping ? (
+                    <p className="text-sm text-muted">Asking the couriers for prices…</p>
+                  ) : shipping ? (
+                    <div className={`space-y-4 ${pendingRates ? 'opacity-60' : ''}`}>
+                      {shipping.problems.map((problem: string) => <p key={problem} className="rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-900">{problem}</p>)}
+                      {shipping.inbound.length > 0 && (
+                        <CourierChoice title="Pickup at your door" name="inbound-rate" options={shipping.inbound} value={inboundRateId} onChange={setInboundRateId} />
+                      )}
+                      {wantReturn && shipping.returnOptions.length > 0 && (
+                        <CourierChoice title="Return of your originals" name="return-rate" options={shipping.returnOptions} value={returnRateId} onChange={setReturnRateId} />
+                      )}
+                      <p className="text-xs text-muted">Live courier prices, charged at cost.{shipping.mode === 'TEST' ? ' Test mode: no real courier is booked.' : ''}</p>
+                    </div>
+                  ) : null}
+                </fieldset>
+
                 <fieldset className="card space-y-3 p-5">
                   <legend className="sr-only">Insurance</legend>
                   <h2 className="flex items-center gap-2 text-lg font-semibold text-ink"><ShieldCheck className="h-5 w-5 text-primary-600" /> Shipping insurance</h2>
@@ -278,7 +380,7 @@ export default function DigitiseCheckoutPage() {
                     <span className="font-semibold text-ink">Total</span>
                     <span className="text-xl font-bold tabular-nums text-ink" data-testid="checkout-total">{formatMoney(checkout.totalCents, currency)}</span>
                   </div>
-                  {checkout.shippingEstimated && <p className="text-xs text-muted">Shipping is charged at a fixed express rate per leg.</p>}
+                  {checkout.shippingEstimated && <p className="text-xs text-muted">Shipping is an estimate until you choose the courier.</p>}
                   {['FR', 'DE', 'GB'].includes(draft.country) && checkout.lab?.country !== draft.country && (
                     <p className="text-xs text-muted">When your parcel comes back from Switzerland, your country may charge import VAT and a carrier fee on the service value.</p>
                   )}
@@ -289,7 +391,7 @@ export default function DigitiseCheckoutPage() {
               <button
                 type="submit"
                 form="checkout-form"
-                disabled={!signedIn || !checkout?.available || creating || !allAccepted || requiredPolicies.length === 0}
+                disabled={!signedIn || !checkout?.available || creating || !allAccepted || requiredPolicies.length === 0 || !ratesChosen || pendingRates || checkout?.shippingEstimated}
                 className="btn-primary flex w-full items-center justify-center gap-2"
                 data-testid="checkout-pay"
               >

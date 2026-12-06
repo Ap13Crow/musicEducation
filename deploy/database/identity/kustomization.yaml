@@ -69,3 +69,4 @@ configMapGenerator:
       - 062-digitisation-back-office.sql
       - 063-digitisation-orders.sql
       - 064-support-tickets.sql
+      - 065-digitisation-shipping.sql

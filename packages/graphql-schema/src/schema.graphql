@@ -2593,6 +2593,60 @@ input DigitisationCheckoutInput {
   originals: String!
   declaredValueCents: Int
   insured: Boolean
+  # Courier rates chosen from digitisationShippingOptions (slice 4). With
+  # them the summary shows live prices instead of the flat estimate.
+  inboundRateId: ID
+  returnRateId: ID
+}
+
+input DigitisationShippingInput {
+  country: String!
+  lines: [DigitisationQuoteLineInput!]!
+  usbStick: Boolean
+  cdCopies: Int
+  originals: String!
+  declaredValueCents: Int
+  insured: Boolean
+  pickupAddress: DigitisationAddressInput!
+  returnAddress: DigitisationAddressInput
+}
+
+type DigitisationShippingOption {
+  id: ID!
+  # INBOUND (pickup to our studio) or RETURN (originals back)
+  leg: String!
+  carrier: String!
+  service: String!
+  label: String!
+  deliveryDays: Int
+  amountCents: Int!
+  currency: String!
+}
+
+type DigitisationShippingOptions {
+  inbound: [DigitisationShippingOption!]!
+  returnOptions: [DigitisationShippingOption!]!
+  problems: [String!]!
+  # TEST or LIVE EasyPost key (admins see a test-mode notice)
+  mode: String!
+}
+
+type DigitisationShipment {
+  id: ID!
+  direction: String!
+  carrier: String!
+  service: String!
+  label: String!
+  status: String!
+  statusLabel: String!
+  trackingCode: String
+  trackingUrl: String
+  # The printable label (only on the customer's own order / for admins).
+  labelUrl: String
+  pickupConfirmation: String
+  events: JSON!
+  lastError: String
+  createdAt: DateTime!
 }
 
 input CreateDigitisationOrderInput {
@@ -2610,6 +2664,8 @@ input CreateDigitisationOrderInput {
   pickupDate: String!
   acceptedPolicyIds: [ID!]!
   customerNotes: String
+  inboundRateId: ID
+  returnRateId: ID
 }
 
 type DigitisationCheckoutLine {
@@ -2689,6 +2745,10 @@ type DigitisationOrder {
   shippingEstimated: Boolean!
   itemCount: Int!
   lines: [DigitisationCheckoutLine!]!
+  shipments: [DigitisationShipment!]!
+  # Admin only: why the automatic pickup booking failed, and how often.
+  shippingError: String
+  shippingAttempts: Int
   acceptedPolicies: JSON!
   customerNotes: String
   canCancel: Boolean!
@@ -3054,6 +3114,8 @@ type Query {
   adminAuditLog(area: String, limit: Int): [AdminAuditEntry!]!
   # Digitisation orders (slice 3). digitisationCheckout is public.
   digitisationCheckout(input: DigitisationCheckoutInput!): DigitisationCheckout!
+  # Signed in: live courier rates for the pickup and the return (EasyPost).
+  digitisationShippingOptions(input: DigitisationShippingInput!): DigitisationShippingOptions!
   myDigitisationOrders: [DigitisationOrder!]!
   digitisationOrder(number: String!): DigitisationOrder!
   adminDigitisationOrders(status: String, limit: Int): [DigitisationOrder!]!
@@ -3195,6 +3257,10 @@ type Mutation {
   # Before the pickup is booked: unpaid orders are cancelled, paid ones
   # refunded in full.
   cancelDigitisationOrder(number: String!, reason: String): DigitisationOrder!
+  # ADMIN: book the label + pickup again now (after a failure / on hold).
+  retryDigitisationShipping(number: String!): DigitisationOrder!
+  # ADMIN: buy the return label for the originals (status RETURN_SHIPPED).
+  buyDigitisationReturnLabel(number: String!): DigitisationOrder!
   # Anyone; guests give their e-mail and get a key for the ticket link.
   createSupportTicket(input: CreateSupportTicketInput!): SupportTicketCreated!
   replySupportTicket(number: String!, key: String, body: String!, attachments: [SupportAttachmentInput!]): SupportTicket!

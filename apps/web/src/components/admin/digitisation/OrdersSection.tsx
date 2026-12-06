@@ -6,19 +6,20 @@ import { gql, useQuery } from '@apollo/client';
 import { formatMoney } from '@/lib/digitisation';
 import { Section, errorText, when } from './shared';
 
-// Admin list of digitisation orders (slice 3). The lab workflow - receive,
-// digitise, deliver - is added here in slice 5.
+// Admin list of digitisation orders (slice 3). Shipping problems (slice 4)
+// are flagged here; label/pickup retries and return labels are on the
+// order page. The lab workflow is added in slice 5.
 
 const GET = gql`
   query AdminDigitisationOrders($status: String) {
     adminDigitisationOrders(status: $status, limit: 200) {
-      id number status statusLabel currency totalCents itemCount labCode country pickupDate createdAt
+      id number status statusLabel currency totalCents itemCount labCode country pickupDate createdAt shippingError shippingAttempts
       customer { email name }
     }
   }
 `;
 
-const FILTERS = ['', 'PENDING_PAYMENT', 'PAID', 'ON_HOLD', 'PICKUP_BOOKED', 'IN_PROGRESS', 'FILES_READY', 'COMPLETED', 'CANCELLED', 'REFUNDED'];
+const FILTERS = ['', 'PENDING_PAYMENT', 'PAID', 'ON_HOLD', 'PICKUP_BOOKED', 'IN_TRANSIT', 'RECEIVED', 'IN_PROGRESS', 'FILES_READY', 'RETURN_SHIPPED', 'COMPLETED', 'CANCELLED', 'REFUNDED'];
 
 export function OrdersSection() {
   const [status, setStatus] = useState('');
@@ -51,7 +52,7 @@ export function OrdersSection() {
                   <span className="block text-xs text-gray-500">{when(order.createdAt)} · {order.country} → lab {order.labCode}</span>
                 </td>
                 <td className="pr-3">{order.customer?.name ?? order.customer?.email}<span className="block text-xs text-gray-500">{order.customer?.email}</span></td>
-                <td className="pr-3"><span className={`rounded-full px-2 py-0.5 text-xs font-medium ${order.status === 'ON_HOLD' ? 'bg-amber-100 text-amber-900' : order.status === 'PAID' ? 'bg-green-50 text-green-800' : 'bg-gray-100 text-gray-700'}`}>{order.statusLabel}</span></td>
+                <td className="pr-3"><span className={`rounded-full px-2 py-0.5 text-xs font-medium ${order.status === 'ON_HOLD' ? 'bg-amber-100 text-amber-900' : order.status === 'PAID' ? 'bg-green-50 text-green-800' : 'bg-gray-100 text-gray-700'}`}>{order.statusLabel}</span>{order.shippingError && <span className="mt-1 block text-xs text-red-700" title={order.shippingError}>Pickup booking failed ({order.shippingAttempts}×)</span>}</td>
                 <td className="pr-3 tabular-nums">{order.itemCount}</td>
                 <td className="pr-3">{order.pickupDate}</td>
                 <td className="text-right tabular-nums">{formatMoney(order.totalCents, order.currency)}</td>

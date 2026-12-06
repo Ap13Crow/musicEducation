@@ -125,10 +125,11 @@ export function pickupDates(lab: { pickupDays: number[]; pickupLeadDays: number 
 }
 
 // ── Checkout total ──────────────────────────────────────────────────────────
-// Until EasyPost is connected (slice 4), shipping is a flat estimate per
-// leg: domestic when the customer and the lab are in the same country,
-// otherwise international express. Shown as an estimate and replaced by
-// live courier rates in slice 4.
+// Shipping is the courier rate the customer chose (live EasyPost rates,
+// slice 4, already converted and buffered). Until they have entered an
+// address, the summary shows a flat estimate per leg instead: domestic
+// when the customer and the lab are in the same country, otherwise
+// international express. An order needs the live rates.
 export const SHIPPING_ESTIMATE_CENTS: Record<string, { domestic: number; international: number }> = {
   USD: { domestic: 1900, international: 6900 },
   EUR: { domestic: 1500, international: 5900 },
@@ -151,7 +152,15 @@ const withBuffer = (cents: number, percent: number) => Math.round((cents * (100 
 
 export function checkoutTotals(
   quote: Quote,
-  options: { labCountry: string; originals: OriginalsChoice; declaredValueCents: number; insured: boolean; rules: PricingRules },
+  options: {
+    labCountry: string;
+    originals: OriginalsChoice;
+    declaredValueCents: number;
+    insured: boolean;
+    rules: PricingRules;
+    // Chosen live rates, in the order currency (buffer included).
+    shipping?: { inbound: { amountCents: number; label: string } | null; ret: { amountCents: number; label: string } | null };
+  },
 ): CheckoutTotals {
   const rates = SHIPPING_ESTIMATE_CENTS[quote.currency];
   if (!rates) throw new OrderInputError(`No shipping rates for ${quote.currency}.`);
@@ -160,11 +169,16 @@ export function checkoutTotals(
   }
   if (options.insured && options.declaredValueCents === 0) throw new OrderInputError('Enter the value to insure.');
   const leg = withBuffer(quote.country === options.labCountry ? rates.domestic : rates.international, options.rules.shippingBufferPercent);
+  const live = options.shipping;
+  const wantReturn = options.originals === 'RETURN';
+  const inbound = live?.inbound?.amountCents ?? leg;
+  const back = live?.ret?.amountCents ?? leg;
+  const shippingEstimated = !live?.inbound || (wantReturn && !live?.ret);
   const extraLines: CheckoutLine[] = [
-    { sku: 'SHIPPING_PICKUP', label: 'Courier pickup to our studio', quantity: 1, unitCents: leg, totalCents: leg },
+    { sku: 'SHIPPING_PICKUP', label: live?.inbound ? `Courier pickup to our studio (${live.inbound.label})` : 'Courier pickup to our studio', quantity: 1, unitCents: inbound, totalCents: inbound },
   ];
-  if (options.originals === 'RETURN') {
-    extraLines.push({ sku: 'SHIPPING_RETURN', label: 'Return of your originals', quantity: 1, unitCents: leg, totalCents: leg });
+  if (wantReturn) {
+    extraLines.push({ sku: 'SHIPPING_RETURN', label: live?.ret ? `Return of your originals (${live.ret.label})` : 'Return of your originals', quantity: 1, unitCents: back, totalCents: back });
   }
   if (options.insured) {
     const legs = options.originals === 'RETURN' ? 2 : 1;
@@ -176,5 +190,5 @@ export function checkoutTotals(
     lines.push({ sku: 'DISCOUNT', label: `Volume discount (${quote.discountPercent}%)`, quantity: 1, unitCents: -quote.discountCents, totalCents: -quote.discountCents });
   }
   const extras = extraLines.reduce((sum, line) => sum + line.totalCents, 0);
-  return { currency: quote.currency, serviceCents: quote.totalCents, lines, extraLines, totalCents: quote.totalCents + extras, shippingEstimated: true };
+  return { currency: quote.currency, serviceCents: quote.totalCents, lines, extraLines, totalCents: quote.totalCents + extras, shippingEstimated };
 }

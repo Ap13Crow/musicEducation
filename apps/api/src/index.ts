@@ -20,6 +20,7 @@ import { MUTOPIA_FTP_PREFIX } from './lib/openSources.js';
 import { scheduleNightlyLibraryImports, startLibraryImport } from './lib/libraryImports.js';
 import { scheduleMembershipSettlement } from './lib/membershipRevenue.js';
 import { scheduleSupportAutomation } from './lib/supportAutomation.js';
+import { WebhookSignatureError, handleEasyPostWebhook, scheduleShippingBookings } from './lib/digitisationShippingService.js';
 import { verifyAttachmentToken } from './lib/supportTickets.js';
 import { libraryFolderShareUrl, libraryQrCode, libraryShareUrl } from './lib/libraryLinks.js';
 import { libraryMediaStoreConfigured, putStoredUpload, sendLibraryObject, sendStoredUpload } from './lib/libraryMediaStore.js';
@@ -74,6 +75,24 @@ async function main() {
       }
     });
   }
+
+  // EasyPost tracker events for the digitisation service (slice 4). The
+  // body is HMAC-signed with the webhook secret; registered in EasyPost as
+  // https://mymusic.coach/api/webhooks/easypost (proxied by the web app).
+  app.post('/webhooks/easypost', express.raw({ type: () => true, limit: '1mb' }), async (req, res) => {
+    const signature = req.headers['x-hmac-signature'];
+    try {
+      const result = await handleEasyPostWebhook(prisma, req.body as Buffer, typeof signature === 'string' ? signature : undefined);
+      return res.json({ received: true, result });
+    } catch (error) {
+      if (error instanceof WebhookSignatureError) {
+        logger.warn({ error: error.message }, 'EasyPost webhook rejected');
+        return res.status(401).send('Invalid signature');
+      }
+      logger.error({ error }, 'EasyPost webhook failed');
+      return res.status(500).send('Webhook failed');
+    }
+  });
 
   // Separate endpoint, separate signing secret - v2 thin events (Connect
   // account requirements/capability changes) are delivered to their own
@@ -708,6 +727,7 @@ async function main() {
   scheduleNightlyLibraryImports(prisma);
   scheduleMembershipSettlement(prisma);
   scheduleSupportAutomation(prisma);
+  scheduleShippingBookings(prisma);
 }
 
 async function shutdown(signal: string) {

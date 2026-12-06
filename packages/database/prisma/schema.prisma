@@ -2102,9 +2102,14 @@ model DigitisationOrder {
   refundedAt         DateTime?
   // Refunded so far (support can refund part of an order).
   refundedCents      Int                     @default(0)
+  // Automatic label + pickup booking after payment (slice 4).
+  shippingAttempts   Int                     @default(0)
+  shippingRetryAt    DateTime?
+  shippingError      String?
   createdAt          DateTime                @default(now())
   updatedAt          DateTime                @default(now()) @updatedAt
   tickets            SupportTicket[]
+  shipments          DigitisationShipment[]
   user               User                    @relation(fields: [userId], references: [id])
   checkoutOrder      CheckoutOrder?          @relation(fields: [checkoutOrderId], references: [id], onDelete: SetNull)
   lines              DigitisationOrderLine[]
@@ -2112,6 +2117,69 @@ model DigitisationOrder {
 
   @@index([userId, createdAt])
   @@index([status, createdAt])
+  @@index([status, shippingRetryAt])
+}
+
+// A courier rate offered at checkout (slice 4). The order keeps the chosen
+// ones in its quote; unchosen ones simply expire.
+model DigitisationRateQuote {
+  id                 String   @id @default(cuid())
+  userId             String?
+  // INBOUND (customer -> lab) or RETURN (lab -> customer)
+  leg                String
+  // TEST or LIVE EasyPost key
+  mode               String
+  labCode            String
+  easypostShipmentId String
+  easypostRateId     String
+  carrier            String
+  service            String
+  deliveryDays       Int?
+  rawCents           Int
+  rawCurrency        String
+  // In the order currency, with the shipping buffer.
+  amountCents        Int
+  currency           String
+  addressHash        String
+  expiresAt          DateTime
+  createdAt          DateTime @default(now())
+
+  @@index([userId, createdAt])
+  @@index([expiresAt])
+}
+
+// A bought courier label (slice 4): pickup to the lab or return of the
+// originals, with pickup booking, tracking and the carrier's status history.
+model DigitisationShipment {
+  id                 String            @id @default(cuid())
+  orderId            String
+  // INBOUND or RETURN
+  direction          String
+  mode               String
+  carrier            String
+  service            String
+  easypostShipmentId String            @unique
+  easypostRateId     String?
+  easypostPickupId   String?
+  pickupConfirmation String?
+  trackingCode       String?
+  trackingUrl        String?
+  labelUrl           String?
+  // CREATED, LABEL_PURCHASED, PICKUP_BOOKED, IN_TRANSIT, OUT_FOR_DELIVERY,
+  // DELIVERED, EXCEPTION, RETURNED, CANCELLED
+  status             String            @default("CREATED")
+  costCents          Int?
+  costCurrency       String?
+  insuredCents       Int?
+  // [{ at, status, message, location }]
+  events             Json              @default("[]")
+  lastError          String?
+  createdAt          DateTime          @default(now())
+  updatedAt          DateTime          @default(now()) @updatedAt
+  order              DigitisationOrder @relation(fields: [orderId], references: [id], onDelete: Cascade)
+
+  @@index([orderId])
+  @@index([trackingCode])
 }
 
 model DigitisationOrderLine {

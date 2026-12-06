@@ -177,8 +177,8 @@ function LabEditor({ lab, onSaved }: { lab: any; onSaved: () => void }) {
             <Field label="Receiving hours">{input('receivingHours', { placeholder: 'Mon-Fri 9-17' })}</Field>
           </div>
         </div>
-        <Field label="Courier services for pickups" hint="Comma-separated, as EasyPost names them">{input('inboundServices')}</Field>
-        <Field label="Courier services for returns" hint="Comma-separated">{input('returnServices')}</Field>
+        <Field label="Courier services for pickups" hint="EasyPost names, comma-separated: a carrier (DHLExpress, USPS, UPS, FedExDefault) or carrier:service (USPS:Priority, USPS:GroundAdvantage). Empty = all carriers.">{input('inboundServices')}</Field>
+        <Field label="Courier services for returns" hint="Same format. Empty = all carriers.">{input('returnServices')}</Field>
       </div>
 
       <div className="mt-6">
