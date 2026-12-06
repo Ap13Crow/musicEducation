@@ -30,6 +30,7 @@ const GET_COURSE = gql`
       instruments musicStyles isFreeTier
       avgRating totalReviews totalEnrollments totalDurationMin
       myAccess { enrolled hasAccess reason freeReason }
+      canManage
       teacher {
         id headline
         user { displayName avatarUrl }
@@ -275,6 +276,17 @@ export default function CourseDetailPage() {
                   {Number(course.price) === 0 ? 'Free' : `${course.currency} ${Number(course.price).toFixed(2)}`}
                 </p>
               </div>
+
+              {course.canManage && (
+                <div className="flex gap-2">
+                  <Link href={`/courses/${slug}/learn?preview=1`} className="btn-secondary flex-1 py-2 text-center text-sm">
+                    Student preview
+                  </Link>
+                  <Link href={`/dashboard/teacher/courses/${course.id}`} className="btn-secondary flex-1 py-2 text-center text-sm">
+                    Edit course
+                  </Link>
+                </div>
+              )}
 
               {session ? (
                 enrolled ? (

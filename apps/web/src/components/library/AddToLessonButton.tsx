@@ -13,7 +13,7 @@ import { hasRole } from '@/lib/roles';
 
 const MY_LESSONS = gql`
   query MyCoursesForLibraryReference {
-    myCourses(limit: 50) { nodes { id title status sections { id title lessons { id title libraryReferences { id item { id } } } } } }
+    myCourses(limit: 200) { nodes { id title status sections { id title lessons { id title libraryReferences { id item { id } } } } } }
   }
 `;
 const ADD = gql`

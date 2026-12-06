@@ -147,15 +147,18 @@ export const courseResolvers = {
       return course;
     },
 
-    async myCourses(_: unknown, { page = 1, limit = 20 }: any, { prisma, user }: GraphQLContext) {
+    async myCourses(_: unknown, { page = 1, limit = 20, allTeachers = false }: any, { prisma, user }: GraphQLContext) {
       requireRole(user, 'TEACHER', 'ADMIN');
-      const skip = (page - 1) * limit;
-      const where = { teacherProfile: { userId: user!.id } };
+      const safeLimit = Math.max(1, Math.min(Number(limit) || 20, 200));
+      const safePage = Math.max(1, Number(page) || 1);
+      const skip = (safePage - 1) * safeLimit;
+      // Only an admin may widen the list to every teacher's courses.
+      const where = allTeachers && user!.role === 'ADMIN' ? {} : { teacherProfile: { userId: user!.id } };
       const [nodes, totalCount] = await Promise.all([
-        prisma.course.findMany({ where, skip, take: limit, orderBy: { createdAt: 'desc' } }),
+        prisma.course.findMany({ where, skip, take: safeLimit, orderBy: { createdAt: 'desc' } }),
         prisma.course.count({ where }),
       ]);
-      return { nodes, pageInfo: { hasNextPage: skip + nodes.length < totalCount, hasPreviousPage: page > 1, totalCount } };
+      return { nodes, pageInfo: { hasNextPage: skip + nodes.length < totalCount, hasPreviousPage: safePage > 1, totalCount } };
     },
 
     async myEnrollments(_: unknown, { page = 1, limit = 20 }: any, { prisma, user }: GraphQLContext) {
@@ -405,6 +408,13 @@ export const courseResolvers = {
   },
 
   Course: {
+    async canManage(course: any, _: unknown, { prisma, user }: GraphQLContext) {
+      if (!user) return false;
+      if (user.role === 'ADMIN') return true;
+      if (!course.teacherProfileId) return false;
+      const profile = await prisma.teacherProfile.findUnique({ where: { id: course.teacherProfileId }, select: { userId: true } });
+      return profile?.userId === user.id;
+    },
     async translations(course: any, _: unknown, { prisma }: GraphQLContext) {
       if (!course.translationKey) return [];
       return prisma.course.findMany({

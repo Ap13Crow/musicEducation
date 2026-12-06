@@ -16,7 +16,7 @@ import RoleGate from '@/components/auth/RoleGate';
 // exist and are already teacher-readable.
 const GET = gql`
   query TeacherReviewsFeed {
-    myCourses(page: 1, limit: 50) {
+    myCourses(page: 1, limit: 200) {
       nodes {
         id
         title

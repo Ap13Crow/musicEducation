@@ -562,6 +562,9 @@ type Course {
   totalEnrollments: Int!
   # The signed-in viewer's access (null when signed out).
   myAccess: CourseAccess
+  # True when the viewer owns the course or is an admin - unlocks the
+  # student-view preview and the course builder link.
+  canManage: Boolean!
   totalDurationMin: Int!
   createdAt: DateTime!
   updatedAt: DateTime!
@@ -1283,6 +1286,11 @@ type BnfManifest {
 type QuizOption {
   id: ID!
   text: String!
+}
+
+type QuizAnswerKey {
+  questionId: ID!
+  correctOptionIds: [ID!]!
 }
 
 type QuizQuestion {
@@ -2257,13 +2265,18 @@ type Query {
   # Courses
   courses(filter: CourseFilterInput, page: Int, limit: Int): CourseConnection!
   course(id: ID, slug: String): Course
-  myCourses(page: Int, limit: Int): CourseConnection!
+  # The caller's own courses (every status). An admin may pass allTeachers to
+  # list every teacher's courses. limit is clamped to 1..200.
+  myCourses(page: Int, limit: Int, allTeachers: Boolean): CourseConnection!
   myEnrollments(page: Int, limit: Int): EnrollmentConnection!
   myEnrollment(courseId: ID!): Enrollment
   # Enrolled students for a course, for the owning teacher/admin - powers the
   # course builder's Students panel (award bonus XP).
   courseEnrollments(courseId: ID!, page: Int, limit: Int): EnrollmentConnection!
   myQuizAttempt(lessonId: ID!): QuizAttempt
+  # One lesson's answer key, for the owning teacher/admin only - lets the
+  # student-view preview grade a quiz in the browser without saving anything.
+  lessonAnswerKey(lessonId: ID!): [QuizAnswerKey!]!
   categories: [Category!]!
 
   # Bookings

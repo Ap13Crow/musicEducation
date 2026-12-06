@@ -5,7 +5,7 @@ import { gql, useMutation, useQuery } from '@apollo/client';
 import { useParams } from 'next/navigation';
 import Link from 'next/link';
 import { signIn, useSession } from 'next-auth/react';
-import { ArrowLeft, CheckCircle, Circle, Lock, PlayCircle } from 'lucide-react';
+import { ArrowLeft, CheckCircle, Circle, Eye, Lock, PlayCircle } from 'lucide-react';
 import { toYouTubeEmbedUrl } from '@/lib/youtube';
 import { LESSON_LIBRARY_LIST_FIELDS, LessonLibraryList } from '@/components/library/LessonLibraryList';
 
@@ -15,6 +15,8 @@ const GET_COURSE = gql`
       id
       slug
       title
+      status
+      canManage
       sections {
         id
         title
@@ -81,6 +83,17 @@ const COMPLETE_QUIZ_ATTEMPT = gql`
     }
   }
 `;
+// Student-view preview (?preview=1, owner/admin only): quizzes are graded in
+// the browser against this answer key, so nothing is written to the
+// teacher's own progress, quiz attempts or XP.
+const GET_ANSWER_KEY = gql`
+  query LessonAnswerKeyForPreview($lessonId: ID!) {
+    lessonAnswerKey(lessonId: $lessonId) { questionId correctOptionIds }
+  }
+`;
+
+type PreviewQuiz = { answers: Record<string, string[]>; finished: boolean };
+
 const VIEW_SLIDE = gql`
   mutation ViewLessonSlideFromLearn($slideId: ID!) {
     viewLessonSlide(slideId: $slideId)
@@ -102,6 +115,16 @@ export default function CourseLearnPage() {
   });
   const enrollment = enrollmentData?.myEnrollment;
   const enrolled = Boolean(enrollment);
+
+  // ?preview=1 opens every lesson for the course's teacher or an admin, as an
+  // enrolled student would see it. The API (canManage, and the owner/admin
+  // branch of resolveLessonAccess) is what actually grants the content.
+  const [previewRequested, setPreviewRequested] = useState(false);
+  useEffect(() => {
+    setPreviewRequested(new URLSearchParams(window.location.search).get('preview') === '1');
+  }, []);
+  const preview = previewRequested && Boolean(course?.canManage);
+  const unlocked = enrolled || preview;
 
   const [markComplete, { loading: completing }] = useMutation(MARK_COMPLETE);
   const [selectedLessonId, setSelectedLessonId] = useState<string | null>(null);
@@ -127,20 +150,53 @@ export default function CourseLearnPage() {
   const completedLessonIds = new Set<string>(
     (enrollment?.lessonProgress ?? []).filter((p: any) => p.completedAt).map((p: any) => p.lessonId),
   );
-  const isCurrentComplete = currentLesson && completedLessonIds.has(currentLesson.id);
-  const canWatchCurrent = currentLesson && (currentLesson.isFreePreview || enrolled);
+  const [previewCompletedIds, setPreviewCompletedIds] = useState<Set<string>>(new Set());
+  const shownCompletedIds = preview ? previewCompletedIds : completedLessonIds;
+  const isCurrentComplete = currentLesson && shownCompletedIds.has(currentLesson.id);
+  const canWatchCurrent = currentLesson && (currentLesson.isFreePreview || unlocked);
 
   async function handleMarkComplete() {
     if (!currentLesson) return;
+    if (preview) {
+      setPreviewCompletedIds((prev) => new Set(prev).add(currentLesson.id));
+      return;
+    }
     await markComplete({ variables: { lessonId: currentLesson.id } });
     await refetchEnrollment();
   }
 
   const { data: attemptData, refetch: refetchAttempt } = useQuery(GET_QUIZ_ATTEMPT, {
     variables: { lessonId: currentLesson?.id },
-    skip: !liveApiEnabled || !hasQuiz || !currentLesson?.id || !enrolled,
+    skip: !liveApiEnabled || !hasQuiz || !currentLesson?.id || !enrolled || preview,
   });
-  const attempt = attemptData?.myQuizAttempt;
+  const { data: answerKeyData } = useQuery(GET_ANSWER_KEY, {
+    variables: { lessonId: currentLesson?.id },
+    skip: !liveApiEnabled || !preview || !hasQuiz || !currentLesson?.id,
+  });
+  const [previewQuiz, setPreviewQuiz] = useState<PreviewQuiz | null>(null);
+  useEffect(() => {
+    setPreviewQuiz(null);
+  }, [currentLesson?.id]);
+  // The preview's quiz attempt, shaped like myQuizAttempt so the same UI renders it.
+  const previewAttempt = useMemo(() => {
+    if (!preview || !previewQuiz || !currentLesson) return null;
+    const key = new Map<string, string[]>(
+      (answerKeyData?.lessonAnswerKey ?? []).map((k: any) => [k.questionId, k.correctOptionIds]),
+    );
+    const reveal = previewQuiz.finished || currentLesson.feedbackMode !== 'AT_END';
+    let score = 0;
+    const answers = Object.entries(previewQuiz.answers).map(([questionId, selectedOptionIds]) => {
+      const question = currentLesson.quizQuestions.find((q: any) => q.id === questionId);
+      const correct = key.get(questionId) ?? [];
+      const isCorrect = correct.length === selectedOptionIds.length && correct.every((id) => selectedOptionIds.includes(id));
+      const pointsAwarded = isCorrect ? question?.points ?? 0 : 0;
+      score += pointsAwarded;
+      return { id: questionId, questionId, selectedOptionIds, isCorrect: reveal ? isCorrect : null, pointsAwarded };
+    });
+    const maxScore = currentLesson.quizQuestions.reduce((sum: number, q: any) => sum + q.points, 0);
+    return { id: 'preview', score, maxScore, completedAt: previewQuiz.finished ? new Date().toISOString() : null, answers };
+  }, [preview, previewQuiz, currentLesson, answerKeyData]);
+  const attempt = preview ? previewAttempt : attemptData?.myQuizAttempt;
   const [startQuizAttempt, { loading: startingQuiz }] = useMutation(START_QUIZ_ATTEMPT);
   const [submitQuizAnswer, { loading: submittingAnswer }] = useMutation(SUBMIT_QUIZ_ANSWER);
   const [completeQuizAttempt, { loading: completingQuiz }] = useMutation(COMPLETE_QUIZ_ATTEMPT);
@@ -184,6 +240,11 @@ export default function CourseLearnPage() {
 
   async function handleStartQuiz() {
     if (!currentLesson) return;
+    if (preview) {
+      setPreviewQuiz({ answers: {}, finished: false });
+      setQuizSelections({});
+      return;
+    }
     await startQuizAttempt({ variables: { lessonId: currentLesson.id } });
     setQuizSelections({});
     await refetchAttempt();
@@ -193,12 +254,21 @@ export default function CourseLearnPage() {
     if (!attempt) return;
     const selectedOptionIds = quizSelections[question.id] ?? [];
     if (selectedOptionIds.length === 0) return;
+    if (preview) {
+      setPreviewQuiz((prev) => prev && { ...prev, answers: { ...prev.answers, [question.id]: selectedOptionIds } });
+      return;
+    }
     await submitQuizAnswer({ variables: { input: { attemptId: attempt.id, questionId: question.id, selectedOptionIds } } });
     await refetchAttempt();
   }
 
   async function handleFinishQuiz() {
     if (!attempt) return;
+    if (preview) {
+      setPreviewQuiz((prev) => prev && { ...prev, finished: true });
+      if (currentLesson) setPreviewCompletedIds((prev) => new Set(prev).add(currentLesson.id));
+      return;
+    }
     await completeQuizAttempt({ variables: { attemptId: attempt.id } });
     await refetchAttempt();
     await refetchEnrollment();
@@ -217,12 +287,32 @@ export default function CourseLearnPage() {
     );
   }
 
-  const progressPct = Math.round((enrollment?.progress ?? 0) * 100);
+  const progressPct = preview
+    ? Math.round((lessons.length ? previewCompletedIds.size / lessons.length : 0) * 100)
+    : Math.round((enrollment?.progress ?? 0) * 100);
   const allQuestionsAnswered =
     hasQuiz && attempt && currentLesson.quizQuestions.every((q: any) => attempt.answers.some((a: any) => a.questionId === q.id));
 
   return (
     <div className="min-h-screen bg-gray-50">
+      {preview && (
+        <div className="border-b border-amber-200 bg-amber-50 px-6 py-3 text-sm text-amber-900">
+          <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-3">
+            <p className="flex items-center gap-2">
+              <Eye className="h-4 w-4 shrink-0" />
+              <span>
+                <strong>Student preview</strong> — every unit is open, as for an enrolled student.
+                {course.status && course.status !== 'PUBLISHED' ? ` This course is ${String(course.status).toLowerCase()}, so students can't see it yet.` : ''}{' '}
+                Progress, quiz answers and XP are not saved.
+              </span>
+            </p>
+            <span className="flex gap-4">
+              <Link href={`/dashboard/teacher/courses/${course.id}`} className="font-medium text-amber-900 underline">Back to course builder</Link>
+              <Link href={`/courses/${slug}/learn`} className="font-medium text-amber-900 underline">Exit preview</Link>
+            </span>
+          </div>
+        </div>
+      )}
       <div className="border-b border-gray-200 bg-white px-6 py-4">
         <div className="mx-auto flex max-w-6xl items-center justify-between gap-4">
           <div>
@@ -230,7 +320,7 @@ export default function CourseLearnPage() {
               <ArrowLeft className="h-4 w-4" /> {course.title}
             </Link>
           </div>
-          {enrolled && (
+          {unlocked && (
             <div className="flex items-center gap-2 text-sm text-gray-600">
               <div className="h-2 w-32 rounded-full bg-gray-200">
                 <div className="h-2 rounded-full bg-primary-600" style={{ width: `${progressPct}%` }} />
@@ -250,8 +340,8 @@ export default function CourseLearnPage() {
                 <div key={section.id}>
                   <p className="bg-gray-50 px-4 py-2 text-xs font-semibold uppercase text-gray-500">{section.title}</p>
                   {section.lessons?.map((lesson: any) => {
-                    const locked = !lesson.isFreePreview && !enrolled;
-                    const done = completedLessonIds.has(lesson.id);
+                    const locked = !lesson.isFreePreview && !unlocked;
+                    const done = shownCompletedIds.has(lesson.id);
                     return (
                       <button
                         key={lesson.id}
@@ -377,7 +467,7 @@ export default function CourseLearnPage() {
 
                 <LessonLibraryList references={currentLesson.libraryReferences ?? []} />
 
-                {enrolled && !hasQuiz && (
+                {unlocked && !hasQuiz && (
                   <div className="mt-6 flex items-center gap-3">
                     {isCurrentComplete ? (
                       <span className="flex items-center gap-2 text-sm font-medium text-green-600">
@@ -385,13 +475,13 @@ export default function CourseLearnPage() {
                       </span>
                     ) : (
                       <button onClick={handleMarkComplete} disabled={completing} className="btn-primary flex items-center gap-2 rounded-lg px-4 py-2 text-sm">
-                        <PlayCircle className="h-4 w-4" /> {completing ? 'Saving…' : `Mark complete (+${currentLesson.xpReward} XP)`}
+                        <PlayCircle className="h-4 w-4" /> {completing ? 'Saving…' : preview ? `Mark complete (+${currentLesson.xpReward} XP, not saved in preview)` : `Mark complete (+${currentLesson.xpReward} XP)`}
                       </button>
                     )}
                   </div>
                 )}
 
-                {enrolled && hasQuiz && (
+                {unlocked && hasQuiz && (
                   <div className="mt-6 border-t border-gray-100 pt-6">
                     <h2 className="text-lg font-semibold">Quiz</h2>
                     {!attempt ? (

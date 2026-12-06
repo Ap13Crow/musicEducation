@@ -19,6 +19,18 @@ export const quizResolvers = {
       requireAuth(user);
       return prisma.quizAttempt.findUnique({ where: { userId_lessonId: { userId: user.id, lessonId } } });
     },
+
+    async lessonAnswerKey(_: unknown, { lessonId }: any, { prisma, user }: GraphQLContext) {
+      requireRole(user, 'TEACHER', 'ADMIN');
+      const lesson = await prisma.lesson.findUnique({ where: { id: lessonId }, include: { section: true } });
+      if (!lesson) throw new GraphQLError('Lesson not found.', { extensions: { code: 'NOT_FOUND' } });
+      await requireOwnedCourse(prisma, user!, lesson.section.courseId);
+      const questions = await prisma.quizQuestion.findMany({
+        where: { lessonId },
+        select: { id: true, options: { where: { isCorrect: true }, select: { id: true } } },
+      });
+      return questions.map((q: any) => ({ questionId: q.id, correctOptionIds: q.options.map((o: any) => o.id) }));
+    },
   },
 
   Mutation: {
