@@ -11,12 +11,12 @@ import { SEARCH_INFO_FIELDS, SearchNotice } from '@/components/SearchNotice';
 import { LibraryUsageTab } from '@/components/admin/LibraryUsageTab';
 import { MembershipRevenueCard } from '@/components/admin/MembershipRevenueCard';
 import { DigitisationAdminTab } from '@/components/admin/DigitisationAdminTab';
+import { SupportAdminTab } from '@/components/admin/support/SupportAdminTab';
 import {
   Users, BookOpen, Calendar, DollarSign, Settings, Shield,
-  Key, Video, CreditCard, BarChart3, UserCog, ChevronRight, UserCheck, Mail, RefreshCw, Library, Disc3,
-} from 'lucide-react';
+  Key, Video, CreditCard, BarChart3, UserCog, ChevronRight, UserCheck, Mail, RefreshCw, Library, Disc3, LifeBuoy } from 'lucide-react';
 
-type Tab = 'overview' | 'users' | 'applications' | 'content' | 'library' | 'digitisation' | 'mail' | 'settings';
+type Tab = 'overview' | 'users' | 'applications' | 'content' | 'library' | 'digitisation' | 'support' | 'mail' | 'settings';
 
 // Identity/config defaults shown in the admin UI. Driven by NEXT_PUBLIC_* env
 // so they reflect the deployment; defaults target the production domain.
@@ -1109,6 +1109,7 @@ const TABS: { id: Tab; label: string; icon: any }[] = [
   { id: 'content', label: 'Content', icon: BookOpen },
   { id: 'library', label: 'Library use', icon: Library },
   { id: 'digitisation', label: 'Digitisation', icon: Disc3 },
+  { id: 'support', label: 'Support', icon: LifeBuoy },
   { id: 'mail', label: 'Mail queue', icon: Mail },
   { id: 'settings', label: 'Settings', icon: Settings },
 ];
@@ -1123,6 +1124,7 @@ const GET_ADMIN_BADGES = gql`
   query AdminNavBadges {
     teacherApplications(status: PENDING) { id }
     mailOutbox(status: DEAD_LETTER, limit: 100) { id }
+    supportQueueCounts { waitingForUs }
   }
 `;
 const BADGE_POLL_MS = 60_000;
@@ -1130,6 +1132,14 @@ const BADGE_POLL_MS = 60_000;
 export default function AdminPage() {
   const { data: session, status } = useSession();
   const [activeTab, setActiveTab] = useState<Tab>('overview');
+  // Links from staff e-mails: /admin?tab=support&ticket=MMC-S-…
+  const [linkedTicket, setLinkedTicket] = useState<string | null>(null);
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const tab = params.get('tab') as Tab | null;
+    if (tab && TABS.some((entry) => entry.id === tab)) setActiveTab(tab);
+    setLinkedTicket(params.get('ticket'));
+  }, []);
   const isAdmin = hasRole(session?.roles, 'ADMIN');
   const { data: badgeData } = useQuery(GET_ADMIN_BADGES, {
     skip: !isAdmin,
@@ -1141,6 +1151,7 @@ export default function AdminPage() {
   const tabBadgeCount: Partial<Record<Tab, number>> = {
     applications: pendingApplicationCount,
     mail: deadLetterMailCount,
+    support: badgeData?.supportQueueCounts?.waitingForUs ?? 0,
   };
 
   if (status === 'loading') {
@@ -1224,6 +1235,7 @@ export default function AdminPage() {
             {activeTab === 'content' && <ContentTab />}
             {activeTab === 'library' && <LibraryUsageTab />}
             {activeTab === 'digitisation' && <DigitisationAdminTab />}
+            {activeTab === 'support' && <SupportAdminTab initialTicket={linkedTicket} />}
             {activeTab === 'mail' && <MailOutboxTab />}
             {activeTab === 'settings' && <SettingsTab />}
           </div>

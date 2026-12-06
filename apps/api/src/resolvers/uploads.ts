@@ -15,6 +15,7 @@ const SELF_SERVICE_PURPOSES = new Set<UploadPurpose>([
   'TEACHER_APPLICATION_AUDIO',
   'TEACHER_APPLICATION_DOCUMENT',
   'TEACHER_PROFILE_IMAGE',
+  'SUPPORT_ATTACHMENT',
 ]);
 
 export const uploadResolvers = {

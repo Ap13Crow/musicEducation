@@ -3,7 +3,7 @@
 import Link from 'next/link';
 import { useSession, signIn } from 'next-auth/react';
 import { useState } from 'react';
-import { Menu, X, User, LogOut, Settings, BookOpen, Music, Calendar, ChevronDown, GraduationCap, Library } from 'lucide-react';
+import { Menu, X, User, LogOut, Settings, BookOpen, Music, Calendar, ChevronDown, GraduationCap, Library, LifeBuoy } from 'lucide-react';
 import { hasRole } from '@/lib/roles';
 
 export default function Navbar() {
@@ -123,6 +123,13 @@ export default function Navbar() {
                       >
                         <User className="h-4 w-4" /> My Profile
                       </Link>
+                      <Link
+                        href="/support"
+                        className="flex items-center gap-2 px-4 py-2 text-sm text-gray-700 hover:bg-gray-50"
+                        onClick={() => setProfileOpen(false)}
+                      >
+                        <LifeBuoy className="h-4 w-4" /> Help &amp; support
+                      </Link>
                       {hasRole(session?.roles, 'TEACHER', 'ADMIN') && (
                         <Link
                           href="/dashboard/teacher"
@@ -220,6 +227,13 @@ export default function Navbar() {
                   onClick={() => setMobileOpen(false)}
                 >
                   <User className="h-4 w-4" /> My Profile
+                </Link>
+                <Link
+                  href="/support"
+                  className="flex items-center gap-2 rounded-lg px-3 py-2 text-sm text-gray-600 hover:bg-gray-100"
+                  onClick={() => setMobileOpen(false)}
+                >
+                  <LifeBuoy className="h-4 w-4" /> Help &amp; support
                 </Link>
                 {hasRole(session?.roles, 'TEACHER', 'ADMIN') && (
                   <Link

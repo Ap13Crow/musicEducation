@@ -54,6 +54,8 @@ enum UploadPurpose {
   LIBRARY_RECORDING
   # ADMIN: a PDF version of a digitisation policy document (savePolicyDraft).
   POLICY_DOCUMENT
+  # Signed-in: a photo or PDF for a support ticket message.
+  SUPPORT_ATTACHMENT
 }
 
 type UploadTarget {
@@ -2701,6 +2703,176 @@ type DigitisationOrder {
   customer: DigitisationOrderCustomer
 }
 
+# ── Support tickets (slice 5c) ──────────────────────────────────────────────
+type SupportTicketType {
+  type: String!
+  label: String!
+}
+
+input SupportAttachmentInput {
+  # A requestUploadUrl(purpose: SUPPORT_ATTACHMENT) fileUrl
+  fileUrl: String!
+  name: String!
+}
+
+input CreateSupportTicketInput {
+  type: String!
+  subject: String!
+  body: String!
+  orderNumber: String
+  attachments: [SupportAttachmentInput!]
+  # Guests only
+  guestEmail: String
+  guestName: String
+}
+
+type SupportTicketCreated {
+  number: String!
+  # Guests: the key for the ticket link (also e-mailed).
+  key: String
+}
+
+input StaffReplyInput {
+  body: String!
+  internal: Boolean
+  status: String
+  resolutionCode: String
+  attachments: [SupportAttachmentInput!]
+}
+
+input UpdateSupportTicketInput {
+  status: String
+  priority: String
+  type: String
+  assigneeId: String
+  resolutionCode: String
+  carrierClaimReference: String
+}
+
+input SupportTicketFilter {
+  # A status, or ACTIVE (not resolved/closed)
+  status: String
+  type: String
+  priority: String
+  # A user id, or UNASSIGNED
+  assigneeId: String
+  overdueOnly: Boolean
+  search: String
+}
+
+type SupportAttachment {
+  name: String!
+  contentType: String!
+  size: Int!
+  # Signed, valid for 2 hours.
+  url: String!
+}
+
+type SupportMessage {
+  id: ID!
+  # CUSTOMER, STAFF or SYSTEM
+  authorType: String!
+  authorName: String!
+  body: String!
+  internal: Boolean!
+  createdAt: DateTime!
+  attachments: [SupportAttachment!]!
+}
+
+type SupportTicketEvent {
+  id: ID!
+  field: String!
+  before: String
+  after: String
+  actor: String!
+  createdAt: DateTime!
+}
+
+type SupportStaffMember {
+  id: ID!
+  name: String!
+}
+
+type SupportCustomer {
+  name: String!
+  email: String
+  guest: Boolean!
+}
+
+type SupportTicketOrder {
+  number: String!
+  status: String!
+  statusLabel: String!
+  currency: String!
+  totalCents: Int!
+  refundedCents: Int!
+  events: [DigitisationOrderEvent!]!
+}
+
+type SupportTicket {
+  id: ID!
+  number: String!
+  type: String!
+  typeLabel: String!
+  subject: String!
+  status: String!
+  statusLabel: String!
+  priority: String!
+  createdAt: DateTime!
+  updatedAt: DateTime!
+  resolvedAt: DateTime
+  closedAt: DateTime
+  canReply: Boolean!
+  canResolve: Boolean!
+  guestKey: String
+  resolutionCode: String
+  order: SupportTicketOrder
+  messages: [SupportMessage!]!
+  # Staff only (null/empty for customers)
+  overdue: Boolean
+  firstResponseDueAt: DateTime
+  firstResponseAt: DateTime
+  assignee: SupportStaffMember
+  carrierClaimReference: String
+  customer: SupportCustomer
+  events: [SupportTicketEvent!]!
+}
+
+type SupportQueueCounts {
+  open: Int!
+  unassigned: Int!
+  overdue: Int!
+  waitingForUs: Int!
+}
+
+type SupportCannedReply {
+  title: String!
+  body: String!
+}
+
+input SupportCannedReplyInput {
+  title: String!
+  body: String!
+}
+
+type SupportResolutionCode {
+  code: String!
+  label: String!
+}
+
+type SupportSettings {
+  # Where staff alerts go (comma-separated); empty = every admin.
+  staffEmail: String!
+  cannedReplies: [SupportCannedReply!]!
+  staff: [SupportStaffMember!]!
+  resolutionCodes: [SupportResolutionCode!]!
+}
+
+input SupportSettingsInput {
+  staffEmail: String
+  cannedReplies: [SupportCannedReplyInput!]!
+}
+
 type Query {
   # Auth
   me: User
@@ -2885,6 +3057,14 @@ type Query {
   myDigitisationOrders: [DigitisationOrder!]!
   digitisationOrder(number: String!): DigitisationOrder!
   adminDigitisationOrders(status: String, limit: Int): [DigitisationOrder!]!
+  # Support (slice 5c). supportTicket is open to its owner, admins and
+  # guests with the key from our e-mail.
+  supportTicketTypes: [SupportTicketType!]!
+  mySupportTickets: [SupportTicket!]!
+  supportTicket(number: String!, key: String): SupportTicket!
+  adminSupportTickets(filter: SupportTicketFilter, limit: Int): [SupportTicket!]!
+  supportQueueCounts: SupportQueueCounts!
+  supportSettings: SupportSettings!
   myLibraryFolderItems(folderId: ID!, page: Int, limit: Int): LibraryItemConnection!
   myLibraryItemStates(itemIds: [ID!]!): [LibraryItemState!]!
   myLibraryEngagement(itemId: ID!): [LibraryEngagement!]!
@@ -3015,6 +3195,15 @@ type Mutation {
   # Before the pickup is booked: unpaid orders are cancelled, paid ones
   # refunded in full.
   cancelDigitisationOrder(number: String!, reason: String): DigitisationOrder!
+  # Anyone; guests give their e-mail and get a key for the ticket link.
+  createSupportTicket(input: CreateSupportTicketInput!): SupportTicketCreated!
+  replySupportTicket(number: String!, key: String, body: String!, attachments: [SupportAttachmentInput!]): SupportTicket!
+  resolveMySupportTicket(number: String!, key: String): SupportTicket!
+  staffReplySupportTicket(number: String!, input: StaffReplyInput!): SupportTicket!
+  updateSupportTicket(number: String!, input: UpdateSupportTicketInput!): SupportTicket!
+  supportRefund(number: String!, amountCents: Int!, note: String): SupportTicket!
+  supportRequestRedo(number: String!, note: String!): SupportTicket!
+  saveSupportSettings(input: SupportSettingsInput!): SupportSettings!
   # Older per-question flow, kept for clients still loaded in a browser.
   submitQuizAnswer(input: SubmitQuizAnswerInput!): QuizAnswer!
   completeQuizAttempt(attemptId: ID!): QuizAttempt!

@@ -208,6 +208,14 @@ export default function DigitisationOrderPage() {
               </div>
               {order.insured && <p className="text-sm text-gray-700">Insured for {formatMoney(order.declaredValueCents, order.currency)}.</p>}
             </section>
+            <section className="card space-y-2 p-5" data-testid="order-help">
+              <h3 className="text-sm font-semibold text-ink">A problem with this order?</h3>
+              <ul className="space-y-1 text-sm">
+                {[['DELIVERY', 'Pickup or delivery'], ['QUALITY', 'Quality of a recording'], ['ORIGINALS', 'My originals'], ['BILLING', 'Payment or refund']].map(([type, label]) => (
+                  <li key={type}><Link href={`/support/new?order=${order.number}&type=${type}`} className="text-primary-700 hover:underline">{label}</Link></li>
+                ))}
+              </ul>
+            </section>
             {!closed && rank >= 1 && rank <= ORDER_RANK.indexOf('PICKUP_BOOKED') && (
               <section className="card space-y-2 p-5">
                 <h3 className="text-sm font-semibold text-ink">Packing slip</h3>

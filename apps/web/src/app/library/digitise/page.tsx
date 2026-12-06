@@ -409,6 +409,9 @@ export default function DigitisePage() {
               </details>
             ))}
           </div>
+          <p className="mt-6 text-sm text-muted">
+            Another question? <Link href="/support/new" className="text-primary-700 underline">Ask us</Link> - we answer within one working day.
+          </p>
           {policies.length > 0 && (
             <nav className="mt-6 flex flex-wrap gap-x-5 gap-y-2 text-sm" aria-label="Terms and policies">
               {policies.map((policy) => (

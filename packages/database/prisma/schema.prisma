@@ -187,6 +187,7 @@ model User {
   payments           Payment[]
   checkoutOrders     CheckoutOrder[]
   digitisationOrders DigitisationOrder[]
+  supportTickets     SupportTicket[]
   bookingCarts       BookingCart[]
   assessments        Assessment[]
   feedPosts          FeedPost[]
@@ -1288,6 +1289,7 @@ enum MailOutboxKind {
   EVENT_CANCELLED
   STUDENT_WEEKLY_DIGEST
   DIGITISATION
+  SUPPORT
 }
 
 // Durable transactional-email outbox (see 021-mail-outbox.sql). A booking
@@ -2098,8 +2100,11 @@ model DigitisationOrder {
   paidAt             DateTime?
   cancelledAt        DateTime?
   refundedAt         DateTime?
+  // Refunded so far (support can refund part of an order).
+  refundedCents      Int                     @default(0)
   createdAt          DateTime                @default(now())
   updatedAt          DateTime                @default(now()) @updatedAt
+  tickets            SupportTicket[]
   user               User                    @relation(fields: [userId], references: [id])
   checkoutOrder      CheckoutOrder?          @relation(fields: [checkoutOrderId], references: [id], onDelete: SetNull)
   lines              DigitisationOrderLine[]
@@ -2137,4 +2142,81 @@ model OrderEvent {
   order           DigitisationOrder @relation(fields: [orderId], references: [id], onDelete: Restrict)
 
   @@index([orderId, createdAt])
+}
+
+// A support request (slice 5c), Jira-like but on the site. Status: NEW →
+// OPEN → WAITING_CUSTOMER / WAITING_CARRIER / WAITING_LAB → RESOLVED →
+// CLOSED (apps/api/src/lib/supportTickets.ts). Guests have no userId; they
+// reach the ticket through a signed link sent to guestEmail.
+model SupportTicket {
+  id                    String             @id @default(cuid())
+  // MMC-S-YYYY-NNNN
+  number                String             @unique
+  userId                String?
+  guestEmail            String?
+  guestName             String?
+  // DELIVERY, QUALITY, ORIGINALS, BILLING, ACCOUNT, OTHER
+  type                  String
+  subject               String
+  status                String             @default("NEW")
+  // LOW, NORMAL, HIGH, URGENT
+  priority              String             @default("NORMAL")
+  assigneeId            String?
+  orderId               String?
+  // REFUND, REDO_TRANSFER, RESHIP, CARRIER_CLAIM, ANSWERED, NO_ACTION
+  resolutionCode        String?
+  carrierClaimReference String?
+  firstResponseDueAt    DateTime
+  firstResponseAt       DateTime?
+  lastCustomerMessageAt DateTime?
+  lastStaffMessageAt    DateTime?
+  waitingSince          DateTime?
+  slaReminderSentAt     DateTime?
+  autoResolveWarnedAt   DateTime?
+  resolvedAt            DateTime?
+  closedAt              DateTime?
+  createdAt             DateTime           @default(now())
+  updatedAt             DateTime           @default(now()) @updatedAt
+  user                  User?              @relation(fields: [userId], references: [id], onDelete: SetNull)
+  order                 DigitisationOrder? @relation(fields: [orderId], references: [id], onDelete: SetNull)
+  messages              TicketMessage[]
+  events                TicketEvent[]
+
+  @@index([status, updatedAt])
+  @@index([userId])
+  @@index([guestEmail])
+  @@index([orderId])
+}
+
+// A message in a ticket: CUSTOMER, STAFF or SYSTEM. internal = staff-only
+// note. Append-only (trigger).
+model TicketMessage {
+  id          String        @id @default(cuid())
+  ticketId    String
+  authorType  String
+  authorId    String?
+  body        String
+  // [{ name, sha256, contentType, size }] in the Library store.
+  attachments Json          @default("[]")
+  internal    Boolean       @default(false)
+  createdAt   DateTime      @default(now())
+  ticket      SupportTicket @relation(fields: [ticketId], references: [id], onDelete: Restrict)
+
+  @@index([ticketId, createdAt])
+}
+
+// Every change of a ticket's fields (status, priority, assignee, ...).
+// Append-only (trigger).
+model TicketEvent {
+  id        String        @id @default(cuid())
+  ticketId  String
+  actorType String
+  actorId   String?
+  field     String
+  before    String?
+  after     String?
+  createdAt DateTime      @default(now())
+  ticket    SupportTicket @relation(fields: [ticketId], references: [id], onDelete: Restrict)
+
+  @@index([ticketId, createdAt])
 }

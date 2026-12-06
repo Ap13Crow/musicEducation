@@ -19,6 +19,8 @@ import { fetchScoreBytes, isAllowedScoreSource } from './lib/openscore.js';
 import { MUTOPIA_FTP_PREFIX } from './lib/openSources.js';
 import { scheduleNightlyLibraryImports, startLibraryImport } from './lib/libraryImports.js';
 import { scheduleMembershipSettlement } from './lib/membershipRevenue.js';
+import { scheduleSupportAutomation } from './lib/supportAutomation.js';
+import { verifyAttachmentToken } from './lib/supportTickets.js';
 import { libraryFolderShareUrl, libraryQrCode, libraryShareUrl } from './lib/libraryLinks.js';
 import { libraryMediaStoreConfigured, putStoredUpload, sendLibraryObject, sendStoredUpload } from './lib/libraryMediaStore.js';
 import { isPrivateItem, mediaRequestAllowed } from './lib/libraryVisibility.js';
@@ -379,6 +381,24 @@ async function main() {
   // Card thumbnails, generated once by lib/libraryThumbnails.ts. The URL
   // never changes for an item, but a regenerated image must show up, so a
   // week of caching rather than immutable.
+  // A support ticket attachment: only with the signed link the API gives to
+  // people who may read the ticket (lib/supportTickets.ts attachmentUrl).
+  app.get('/support/attachments/:messageId/:index', async (req, res) => {
+    try {
+      const index = Number(req.params.index);
+      if (!Number.isInteger(index) || index < 0 || !verifyAttachmentToken(req.params.messageId, index, req.query.t)) return res.status(404).send('Not found');
+      const message = await prisma.ticketMessage.findUnique({ where: { id: req.params.messageId }, select: { attachments: true } });
+      const file = Array.isArray(message?.attachments) ? (message!.attachments as any[])[index] : null;
+      if (!file?.sha256) return res.status(404).send('Not found');
+      res.setHeader('content-disposition', `${String(file.contentType).startsWith('image/') ? 'inline' : 'attachment'}; filename="${String(file.name ?? 'file').replace(/"/g, '')}"`);
+      res.setHeader('x-content-type-options', 'nosniff');
+      return await sendLibraryObject(req, res, file.sha256, { private: true });
+    } catch (error) {
+      logger.error({ error, id: req.params.messageId }, 'Support attachment fetch failed');
+      if (!res.headersSent) res.status(500).send('File unavailable');
+    }
+  });
+
   // A PDF policy document of the digitisation service: published versions
   // are public; a draft needs the admin's signed link (?t=).
   app.get('/digitisation/policies/:id/file', async (req, res) => {
@@ -687,6 +707,7 @@ async function main() {
   setInterval(resumeMirror, 60 * 60 * 1000).unref();
   scheduleNightlyLibraryImports(prisma);
   scheduleMembershipSettlement(prisma);
+  scheduleSupportAutomation(prisma);
 }
 
 async function shutdown(signal: string) {
