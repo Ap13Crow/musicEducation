@@ -50,6 +50,8 @@ type Counts = DigitiseCounts;
 const EMPTY: Counts = { quantity: 0, restoration: 0, remaster: 0, long: 0 };
 const MEDIA_ICONS: Record<string, any> = { CASSETTE: CassetteTape, VINYL_LP: Disc3, VINYL_SINGLE: Disc3, SHELLAC_78: Disc3, AUDIO_CD: Disc };
 const MAX = 500;
+// CD copies are a keepsake, not mass copying (the API enforces the same limit).
+const MAX_CD_COPIES = 10;
 
 function guessCountry(): string {
   if (typeof navigator === 'undefined') return 'US';
@@ -129,7 +131,8 @@ export function DigitiseConfigurator({ embedded = false }: { embedded?: boolean 
     } catch {
       restored = null;
     }
-    setDraft({ country: guessCountry(), media: {}, usbStick: false, cdCopies: 0, originals: 'RETURN', ...(restored ?? {}) });
+    const next = { country: guessCountry(), media: {}, usbStick: false, cdCopies: 0, originals: 'RETURN' as const, ...(restored ?? {}) };
+    setDraft({ ...next, cdCopies: Math.min(Math.max(next.cdCopies || 0, 0), MAX_CD_COPIES) });
   }, []);
   useEffect(() => {
     if (draft) localStorage.setItem(DRAFT_KEY, JSON.stringify(draft));
@@ -339,12 +342,27 @@ export function DigitiseConfigurator({ embedded = false }: { embedded?: boolean 
                   </label>
                 )}
                 {priceOf('CD_COPY') !== undefined && (
-                  <div className="flex flex-wrap items-center justify-between gap-3">
-                    <span className="text-sm">
-                      <span className="flex items-center gap-1.5 font-medium text-ink"><Disc className="h-4 w-4" /> Audio CD copies</span>
-                      <span className="text-muted">Per disc, sent with your originals. +{formatMoney(priceOf('CD_COPY')!, currency)} each</span>
-                    </span>
-                    <Stepper label="Audio CD copies" value={draft.cdCopies} max={100} onChange={(cdCopies) => update({ cdCopies })} />
+                  <div className="flex flex-wrap items-start justify-between gap-3">
+                    <label className="flex cursor-pointer items-start gap-3">
+                      <input
+                        type="checkbox"
+                        checked={draft.cdCopies > 0}
+                        onChange={(event) => update({ cdCopies: event.target.checked ? 1 : 0 })}
+                        className="mt-1 h-4 w-4"
+                      />
+                      <span className="text-sm">
+                        <span className="flex items-center gap-1.5 font-medium text-ink"><Disc className="h-4 w-4" /> Audio CD copies</span>
+                        <span className="text-muted">Sent with your originals, up to {MAX_CD_COPIES} copies. +{formatMoney(priceOf('CD_COPY')!, currency)} per disc</span>
+                      </span>
+                    </label>
+                    {draft.cdCopies > 0 && (
+                      <Stepper
+                        label="Audio CD copies"
+                        value={draft.cdCopies}
+                        max={MAX_CD_COPIES}
+                        onChange={(cdCopies) => update({ cdCopies: Math.max(cdCopies, 1) })}
+                      />
+                    )}
                   </div>
                 )}
                 {customHour !== undefined && (

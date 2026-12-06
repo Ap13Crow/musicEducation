@@ -55,6 +55,11 @@ describe('digitisation pricing', () => {
     expect(quote.nextTier).toEqual({ minItems: 50, percent: 20, itemsToGo: 25 });
   });
 
+  it('limits CD copies to 10 - a keepsake, not mass copying', () => {
+    const quote = computeQuote({ country: 'CH', lines: [{ sku: 'VINYL_LP', quantity: 1 }], cdCopies: 50 }, table, DEFAULT_RULES);
+    expect(quote.lines.find((line) => line.sku === 'CD_COPY')?.quantity).toBe(10);
+  });
+
   it('merges split lines and clamps options to the number of items', () => {
     const quote = computeQuote(
       { country: 'GB', lines: [{ sku: 'AUDIO_CD', quantity: 2, restoration: 5 }, { sku: 'AUDIO_CD', quantity: 1 }, { sku: 'VINYL_LP', quantity: 1, long: 1 }] },

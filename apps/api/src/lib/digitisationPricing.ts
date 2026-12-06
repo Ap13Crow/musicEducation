@@ -104,7 +104,8 @@ export type Quote = {
 export class QuoteError extends Error {}
 
 export const MAX_ITEMS_PER_LINE = 500;
-export const MAX_CD_COPIES = 100;
+// Copies of the digitised audio as CDs - a keepsake, not mass copying.
+export const MAX_CD_COPIES = 10;
 
 export function currencyForCountry(country: string): Currency {
   const entry = DIGITISATION_COUNTRIES.find((candidate) => candidate.code === country);
