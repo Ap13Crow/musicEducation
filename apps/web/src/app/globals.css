@@ -14,10 +14,12 @@
      leaving a small column between wide white margins. Below 1280px (phones,
      tablets) the root stays at the browser default, 16px. Keep new sizes in
      rem (not px) so they follow this scale.
-     1280px -> 16px, 1440px -> 17px, 1728px -> ~18.8px, 1920px+ -> 20px. */
+     The 72rem column fills ~87% of a 1512px MacBook window and ~80% of very
+     wide screens (side margins 6-10%), with no upper cap below 40px:
+     1280px -> 16px, 1512px -> 18.3px, 1728px -> 20.5px, 2560px -> 28.8px. */
   @media (min-width: 1280px) {
     html {
-      font-size: clamp(100%, 0.5rem + 0.625vw, 125%);
+      font-size: clamp(100%, 0.2rem + 1vw, 250%);
     }
   }
 
