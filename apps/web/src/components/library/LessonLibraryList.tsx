@@ -23,7 +23,7 @@ const KIND: Record<string, string> = { SHEET_MUSIC: 'Score', AUDIO_RECORDING: 'R
 function ItemLink({ item }: { item: Item }) {
   return (
     <Link href={`/library/${item.id}`} className="group flex min-h-[2.75rem] items-start gap-2 rounded-lg px-2 py-1.5 hover:bg-gray-50">
-      <span className="mt-0.5 shrink-0 rounded bg-primary-50 px-1.5 py-0.5 text-[11px] font-medium text-primary-700">{KIND[item.category] ?? 'Item'}</span>
+      <span className="mt-0.5 shrink-0 rounded bg-primary-50 px-1.5 py-0.5 text-[0.6875rem] font-medium text-primary-700">{KIND[item.category] ?? 'Item'}</span>
       <span className="min-w-0">
         <span className="line-clamp-2 text-sm font-medium text-gray-900 group-hover:text-primary-700">{item.title}</span>
         {item.creator && <span className="block text-xs text-gray-500">{item.creator}</span>}

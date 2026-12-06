@@ -362,7 +362,7 @@ export function LibraryImportSearch() {
                           <p className={`font-medium ${row.inLibrary ? 'text-gray-500' : 'text-gray-900'}`}>{row.title}</p>
                           <p className="text-xs text-gray-500">{[row.creator, row.date, row.documentType].filter(Boolean).join(' · ')}</p>
                           {row.summary && <p className="mt-1 line-clamp-2 text-xs text-gray-600">{row.summary}</p>}
-                          <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-[11px]">
+                          <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-[0.6875rem]">
                             <span className="rounded bg-gray-100 px-1.5 py-0.5 text-gray-700">{CATEGORY_LABEL[row.category] ?? row.category}</span>
                             <span className="rounded bg-gray-100 px-1.5 py-0.5 text-gray-700">{row.format}</span>
                             {row.publicDomain && <span className="rounded bg-green-50 px-1.5 py-0.5 text-green-800">Public domain</span>}

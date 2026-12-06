@@ -8,6 +8,19 @@
 }
 
 @layer base {
+  /* Fluid scale for laptops and desktop monitors. Layout, spacing and type
+     are all rem-based, so growing the root size from 1280px viewports up
+     enlarges the whole page (text and the 72rem content column) instead of
+     leaving a small column between wide white margins. Below 1280px (phones,
+     tablets) the root stays at the browser default, 16px. Keep new sizes in
+     rem (not px) so they follow this scale.
+     1280px -> 16px, 1440px -> 17px, 1728px -> ~18.8px, 1920px+ -> 20px. */
+  @media (min-width: 1280px) {
+    html {
+      font-size: clamp(100%, 0.5rem + 0.625vw, 125%);
+    }
+  }
+
   h1, h2, h3 {
     @apply font-serif;
   }

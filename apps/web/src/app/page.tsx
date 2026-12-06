@@ -73,16 +73,16 @@ export default function HomePage() {
           the equal entry points. */}
       <section className="bg-primary-600 px-6 py-20 text-white sm:py-24">
         <div className="mx-auto max-w-6xl">
-          <p className="mb-6 flex items-center gap-3 text-xs font-semibold uppercase tracking-[0.14em] text-gold sm:text-[13px]">
+          <p className="mb-6 flex items-center gap-3 text-xs font-semibold uppercase tracking-[0.14em] text-gold sm:text-[0.8125rem]">
             <span aria-hidden="true" className="h-px w-8 bg-gold" />
             Make music part of your life.
           </p>
-          <h1 className="text-4xl font-bold leading-[1.1] sm:text-5xl lg:text-[60px]">
+          <h1 className="text-4xl font-bold leading-[1.1] sm:text-5xl lg:text-[3.75rem]">
             Your world of music,
             <br />
             <span className="text-gold">all in one place.</span>
           </h1>
-          <p className="mt-6 max-w-[640px] text-base leading-relaxed text-[#e8edff] sm:text-[17px]">
+          <p className="mt-6 max-w-[40rem] text-base leading-relaxed text-[#e8edff] sm:text-[1.0625rem]">
             Find your teacher, explore music courses and resources, discover inspiring events, and connect
             with musicians around the world.
           </p>
@@ -92,10 +92,10 @@ export default function HomePage() {
       {/* Four pillars */}
       <section className="bg-white px-6 py-16 sm:py-20">
         <div className="mx-auto max-w-6xl">
-          <h2 className="mb-4 text-center text-[31px] font-bold leading-tight text-ink sm:text-[38px]">
+          <h2 className="mb-4 text-center text-[1.9375rem] font-bold leading-tight text-ink sm:text-[2.375rem]">
             Everything you need to grow as a musician
           </h2>
-          <p className="mx-auto mb-10 max-w-2xl text-center text-[15px] text-muted sm:text-base">
+          <p className="mx-auto mb-10 max-w-2xl text-center text-[0.9375rem] text-muted sm:text-base">
             Find the right teacher, learn at your own pace, discover inspiring events and explore trusted musical
             resources.
           </p>
@@ -110,7 +110,7 @@ export default function HomePage() {
                   <p.icon className="h-6 w-6" />
                 </div>
                 <h3 className="mb-2 text-lg font-bold text-ink group-hover:text-primary-600 sm:text-xl">{p.title}</h3>
-                <p className="mb-4 text-sm leading-relaxed text-muted sm:text-[15px]">{p.description}</p>
+                <p className="mb-4 text-sm leading-relaxed text-muted sm:text-[0.9375rem]">{p.description}</p>
                 <ArrowRight className="mt-auto h-5 w-5 self-end text-primary-600 transition-transform group-hover:translate-x-0.5" />
               </Link>
             ))}
@@ -123,8 +123,8 @@ export default function HomePage() {
         <div className="mx-auto grid max-w-4xl grid-cols-2 gap-y-6 sm:flex sm:justify-center sm:divide-x sm:divide-line">
           {stats.map((stat) => (
             <Link key={stat.key} href={stat.href} className="text-center transition-opacity hover:opacity-80 sm:flex-1">
-              <div className="text-2xl font-bold tabular-nums text-primary-600 sm:text-[28px]">{stat.value}</div>
-              <div className="mt-1 text-[13px] text-muted sm:text-sm">{stat.label}</div>
+              <div className="text-2xl font-bold tabular-nums text-primary-600 sm:text-[1.75rem]">{stat.value}</div>
+              <div className="mt-1 text-[0.8125rem] text-muted sm:text-sm">{stat.label}</div>
             </Link>
           ))}
         </div>

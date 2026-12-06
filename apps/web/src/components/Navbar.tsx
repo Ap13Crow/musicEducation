@@ -97,7 +97,7 @@ export default function Navbar() {
                       <User className="h-4 w-4" />
                     )}
                   </div>
-                  <span className="max-w-[120px] truncate">{session.user.name ?? session.user.email}</span>
+                  <span className="max-w-[7.5rem] truncate">{session.user.name ?? session.user.email}</span>
                   <ChevronDown className="h-4 w-4" />
                 </button>
 

@@ -73,7 +73,7 @@ export default function WeeklySlotCalendar({
 
   return (
     <div className="max-w-full overflow-x-auto overscroll-x-contain pb-2" data-testid="weekly-slot-calendar-scroll">
-      <div className={`grid min-w-[720px] grid-cols-7 gap-2 ${compact ? 'text-xs' : 'text-sm'}`}>
+      <div className={`grid min-w-[45rem] grid-cols-7 gap-2 ${compact ? 'text-xs' : 'text-sm'}`}>
         {days.map((day) => {
           const key = dayKey(day);
           const daySlots = (slotsByDay.get(key) ?? []).sort(

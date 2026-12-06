@@ -398,7 +398,7 @@ function Field({ label, value }: { label: string; value: React.ReactNode }) {
   const isEmpty = value === null || value === undefined || value === '';
   return (
     <div>
-      <p className="text-[11px] font-medium uppercase tracking-wide text-gray-400">{label}</p>
+      <p className="text-[0.6875rem] font-medium uppercase tracking-wide text-gray-400">{label}</p>
       <p className={`mt-0.5 text-sm ${isEmpty ? 'italic text-gray-400' : 'text-gray-700'}`}>{isEmpty ? 'Not provided' : value}</p>
     </div>
   );
@@ -464,7 +464,7 @@ function ApplicationCard({ app, reviewing, onReview }: { app: any; reviewing: bo
           <Field label="Bio" value={app.bio} />
           <Field label="Motivation" value={app.motivation} />
           <div>
-            <p className="text-[11px] font-medium uppercase tracking-wide text-gray-400">Attachments</p>
+            <p className="text-[0.6875rem] font-medium uppercase tracking-wide text-gray-400">Attachments</p>
             {attachmentCount === 0 ? (
               <p className="mt-0.5 text-sm italic text-gray-400">No CV, video, audio sample or documents on file.</p>
             ) : (

@@ -34,7 +34,7 @@ export default function TeacherWeekCalendar({ weekStart, items }: Props) {
 
   return (
     <div className="overflow-x-auto pb-2">
-      <div className="grid min-w-[840px] grid-cols-7 gap-2">
+      <div className="grid min-w-[52.5rem] grid-cols-7 gap-2">
         {days.map((day) => {
           const key = dayKey(day);
           const dayItems = items
