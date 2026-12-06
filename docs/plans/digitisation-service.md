@@ -1,0 +1,306 @@
+# Library: "Digitise your records" service (cassettes, CDs, vinyl → digital)
+
+## Context
+The user wants the Library pillar of mymusic.coach to sell a mail-in archiving service. Customers send cassettes, CDs and vinyl (and 78s); the brand's own lab digitises them, today in Switzerland and soon also in the US. The seller is **mymusic.coach, a brand of Bruneau Music & Media Group LLC (Texas, US)**.
+
+How it works:
+- Anyone, signed in or not, can configure an order in a small web-shop configurator.
+- An account is created at checkout.
+- The customer picks a courier service. The courier picks the media up at home and brings it to the lab.
+- The customer pays everything, including shipping.
+- Finished recordings land **privately** in the customer's Library account, in a private folder. The customer may later ask to release a recording to the public Library, but only when copyright allows.
+
+**Decisions taken with the user (2026-12-06)**
+- Own lab. Routing to CH or US is invisible to the customer.
+- Originals: the customer chooses **return** (paid) or **donate/dispose** (no return fee).
+- **Local currency per country:** USD (US), EUR (FR, DE), GBP (UK), CHF (CH). Fixed price lists, no live FX.
+- Public release uses the **same rights grant as teacher uploads**: unlimited use for mymusic.coach, and the customer chooses keep-copyright or public domain.
+- Shipping: **EasyPost + DHL Express**, with live quotes, automatic pickup booking, labels, customs papers and tracking webhooks. US domestic shipments use UPS/USPS through EasyPost.
+- Pricing: **premium craft** positioning.
+- Delivery: private Library folder **plus** a ZIP download (FLAC/WAV + MP3), an optional **USB stick** and optional **audio CD copies**.
+- Storage: **free for the life of the account**.
+
+## What exists and will be reused
+- **Library items:** `LibraryItem` with `source: UPLOAD` and `uploadedById`; content-addressed Garage store `storeLibraryObject` (`apps/api/src/lib/libraryMediaStore.ts`).
+- **Upload path:** `createLibraryRecording` (`apps/api/src/lib/libraryRecordings.ts:185`), with `probeAudio`, `cleanLabels` and the existing `RIGHTS_GRANT` / `RIGHTS_GRANT_VERSION`.
+- **Audio restorer:** runs `UPLOAD` items first and picks MODERN or HISTORIC by year (`lib/audioRestoration.ts:67`, `pendingWhere` at :202).
+- **Folders:** `LibraryFolder` / `LibraryFolderItem` (nested, owner-scoped) and the sidebar (`components/library/LibrarySidebar.tsx`, `LibraryView` type at :12).
+- **Page header:** `PillarHeader` on `/library` (`app/library/page.tsx:151`).
+- **Checkout:**
+  - `CheckoutOrder` / `CheckoutOrderItem` (optional teacher, `metadata` JSON, status machine) and the Stripe Checkout Session pattern (`resolvers/payments.ts:493`).
+  - Webhook dispatch on `metadata.type` (`handleStripeWebhook` :240), idempotency via `(provider, providerRef)`, and `claimConfirmationEmail`.
+  - Refund helpers (`resolvers/bookings.ts`, `resolvers/commerce.ts`).
+- **Sign-in at checkout:** `signIn('keycloak', { callbackUrl }, { prompt: 'create' })`, as in `Navbar.tsx:80` and `book/[teacherProfileId]`. Keycloak registration and email verification are already on in prod.
+- **Email:** `enqueueMail` (`lib/mailOutbox.ts:39`) plus the worker `mail-dispatch`; templates in `lib/emails.ts`.
+- **Admin:**
+  - Tab pattern in `app/admin/page.tsx`: the `Tab` union at :18, `TABS` at :1104, render at :1219, badges at :1122.
+  - Settings card pattern: `MembershipPricesCard` (:812).
+  - Structured postal address fields exist on `TeacherApplication` (`schema.prisma:355`) and its validation in `applyForTeacher`.
+- **Copyright cutoff:** AdminSetting `library.historicRecordingsCutoffYear` (1925).
+
+## Gaps found
+1. The Library has **no private items**. `hiddenAt` is only admin moderation, and media routes in `apps/api/src/index.ts` (about :341–540) are public and keyed by item id. `thumbnail` and `qr` don't even check `hiddenAt`.
+2. There is no tax handling, no customer address or phone model, and no i18n or currency selection.
+3. Uploads are capped at 150 MB per file. A 24-bit/96 kHz FLAC of one LP is about 1 GB.
+4. Terms and privacy pages are placeholders.
+
+---
+
+## Pricing strategy (premium craft): starting price list, editable by admin
+
+Positioning: above mass services like Southtree and Legacybox ($15–30 per item), which don't do vinyl or offer engineer quality. Below Swiss studio per-minute pricing (Enter.ch, about CHF 2/min, roughly CHF 140 per tape).
+
+What every item includes:
+- A 24-bit/96 kHz archival master.
+- Wet cleaning for vinyl.
+- Track splitting with names.
+- MP3 + FLAC delivery.
+- The automatic Mild/Medium/Strong noise-reduction versions in the player.
+
+| SKU (per item, both sides) | USD | EUR | GBP | CHF |
+|---|---|---|---|---|
+| Cassette (up to 2×45 min) | 36 | 34 | 29 | 34 |
+| Long cassette (up to 2×60 min) surcharge | +10 | +9 | +8 | +9 |
+| Vinyl LP 12" | 36 | 34 | 29 | 34 |
+| Vinyl single / EP 7"–10" | 18 | 17 | 15 | 17 |
+| 78 rpm shellac (stylus matched) | 30 | 28 | 24 | 28 |
+| Audio CD (secure lossless rip + tags) | 9 | 9 | 8 | 9 |
+| **Add-on:** hand restoration (de-click, de-hiss, de-crackle in RX/Logic), per item | +14 | +13 | +11 | +13 |
+| **Add-on:** engineer remaster in Logic Pro (EQ, level, dynamics, album flow), per item | +49 | +45 | +39 | +45 |
+| Custom work by quote | 95/h | 89/h | 79/h | 89/h |
+| USB stick 64 GB (all files) | 19 | 18 | 15 | 18 |
+| Audio CD copy, per disc | 9 | 9 | 8 | 9 |
+| Order handling (care, packing check, condition report) | 15 | 14 | 12 | 14 |
+
+Rules:
+- Volume discount on service lines: −10% from 10 items, −15% from 25 items, −20% from 50 items.
+- Shipping is a pass-through of the live DHL/UPS rate plus a 5% buffer for fuel surcharges and rate drift. It is shown separately for pickup and return.
+- Optional insurance is based on the declared value (EasyPost insurance). The terms say plainly that sentimental value can't be insured.
+- **Donate/dispose** removes the return shipment.
+- Prices live in a DB table so the admin can change them without a deploy. The quote is computed on the server and snapshotted onto the order, like `lib/pricing.ts`.
+
+## Shipping and routing
+- **Routing:** lab = US when `digitisation.lab.US.enabled` is set and the customer is in the US; otherwise CH. FR, DE, UK and CH always go to CH.
+- **EasyPost (REST via fetch, small client `apps/api/src/lib/shipping/easypost.ts`):**
+  - Key `EASYPOST_API_KEY` (plus a test key) in the `application-integrations` Secret.
+  - The lab's DHL Express import account is connected in EasyPost.
+  - Lab addresses are stored in AdminSetting JSON `digitisation.lab.<CH|US>`.
+- **At checkout:** `digitisationShippingRates(input)` creates EasyPost shipments for the inbound leg (customer → lab) and the return leg (lab → customer, skipped for donate/dispose). It uses a parcel size estimated from item counts. It returns DHL Express, plus UPS/USPS for US domestic. Rate ids are snapshotted.
+- **After payment** (worker job `digitisation-shipping`, retried):
+  - Buy the inbound label and **book a pickup** in the customer's chosen date window.
+  - Customs items use HS 8523.29 (tapes), 8523.49 (CDs) or 8523.80 (vinyl/78), at a low used-media value. The description reads "used personal sound recordings sent for digitisation, to be returned".
+  - Paperless trade is used.
+- **Return leg:** bought when the lab marks the order "ready to return". The commercial invoice states the service value.
+- **Tracking:** webhook `POST /webhooks/easypost` with HMAC check updates the Shipment and moves the order status forward.
+- **Customs notice:** checkout tells EU and UK customers that import VAT plus a carrier fee on the service value is due when the parcel comes back.
+
+## Copyright rule for public release (`apps/api/src/lib/digitisationRights.ts`, pure, unit-tested)
+A release is possible only if **one** of these holds:
+- **(a)** The customer declares it is their own recording (home or band tape) and that they hold all rights, including the composition (or the music is traditional or public domain).
+- **(b)** Both of these are true:
+  - The recording was first published in or before `min(currentYear − 101, cutoff setting)`. This is US-safe (Music Modernization Act: 2026 → 1925) and also covers the EU/UK/CH 70-year phonogram rule.
+  - Every composer died at least 71 years ago, or the work is traditional.
+
+Every release goes through **admin moderation** before it becomes public. The customer accepts the existing `RIGHTS_GRANT` (new version string) and picks keep-copyright or public domain, the same as `createLibraryRecording`. Commercial CDs (post-1982) can only pass rule (a). The UI explains why a release is disabled.
+
+Private items need no rights grant. They store a separate `DIGITISATION_SERVICE_TERMS` acceptance: the customer keeps all rights, and mymusic.coach only processes and stores the files to provide the service.
+
+---
+
+## Data model: one migration `deploy/database/identity/06x_digitisation.sql` (idempotent) + Prisma
+- **`LibraryItem`:**
+  - New `visibility LibraryVisibility @default(PUBLIC)`, with values PUBLIC | PRIVATE | RELEASE_PENDING.
+  - New `digitisationOrderId String?`.
+  - Owner stays `uploadedById`.
+- **`DigitisationOrder`:**
+  - Identity: `number` (MMC-D-YYYY-NNNN), `userId`, `lab` CH|US, `country`, `currency`.
+  - `status`: PENDING_PAYMENT → PAID → PICKUP_BOOKED → IN_TRANSIT → RECEIVED → IN_PROGRESS → QUALITY_CHECK → FILES_READY → RETURN_SHIPPED → COMPLETED, plus ON_HOLD, CANCELLED, REFUNDED.
+  - Originals: `originalsChoice` RETURN | DONATE | DISPOSE.
+  - Addresses: `pickupAddress` and `returnAddress` (JSON validated by a shared `PostalAddress` zod schema, phone required for couriers), `pickupWindow`.
+  - Money and links: `declaredValue`, `insured`, `quote` (JSON snapshot of lines, discounts, shipping, totals), `checkoutOrderId`.
+  - Notes: `customerNotes`, `labNotes`.
+  - Timestamps per stage.
+- **`DigitisationOrderLine`:** sku, quantity, add-ons, unit amounts (snapshot).
+- **`DigitisationPiece`:** one row per physical item, created when the lab receives the parcel. It holds label, condition notes and photos, and links to the resulting library items.
+- **`DigitisationShipment`:** direction INBOUND | RETURN, carrier, service, EasyPost shipment / rate / pickup ids, tracking code, label URL, status, amount, events JSON.
+- **`DigitisationPrice`:** `(currency, sku)` → amount, `active`, belonging to a `DigitisationPriceVersion`. Orders reference that version.
+- **`DigitisationLab`:** code, enabled, address, contacts, routing countries, pickup days, parcel presets.
+- **`IntegrationCredential`:** provider, mode, encrypted secret, last4, webhook secret, lastTestedAt.
+- **`PolicyDocument`:** kind, version, format, body or file sha256, effectiveAt, publishedAt. The order stores the accepted version ids.
+- **`OrderEvent`:** append-only, customerVisible.
+- **`SupportTicket`, `TicketMessage`, `TicketEvent`:** append-only audit.
+- **`AdminAuditLog`:** records settings changes.
+- **Enum additions:**
+  - `CheckoutOrderItemType` gets DIGITISATION.
+  - `MailOutboxKind` gets DIGITISATION_CONFIRMED, PICKUP_BOOKED, RECEIVED, FILES_READY, RETURN_SHIPPED, ORIGINALS_DONATED, RELEASE_DECIDED, TICKET_UPDATE and TICKET_STAFF_ALERT.
+
+**Slice order:** 1 → 2 → 5b settings (prices, labs and policies are needed before checkout) → 3 → 4 → 5 → 5c support → 6 → 7. Hard rule: no paid order goes live before the support tickets (5c) and the timeline are deployed.
+
+---
+
+## Implementation slices (one commit + deploy each, screenshots before visual deploys)
+
+### Slice 1: Private library items (the foundation)
+- **One access helper**, `apps/api/src/lib/libraryVisibility.ts`, provides:
+  - `visibleItemWhere(user)` for Prisma: `hiddenAt null AND (visibility = PUBLIC OR uploadedById = user.id OR admin)`.
+  - `visibleItemSql(user)` for raw SQL.
+- **Apply it everywhere** (list from exploration):
+  - Search: `librarySearch.ts` :345 and its suggestion lexicon at :137, which stays public-only.
+  - `resolvers/library.ts`: `libraryItems`, `libraryItem`, `libraryPermalink`, `sameWork`.
+  - Folders: `resolvers/libraryFolders.ts`. A private item is never exposed through a public folder.
+  - Recommendations, `libraryWorkLinks` (public only), teaching and event recordings, engagement, `recordingDetails`, admin counts.
+- **Media routes** in `index.ts` (files, tracks, restored levels, score, pdf, pages.json, thumbnail, qr):
+  - Private items need an HMAC-signed `?exp&sig` URL.
+  - GraphQL file-URL fields sign the URL only for the owner or an admin. This is needed because `<audio>` requests carry no token.
+  - Unsigned requests for private items get 404.
+- **Web:**
+  - `l/[shortId]` and `library/[id]` forward the session token to `serverGraphql`.
+  - New sidebar view `{ kind: 'myRecordings' }`, "My recordings (private)", with a per-order subfolder grouping.
+  - A "Private" badge on cards and the item page.
+  - Share and QR are hidden for private items.
+- **Restorer:** `pendingWhere` ignores visibility, so private transfers still get noise-reduction versions.
+
+### Slice 2: Price list, quote and configurator (anonymous)
+- **API:**
+  - `DigitisationPrice` seeded with the table above.
+  - `lib/digitisationPricing.ts` (pure, integer cents): lines, add-ons, volume discount, handling.
+  - Public query `digitisationQuote(country, lines, originalsChoice, addOns)`.
+  - Admin `digitisationPrices` / `updateDigitisationPrice`.
+- **Web `/library/digitise`:**
+  - Hero and how-it-works in 4 steps.
+  - Country selector, which sets the currency.
+  - Per media type: a quantity stepper plus add-on toggles.
+  - Return / donate / dispose choice, USB/CD add-ons, and a live price summary (debounced quote).
+  - Packing and FAQ section.
+  - The draft is saved in localStorage `mmc-digitise-draft` so it survives the Keycloak round trip.
+- **Entry points:** a CTA in the `/library` `PillarHeader` ("Digitise your cassettes, CDs & vinyl"), and a card on `/dashboard`.
+- **Admin:** a price editor card (pattern: `MembershipPricesCard`).
+- **Layout:** follows the standard, `mx-auto box-content max-w-6xl px-6`, rem sizes only.
+
+### Slice 3: Checkout, account, payment, customer order pages
+- **Step 2, `/library/digitise/checkout`:**
+  - If signed out: "Create account" (`prompt: 'create'`) or "Sign in", with `callbackUrl` back to checkout.
+  - Pickup address with phone, return address (same or different), pickup date window, declared value with an insurance toggle.
+  - Acceptance of the service terms.
+- **API:**
+  - `createDigitisationOrder` re-quotes on the server and creates the order + lines + a PENDING `CheckoutOrder` in one transaction.
+  - It opens a Stripe Checkout Session (`metadata.type = 'digitisation'`, currency of the order, line items: service, add-ons, shipping in/out, insurance).
+  - New webhook branch: PAID → enqueue confirmation mail and the shipping job.
+  - `reconcile…` is extended for `/payment/success`.
+  - Cancellation before pickup gives a full refund (reusing the refund helper).
+- **Web:**
+  - `/library/digitise/orders` and `/orders/[number]`: status timeline, pickup info, printable packing slip (order number + item list to put in the box), and tracking links.
+- **Emails:** confirmation, plus one per stage (outbox kinds above).
+
+### Slice 4: EasyPost + DHL Express
+- Rates are wired into checkout step 2: choose a service per leg, and the price shows in the summary.
+- Worker job buys the inbound label, books the pickup and emails the label and instructions.
+- Webhook route with HMAC drives shipment status and order transitions (PICKUP_BOOKED → IN_TRANSIT → RECEIVED once delivered).
+- Return-label purchase is triggered from admin.
+- Insurance on the declared value.
+- Tests use EasyPost test mode.
+
+### Slice 5: Lab workflow (admin tab "Digitisation")
+- **Order list:** filter by status and lab, with badge counts.
+- **Order detail:**
+  - Receive: confirm count, add a condition note and photo per piece, ON_HOLD with a customer message if anything doesn't match.
+  - Then: start → upload transfers per piece → quality check → files ready.
+- **Lab upload:** a new purpose `DIGITISATION_MASTER` with a **2 GB** limit (streamed PUT; API and ingress limits checked).
+  - Accepts FLAC/WAV up to 24-bit/96 kHz, plus per-track splits.
+  - Calls a refactored core of `createLibraryRecording` with `owner = customer`, `visibility = PRIVATE`, `digitisationOrderId`, and the year/date from labels (which drives the restorer profile).
+  - Each item is filed into the customer's folder "Digitised recordings / <order number>".
+- **ZIP delivery:** worker job `digitisation-zip` streams masters + MP3s from Garage into a ZIP object. The download link is signed and expires; the ZIP is kept 30 days and rebuilt on request.
+- **USB/CD add-ons and originals:** a fulfilment checklist. "Ready to return" buys the return label. Donate/dispose records the decision with a date.
+
+### Slice 5b: Admin back office "Digitisation settings" (all fine-tuning without a deploy)
+New admin area `/admin/digitisation`, a sub-navigation inside the admin page with these sections:
+- **Prices:** an editable grid of SKU × currency (USD/EUR/GBP/CHF) with active/inactive per SKU. Also editable: volume-discount tiers, handling fee, shipping buffer %, insurance rate.
+  - Every change creates a new `DigitisationPriceVersion` with author and timestamp. Orders snapshot the version id, so old orders never change.
+  - "Preview quote" box to check a basket before publishing.
+- **Labs and delivery:**
+  - Per lab (CH, US): enabled, legal name, address, phone, email, opening days for pickups and deliveries, and which countries route there.
+  - Parcel presets (box sizes and weights per media count), allowed carriers and services per leg, and the default pickup window.
+- **Logistics API keys:** per provider (EasyPost live/test; later direct DHL, UPS or Swiss Post).
+  - Keys are stored **encrypted** in the DB (`IntegrationCredential`, AES-256-GCM, master key `SETTINGS_ENCRYPTION_KEY` in the k8s Secret). They are never sent back to the browser; only the last 4 characters show.
+  - Buttons: "Test connection", live/test mode switch, and the webhook secret.
+  - The code reads the DB key first and falls back to the env var.
+- **Policies and documents:** upload or edit versioned documents in Markdown or PDF: digitisation terms, price policy, usage and storage policy, packing guide, customs notice and donation/disposal policy.
+  - Each version has an effective date.
+  - The configurator and checkout show the current versions. The order stores exactly which versions the customer accepted.
+  - Versions are published from a draft, with a diff view of the previous version.
+- **Copyright and release settings:** cutoff year, composer death offset, commercial-CD cutoff, and whether moderation is required.
+- **Email templates:** subject and intro text per order and ticket notification (EN). Placeholders are checked before saving.
+- Every settings change is written to `AdminAuditLog` (who, what, before/after).
+
+### Slice 5c: Support tickets (Jira-like, on the site) and the full customer timeline
+- **`OrderEvent`:** an append-only timeline per order and the single source of truth for "what happened".
+  - It records every status change, shipment scan, lab note marked customer-visible, file delivery, return or donation decision, refund and ticket link.
+  - Each event is flagged `customerVisible`. Customer-visible events trigger an email through the outbox, so the customer is informed from payment → pickup → received → in progress → files ready → return shipped / donated / disposed → completed.
+  - Rows are never deleted or edited; corrections are new events.
+- **`SupportTicket`:**
+  - Number `MMC-S-YYYY-NNNN` and type: DELIVERY, QUALITY, ORIGINALS (return/donation), BILLING, ACCOUNT, OTHER.
+  - Status: NEW → OPEN → WAITING_CUSTOMER / WAITING_CARRIER / WAITING_LAB → RESOLVED → CLOSED (customer can reopen within 30 days).
+  - Priority, assignee (admin), and links to order / piece / shipment / library item.
+  - SLA timestamps (first response, last customer message) and resolution code (refund, redo transfer, re-ship, carrier claim, no action).
+- **`TicketMessage`:** author (customer / staff / system), body, attachments (photos, PDFs via the existing signed upload, 20 MB), and `internal` for staff-only notes.
+- **`TicketEvent`:** an append-only audit of every field change. Nothing is ever lost.
+- **Customer side:**
+  - `/support`: list of my tickets plus "New request". It can be opened from the order page ("Problem with delivery / quality / my originals"), with the order and piece pre-filled.
+  - `/support/[number]`: the thread with status, a reply box and attachments.
+  - Email on every staff reply or status change, with a link back to the ticket. Replies happen on the site; no inbound email parsing in v1.
+  - Signed-out visitors can open a ticket with email + order number. A verification link is mailed, and the ticket is attached to the account on sign-in.
+- **Admin side**, tab "Support":
+  - A queue with filters (status, type, priority, assignee, lab, overdue SLA) and badge count.
+  - Ticket detail with the linked order timeline side by side.
+  - Quick actions: request info, open a carrier claim (records the EasyPost/DHL claim reference), schedule a redo of a transfer (creates a lab task on the order), refund (partial/full via the existing Stripe refund helper), re-ship originals (buys a new return label).
+  - Canned replies are editable in settings.
+- **Automation:**
+  - The worker sends a reminder to staff when the first-response SLA (1 business day) is exceeded.
+  - A ticket goes WAITING_CUSTOMER → RESOLVED after 14 days of silence, with a warning mail at 10 days.
+  - A carrier exception webhook (lost or damaged parcel) opens a DELIVERY ticket automatically.
+
+### Slice 6: Release to public
+- On a private item: "Request public release", with the eligibility check (`digitisationRights.ts`), the RIGHTS_GRANT checkbox and keep-copyright / public-domain choice. The item moves to RELEASE_PENDING.
+- Admin moderation list: approve sets PUBLIC (runs `relinkLibraryWorksSoon`); reject sends a reason. Email to the customer either way.
+
+### Slice 7: Ops and legal (partly needs the user)
+- **Storage:**
+  - Estimate: about 1 GB per LP or tape master, plus derivatives.
+  - `lvextend /data` into the 554 G of free space and raise the Garage capacity (`deploy/platform/library-storage/configmap.yaml`, today 350G) and its layout.
+  - **Off-site backup of customer masters is mandatory** because of the lifetime promise. This is the open item from 2026-11-22.
+- **Legal pages:** `/terms/digitisation` (seller LLC, liability and insurance limits, sentimental value, rights, storage promise, donation/disposal consent, cancellation) and a privacy update (addresses and phone shared with the carrier). These need legal review.
+- **Tax:** a Stripe Tax switch (`automatic_tax`) behind AdminSetting, once the LLC's VAT/sales-tax position (CH/EU/UK/US) is clarified with an advisor. It stays off until then.
+- **US lab:** enable with a feature flag once the lab exists.
+
+## Prerequisites from the user
+1. EasyPost account (owned by the LLC) and API keys.
+2. DHL Express account(s) for the CH lab, with import pickup, connected in EasyPost.
+3. The lab's postal address and phone.
+4. The Stripe account accepting USD/EUR/GBP/CHF.
+5. Tax advice for VAT and sales tax.
+6. Approval to extend `/data` and the Garage capacity.
+7. An off-site backup target.
+8. Legal text review.
+
+Slices 1–3 can be built and tested without items 1–2 (shipping is then a placeholder of fixed test rates in test mode only).
+
+## Verification
+- **Unit tests (jest, api):**
+  - Pricing: currencies, discounts, cents rounding, snapshot.
+  - Copyright eligibility: own recording, 1925 vs 1926, composer death year.
+  - Order state transitions.
+  - Visibility helper.
+  - EasyPost and Stripe webhook handlers with fixtures.
+  - Signed media URLs: expiry and tampering.
+  - Credential encryption round trip; the key is never present in a GraphQL response.
+  - Price versioning: an old order keeps its prices after an edit.
+  - Ticket state machine, SLA and auto-resolve timers.
+  - OrderEvent produces the right emails, and timeline events are append-only.
+  - A ticket can't be read by another user.
+- **Integration:** apply all migrations to a scratch `postgres:17.x` container and run the dist code in the builder image (existing pattern). Seed one private item and assert search, folder, permalink and media access for anonymous / other user / owner / admin. Add private-item probes to `/root/musicedu-ops/authz.py`.
+- **End to end on a local preview** (web image on port 3999 against the local API):
+  - Stripe test mode checkout.
+  - EasyPost test key: rates, label and pickup in test mode, simulated tracking webhook.
+  - Run the lab flow in admin through to a private item playing in the customer's sidebar view, then the ZIP download.
+- **Screenshots** (Playwright image, desktop 1512 and phone 390) of the configurator, checkout and order page, shown to the user **before** each visual deploy (reviewer rule).
+- **After each deploy:** the live chunk contains the new strings, the API logs show no errors, and the scratchpad `rollout.sh` is used as usual.

@@ -21,6 +21,7 @@ import { scheduleNightlyLibraryImports, startLibraryImport } from './lib/library
 import { scheduleMembershipSettlement } from './lib/membershipRevenue.js';
 import { libraryFolderShareUrl, libraryQrCode, libraryShareUrl } from './lib/libraryLinks.js';
 import { libraryMediaStoreConfigured, putStoredUpload, sendLibraryObject, sendStoredUpload } from './lib/libraryMediaStore.js';
+import { isPrivateItem, mediaRequestAllowed } from './lib/libraryVisibility.js';
 import { verifyLocalUploadToken } from './lib/storage.js';
 import { libraryMirrorPending } from './lib/libraryMirror.js';
 import { eventCardImage } from './lib/eventImages.js';
@@ -338,24 +339,30 @@ async function main() {
   // lib/openscore.ts). Only a stored, allowlisted upstream URL is ever
   // fetched - the client supplies an item id, never a URL.
   // The local copy (lib/libraryMirror.ts) of an item's file, if stored.
-  async function storedMedia(itemId: string, kind: 'SCORE' | 'FILE' | 'PAGE' | 'TRACK', position: number) {
+  // A non-public item's files need the media signature (?t=) its GraphQL
+  // URLs carry (lib/libraryVisibility.ts); they are never cached publicly.
+  async function storedMedia(req: express.Request, kind: 'SCORE' | 'FILE' | 'PAGE' | 'TRACK', position: number) {
+    const itemId = req.params.id;
     if (!libraryMediaStoreConfigured() || !Number.isInteger(position)) return null;
     const media = await prisma.libraryItemMedia.findUnique({
       where: { itemId_kind_position: { itemId, kind, position } },
-      select: { sha256: true, item: { select: { hiddenAt: true } } },
+      select: { sha256: true, item: { select: { id: true, hiddenAt: true, visibility: true } } },
     });
-    return media && !media.item.hiddenAt ? media : null;
+    if (!media || !mediaRequestAllowed(media.item, req.query.t)) return null;
+    return { sha256: media.sha256, private: isPrivateItem(media.item) };
   }
+  const sendItemMedia = (req: express.Request, res: express.Response, media: { sha256: string; private: boolean }) =>
+    sendLibraryObject(req, res, media.sha256, { private: media.private });
 
   app.get('/library/items/:id/score.mxl', async (req, res) => {
     try {
-      const local = await storedMedia(req.params.id, 'SCORE', 0);
-      if (local) return await sendLibraryObject(req, res, local.sha256);
+      const local = await storedMedia(req, 'SCORE', 0);
+      if (local) return await sendItemMedia(req, res, local);
       const item = await prisma.libraryItem.findUnique({
         where: { id: req.params.id },
-        select: { musicXmlSourceUrl: true, hiddenAt: true },
+        select: { id: true, musicXmlSourceUrl: true, hiddenAt: true, visibility: true },
       });
-      if (!item?.musicXmlSourceUrl || item.hiddenAt || !isAllowedScoreSource(item.musicXmlSourceUrl)) {
+      if (!item?.musicXmlSourceUrl || isPrivateItem(item) || item.hiddenAt || !isAllowedScoreSource(item.musicXmlSourceUrl)) {
         return res.status(404).send('Not found');
       }
       const bytes = await fetchScoreBytes(item.musicXmlSourceUrl);
@@ -373,10 +380,13 @@ async function main() {
   // week of caching rather than immutable.
   app.get('/library/items/:id/thumbnail', async (req, res) => {
     try {
-      const thumbnail = await prisma.libraryItemThumbnail.findUnique({ where: { itemId: req.params.id } });
-      if (!thumbnail) return res.status(404).send('Not found');
+      const thumbnail = await prisma.libraryItemThumbnail.findUnique({
+        where: { itemId: req.params.id },
+        include: { item: { select: { id: true, hiddenAt: true, visibility: true } } },
+      });
+      if (!thumbnail || !mediaRequestAllowed(thumbnail.item, req.query.t)) return res.status(404).send('Not found');
       res.setHeader('content-type', thumbnail.contentType);
-      res.setHeader('cache-control', 'public, max-age=604800');
+      res.setHeader('cache-control', isPrivateItem(thumbnail.item) ? 'private, max-age=3600' : 'public, max-age=604800');
       return res.send(Buffer.from(thumbnail.bytes));
     } catch (error) {
       logger.error({ error, id: req.params.id }, 'Library thumbnail fetch failed');
@@ -407,8 +417,9 @@ async function main() {
   // ?file=<n>). Public like the link itself; the admin UI is what offers it.
   app.get('/library/items/:id/qr.:format(svg|png)', async (req, res) => {
     try {
-      const item = await prisma.libraryItem.findUnique({ where: { id: req.params.id }, select: { shortId: true, files: true } });
-      if (!item) return res.status(404).send('Not found');
+      const item = await prisma.libraryItem.findUnique({ where: { id: req.params.id }, select: { shortId: true, files: true, visibility: true } });
+      // Private items have no shareable link, so no QR code either.
+      if (!item || isPrivateItem(item)) return res.status(404).send('Not found');
       const fileNumber = req.query.file === undefined ? undefined : Number(req.query.file);
       const fileCount = Array.isArray(item.files) ? item.files.length : 0;
       if (fileNumber !== undefined && !(Number.isInteger(fileNumber) && fileNumber >= 1 && fileNumber <= fileCount)) {
@@ -485,9 +496,9 @@ async function main() {
 
   app.get('/library/items/:id/files/:index.audio', async (req, res) => {
     try {
-      const local = await storedMedia(req.params.id, 'FILE', Number(req.params.index));
+      const local = await storedMedia(req, 'FILE', Number(req.params.index));
       if (!local) return res.status(404).send('Not found');
-      return await sendLibraryObject(req, res, local.sha256);
+      return await sendItemMedia(req, res, local);
     } catch (error) {
       logger.error({ error, id: req.params.id, index: req.params.index }, 'Library audio file failed');
       return res.status(502).send('File temporarily unavailable');
@@ -502,10 +513,10 @@ async function main() {
       if (!libraryMediaStoreConfigured() || !Number.isInteger(fileIndex)) return res.status(404).send('Not found');
       const row = await prisma.libraryAudioRestoration.findUnique({
         where: { itemId_fileIndex_level: { itemId: req.params.id, fileIndex, level: req.params.level.toUpperCase() } },
-        select: { sha256: true, item: { select: { hiddenAt: true } } },
+        select: { sha256: true, item: { select: { id: true, hiddenAt: true, visibility: true } } },
       });
-      if (!row || row.item.hiddenAt) return res.status(404).send('Not found');
-      return await sendLibraryObject(req, res, row.sha256);
+      if (!row || !mediaRequestAllowed(row.item, req.query.t)) return res.status(404).send('Not found');
+      return await sendLibraryObject(req, res, row.sha256, { private: isPrivateItem(row.item) });
     } catch (error) {
       logger.error({ error, id: req.params.id, index: req.params.index, level: req.params.level }, 'Restored audio failed');
       return res.status(502).send('File temporarily unavailable');
@@ -515,12 +526,12 @@ async function main() {
   app.get('/library/items/:id/files/:index.pdf', async (req, res) => {
     try {
       const index = Number(req.params.index);
-      const local = await storedMedia(req.params.id, 'FILE', index);
-      if (local) return await sendLibraryObject(req, res, local.sha256);
-      const item = await prisma.libraryItem.findUnique({ where: { id: req.params.id }, select: { files: true, hiddenAt: true } });
+      const local = await storedMedia(req, 'FILE', index);
+      if (local) return await sendItemMedia(req, res, local);
+      const item = await prisma.libraryItem.findUnique({ where: { id: req.params.id }, select: { files: true, hiddenAt: true, visibility: true } });
       const file = Array.isArray(item?.files) && Number.isInteger(index) ? (item!.files as any[])[index] : null;
       const allowed = file?.sourceUrl && (isAllowedScoreSource(file.sourceUrl) || file.sourceUrl.startsWith(MUTOPIA_FTP_PREFIX));
-      if (!item || item.hiddenAt || !allowed || file.contentType !== 'application/pdf') {
+      if (!item || item.hiddenAt || isPrivateItem(item) || !allowed || file.contentType !== 'application/pdf') {
         return res.status(404).send('Not found');
       }
       const bytes = await fetchScoreBytes(file.sourceUrl);
@@ -541,9 +552,9 @@ async function main() {
     try {
       const item = await prisma.libraryItem.findUnique({
         where: { id: req.params.id },
-        select: { title: true, permalink: true, hiddenAt: true, source: true, mirroredAt: true, category: true, restoreProfile: true },
+        select: { title: true, permalink: true, hiddenAt: true, source: true, mirroredAt: true, category: true, restoreProfile: true, visibility: true },
       });
-      if (!item || item.hiddenAt || item.source !== 'BNF' || !item.mirroredAt || !libraryMediaStoreConfigured()) {
+      if (!item || item.hiddenAt || isPrivateItem(item) || item.source !== 'BNF' || !item.mirroredAt || !libraryMediaStoreConfigured()) {
         return res.status(404).send('Not found');
       }
       const audio = item.category === 'AUDIO_RECORDING';
@@ -578,9 +589,9 @@ async function main() {
 
   app.get('/library/items/:id/pages/:page.jpg', async (req, res) => {
     try {
-      const local = await storedMedia(req.params.id, 'PAGE', Number(req.params.page));
+      const local = await storedMedia(req, 'PAGE', Number(req.params.page));
       if (!local) return res.status(404).send('Not found');
-      return await sendLibraryObject(req, res, local.sha256);
+      return await sendItemMedia(req, res, local);
     } catch (error) {
       logger.error({ error, id: req.params.id, page: req.params.page }, 'Library page image failed');
       return res.status(502).send('Temporarily unavailable');
@@ -589,9 +600,9 @@ async function main() {
 
   app.get('/library/items/:id/tracks/:page.mp3', async (req, res) => {
     try {
-      const local = await storedMedia(req.params.id, 'TRACK', Number(req.params.page));
+      const local = await storedMedia(req, 'TRACK', Number(req.params.page));
       if (!local) return res.status(404).send('Not found');
-      return await sendLibraryObject(req, res, local.sha256);
+      return await sendItemMedia(req, res, local);
     } catch (error) {
       logger.error({ error, id: req.params.id, page: req.params.page }, 'Library audio track failed');
       return res.status(502).send('Temporarily unavailable');

@@ -3,6 +3,7 @@ import { requireRole } from '../middleware/auth.js';
 import { requireOwnedCourse, resolveLessonAccess } from './courses.js';
 import { canUseInTeaching } from '../lib/libraryRecordings.js';
 import type { GraphQLContext } from '../types.js';
+import { isPrivateItem } from '../lib/libraryVisibility.js';
 
 // Library items and folders as lesson references. A teacher attaches pieces
 // from the Library - one item, or a whole folder of their own - to a lesson
@@ -78,7 +79,7 @@ export const lessonLibraryResolvers = {
     async item(reference: any, _: unknown, { prisma }: GraphQLContext) {
       if (!reference.itemId) return null;
       const item = await prisma.libraryItem.findUnique({ where: { id: reference.itemId } });
-      return item && !item.hiddenAt ? item : null;
+      return item && !item.hiddenAt && !isPrivateItem(item) ? item : null;
     },
     async folder(reference: any, _: unknown, { prisma }: GraphQLContext) {
       if (!reference.folderId) return null;
@@ -86,7 +87,7 @@ export const lessonLibraryResolvers = {
       if (!folder) return null;
       const ids = await folderTreeIds(prisma, folder.id);
       const entries = await prisma.libraryFolderItem.findMany({
-        where: { folderId: { in: ids }, item: { hiddenAt: null } },
+        where: { folderId: { in: ids }, item: { hiddenAt: null, visibility: 'PUBLIC' } },
         include: { item: true },
         orderBy: { addedAt: 'asc' },
         take: MAX_FOLDER_ITEMS,
@@ -111,8 +112,8 @@ export const lessonLibraryResolvers = {
       const note = cleanNote(input.note);
 
       if (itemId) {
-        const item = await prisma.libraryItem.findUnique({ where: { id: itemId }, select: { hiddenAt: true, source: true, uploadedById: true, isPublicDomainWork: true } });
-        if (!item || item.hiddenAt) throw new GraphQLError('Library item not found.', { extensions: { code: 'NOT_FOUND' } });
+        const item = await prisma.libraryItem.findUnique({ where: { id: itemId }, select: { hiddenAt: true, visibility: true, source: true, uploadedById: true, isPublicDomainWork: true } });
+        if (!item || item.hiddenAt || isPrivateItem(item)) throw new GraphQLError('Library item not found.', { extensions: { code: 'NOT_FOUND' } });
         if (!canUseInTeaching(user, item)) {
           throw new GraphQLError('This recording is under another teacher’s copyright - you can recommend its link to students, but not build it into your course.', {
             extensions: { code: 'FORBIDDEN' },

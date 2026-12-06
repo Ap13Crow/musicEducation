@@ -4,7 +4,7 @@ import { useState } from 'react';
 import Link from 'next/link';
 import { useParams } from 'next/navigation';
 import { gql, useQuery } from '@apollo/client';
-import { ArrowLeft, ExternalLink, FileText, Pencil } from 'lucide-react';
+import { ArrowLeft, ExternalLink, FileText, Lock, Pencil } from 'lucide-react';
 import { ScoreViewer } from '@/components/library/ScoreViewer';
 import { AudioPlayer } from '@/components/library/AudioPlayer';
 import { GallicaViewer } from '@/components/library/GallicaViewer';
@@ -22,7 +22,7 @@ import { SAME_WORK_FIELDS, SameWork } from '@/components/library/SameWork';
 const GET_LIBRARY_ITEM = gql`
   query GetLibraryItem($id: ID!) {
     libraryItem(id: $id) {
-      id shortId shareUrl source ark category title creator date documentType permalink catalogueUrl
+      id shortId shareUrl visibility isMine source ark category title creator date documentType permalink catalogueUrl
       scoreUrl pagesUrl embedUrl audioUrl license attribution description thumbnailUrl instruments musicStyles skillLevels
       files { label url contentType durationSeconds shareUrl restored { mild medium strong profile } }
       uploadedBy { id name } canUseInTeaching canEditRecording
@@ -39,6 +39,9 @@ export default function LibraryItemView() {
   const item = data?.libraryItem;
   useItemStates(item ? [item.id] : []);
   const source = item ? SOURCE_LABELS[item.source] ?? SOURCE_LABELS.BNF : null;
+  // Private (e.g. the visitor's own digitised records): only they and admins
+  // see it, so nothing here offers a link or QR code to share it.
+  const isPrivate = Boolean(item && item.visibility !== 'PUBLIC');
   const files: any[] = item?.files ?? [];
   // 1-based position in item.files - the <n> of the file's /l/<shortId>/<n> link.
   // The same score in two paper sizes (Mutopia's A4 + US Letter) is one
@@ -90,6 +93,14 @@ export default function LibraryItemView() {
         {item && source && (
           <>
             <header>
+              {isPrivate && (
+                <p className="mb-3 inline-flex items-center gap-1.5 rounded-full bg-gray-100 px-3 py-1 text-xs font-medium text-gray-700" data-testid="private-badge">
+                  <Lock className="h-3.5 w-3.5" />
+                  {item.visibility === 'RELEASE_PENDING'
+                    ? 'Private - public release requested'
+                    : item.isMine ? 'Private - only you can see this recording' : 'Private recording of a member'}
+                </p>
+              )}
               <h1 className="text-2xl font-bold leading-tight sm:text-3xl">{item.title}</h1>
               <p className="mt-2 text-gray-600">
                 {[item.creator, item.date, item.documentType].filter(Boolean).join(' · ')}
@@ -126,7 +137,7 @@ export default function LibraryItemView() {
                     <Pencil className="h-4 w-4" /> Edit recording
                   </Link>
                 )}
-                <ShareBar itemId={item.id} shareUrl={item.shareUrl} title={item.title} />
+                {!isPrivate && <ShareBar itemId={item.id} shareUrl={item.shareUrl} title={item.title} />}
               </div>
               {item.description && (
                 <details className="mt-3 max-w-3xl text-sm text-gray-700">
@@ -206,8 +217,8 @@ export default function LibraryItemView() {
                       >
                         <FileText className="h-4 w-4" /> {file.label}
                       </a>
-                      {perFileSharing && <CopyLinkButton url={file.shareUrl} label="Link" />}
-                      {perFileSharing && isAdmin && (
+                      {perFileSharing && !isPrivate && <CopyLinkButton url={file.shareUrl} label="Link" />}
+                      {perFileSharing && !isPrivate && isAdmin && (
                         <QrCodeButton qrBase={`/api/library/items/${item.id}/qr`} fileNumber={file.number} shareUrl={file.shareUrl} title={`${item.title} – ${file.label}`} compact />
                       )}
                     </li>

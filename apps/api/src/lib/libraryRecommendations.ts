@@ -194,6 +194,7 @@ export async function recommendLibraryItems(prisma: PrismaClient, userId: string
   const candidates: RecItem[] = await prisma.libraryItem.findMany({
     where: {
       hiddenAt: null,
+      visibility: 'PUBLIC',
       id: { notIn: [...affinity.seen] },
       // Only what opens here (Gallica/DNB items once copied).
       OR: [{ source: { notIn: ['BNF', 'DNB', 'EUROPEANA'] } }, { mirroredAt: { not: null } }],

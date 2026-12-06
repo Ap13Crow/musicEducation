@@ -3,7 +3,7 @@
 import { Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import { gql, useQuery } from '@apollo/client';
-import { Folder, PanelLeft, Settings2, Star } from 'lucide-react';
+import { Disc3, Folder, Lock, PanelLeft, Settings2, Star } from 'lucide-react';
 import { childFolders, folderPath, useLibraryCollections } from '@/components/library/LibraryCollections';
 import { FolderBreadcrumb } from '@/components/library/ItemCollectionActions';
 import { FolderDialog, LibrarySidebar, type LibraryView } from '@/components/library/LibrarySidebar';
@@ -31,6 +31,40 @@ const GET_FOLDER_ITEMS = gql`
     }
   }
 `;
+
+const GET_MY_RECORDINGS = gql`
+  query MyPrivateLibraryItems($page: Int, $limit: Int) {
+    myPrivateLibraryItems(page: $page, limit: $limit) {
+      nodes { ${CARD_FIELDS} }
+      pageInfo { hasNextPage hasPreviousPage totalCount }
+    }
+  }
+`;
+
+// The signed-in user's own private recordings - e.g. the cassettes, CDs and
+// records we digitised for them. Nobody else sees these.
+function MyRecordingsView() {
+  const [page, setPage] = useState(1);
+  const { data, loading } = useQuery(GET_MY_RECORDINGS, { variables: { page, limit: PAGE_SIZE }, fetchPolicy: 'cache-and-network' });
+  const items: any[] = data?.myPrivateLibraryItems?.nodes ?? [];
+  return (
+    <>
+      <h2 className="mb-1 flex items-center gap-2 text-2xl font-bold"><Disc3 className="h-6 w-6 text-primary-600" /> My recordings</h2>
+      <p className="mb-4 flex items-center gap-1.5 text-sm text-gray-600">
+        <Lock className="h-4 w-4" /> Private - only you can see and play these recordings.
+      </p>
+      {loading && !data ? (
+        <LoadingGrid />
+      ) : items.length > 0 ? (
+        <ItemGrid items={items} pageInfo={data?.myPrivateLibraryItems?.pageInfo} page={page} setPage={setPage} />
+      ) : (
+        <p className="py-12 text-center text-gray-500">
+          No private recordings yet. Cassettes, CDs and records we digitise for you will appear here.
+        </p>
+      )}
+    </>
+  );
+}
 
 function FavoritesView() {
   const { favoritesVersion } = useLibraryCollections();
@@ -118,6 +152,7 @@ function viewFromParams(params: URLSearchParams): LibraryView {
   const folder = params.get('folder');
   if (folder) return { kind: 'folder', id: folder };
   if (params.get('view') === 'favorites') return { kind: 'favorites' };
+  if (params.get('view') === 'mine') return { kind: 'mine' };
   return { kind: 'all' };
 }
 
@@ -135,6 +170,7 @@ function LibraryPageContent() {
     (next: LibraryView) => {
       const params = new URLSearchParams();
       if (next.kind === 'favorites') params.set('view', 'favorites');
+      if (next.kind === 'mine') params.set('view', 'mine');
       if (next.kind === 'folder') params.set('folder', next.id);
       const query = params.toString();
       router.push(query ? `${pathname}?${query}` : pathname);
@@ -185,6 +221,8 @@ function LibraryPageContent() {
           <div className="min-w-0">
             {view.kind === 'favorites' ? (
               <FavoritesView />
+            ) : view.kind === 'mine' ? (
+              <MyRecordingsView />
             ) : view.kind === 'folder' ? (
               <FolderView key={view.id} folderId={view.id} onSelect={selectView} />
             ) : (

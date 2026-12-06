@@ -431,6 +431,6 @@ describe('platformStats', () => {
     const stats = await adminResolvers.Query.platformStats(null, {}, { prisma, user: null } as any);
 
     expect(stats).toEqual({ totalCourses: 0, totalTeachers: 2, totalStudents: 1, totalEvents: 7148, totalScores: 1677, totalRecordings: 20 });
-    expect(libraryCount).toHaveBeenCalledWith({ where: { category: 'SHEET_MUSIC', hiddenAt: null } });
+    expect(libraryCount).toHaveBeenCalledWith({ where: { category: 'SHEET_MUSIC', hiddenAt: null, visibility: 'PUBLIC' } });
   });
 });

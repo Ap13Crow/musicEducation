@@ -9,6 +9,7 @@ import {
   updateLibraryRecording,
 } from '../lib/libraryRecordings.js';
 import type { GraphQLContext } from '../types.js';
+import { isPrivateItem } from '../lib/libraryVisibility.js';
 
 // Recordings uploaded by teachers and admins (lib/libraryRecordings.ts), and
 // recordings presented on platform events. Same rule as for lessons
@@ -45,8 +46,9 @@ export const libraryRecordingResolvers = {
       // Never the email address - it is a public page.
       return { id: user.id, name: user.profile?.displayName || 'A mymusic.coach teacher' };
     },
-    canUseInTeaching: (item: { source: string; uploadedById?: string | null }, _: unknown, { user }: GraphQLContext) =>
-      canUseInTeaching(user, item),
+    // A private item (e.g. digitised records) never goes into a lesson or event.
+    canUseInTeaching: (item: { source: string; uploadedById?: string | null; visibility?: string | null }, _: unknown, { user }: GraphQLContext) =>
+      !isPrivateItem(item) && canUseInTeaching(user, item),
     canEditRecording: (item: { source: string; uploadedById?: string | null }, _: unknown, { user }: GraphQLContext) =>
       item.source === 'UPLOAD' && isOwnerOrAdmin(user, item),
     // Only admins remove Library items - never the uploader.
@@ -60,7 +62,7 @@ export const libraryRecordingResolvers = {
   Event: {
     async recordings(event: { id: string }, _: unknown, { prisma }: GraphQLContext) {
       return prisma.eventRecording.findMany({
-        where: { eventId: event.id, item: { hiddenAt: null } },
+        where: { eventId: event.id, item: { hiddenAt: null, visibility: 'PUBLIC' } },
         include: { item: true },
         orderBy: [{ order: 'asc' }, { createdAt: 'asc' }],
       });
@@ -103,9 +105,9 @@ export const libraryRecordingResolvers = {
       await loadEditableEvent(prisma, user, eventId);
       const item = await prisma.libraryItem.findUnique({
         where: { id: itemId },
-        select: { id: true, source: true, uploadedById: true, isPublicDomainWork: true, category: true, hiddenAt: true },
+        select: { id: true, source: true, uploadedById: true, isPublicDomainWork: true, category: true, hiddenAt: true, visibility: true },
       });
-      if (!item || item.hiddenAt || item.category !== 'AUDIO_RECORDING') notFound('Recording not found.');
+      if (!item || item.hiddenAt || isPrivateItem(item) || item.category !== 'AUDIO_RECORDING') notFound('Recording not found.');
       if (!canUseInTeaching(user, item)) {
         throw new GraphQLError('This recording is under another teacher’s copyright - you can listen to it and share its link, but not present it on your event.', { extensions: { code: 'FORBIDDEN' } });
       }

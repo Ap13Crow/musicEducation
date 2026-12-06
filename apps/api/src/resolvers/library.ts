@@ -4,7 +4,7 @@ import {
   acquireLibraryIngestLock,
   releaseLibraryIngestLock,
 } from '@my-music-coach/bnf-gallica';
-import { requireRole } from '../middleware/auth.js';
+import { requireAuth, requireRole } from '../middleware/auth.js';
 import { ingestOpenScoreCorpus } from '../lib/openscore.js';
 import { ARCHIVE_DOWNLOAD_PREFIX } from '../lib/openSources.js';
 import { LIBRARY_IMPORT_SOURCES, getLibraryImportStatus, requestLibraryImport, startLibraryImport } from '../lib/libraryImports.js';
@@ -13,6 +13,7 @@ import { searchLibrary } from '../lib/librarySearch.js';
 import { libraryMediaStoreConfigured } from '../lib/libraryMediaStore.js';
 import { SHORT_ID_PATTERN, libraryShareUrl } from '../lib/libraryLinks.js';
 import { relinkLibraryWorksSoon } from '../lib/libraryWorkLinks.js';
+import { PUBLIC_ITEM_WHERE, canViewItem, isPrivateItem, itemMediaUrl } from '../lib/libraryVisibility.js';
 import type { GraphQLContext } from '../types.js';
 
 // Library - public, no-login browsing of the persisted LibraryItem catalogue
@@ -35,12 +36,14 @@ let openScoreIngestRunning = false;
 // The three restored versions of one side (position = index in
 // LibraryItem.files, or a Gallica track's page number), or null until all
 // three exist. Served by index.ts's /library/items/:id/files/:n/<level>.mp3.
-export async function restoredVersions(prisma: any, itemId: string, position: number, profile: string | null) {
+// A non-public item's URLs carry a media signature (lib/libraryVisibility.ts).
+export async function restoredVersions(prisma: any, itemId: string, position: number, profile: string | null, visibility?: string | null) {
   const rows = await prisma.libraryAudioRestoration.findMany({ where: { itemId, fileIndex: position }, select: { level: true } });
   const levels = new Set(rows.map((row: { level: string }) => row.level));
   if (!['MILD', 'MEDIUM', 'STRONG'].every((level) => levels.has(level))) return null;
   const base = `/api/library/items/${itemId}/files/${position}`;
-  return { mild: `${base}/mild.mp3`, medium: `${base}/medium.mp3`, strong: `${base}/strong.mp3`, profile: profile === 'MODERN' ? 'MODERN' : 'HISTORIC' };
+  const url = (level: string) => itemMediaUrl({ id: itemId, visibility }, `${base}/${level}.mp3`);
+  return { mild: url('mild'), medium: url('medium'), strong: url('strong'), profile: profile === 'MODERN' ? 'MODERN' : 'HISTORIC' };
 }
 
 export const libraryResolvers = {
@@ -49,24 +52,32 @@ export const libraryResolvers = {
   // 404s.
   LibraryFile: {
     async restored(
-      file: { itemId?: string; index?: number; contentType: string; restoreProfile?: string | null },
+      file: { itemId?: string; index?: number; contentType: string; restoreProfile?: string | null; visibility?: string | null },
       _: unknown,
       { prisma }: GraphQLContext,
     ) {
       if (!file.itemId || file.index == null || !file.contentType.startsWith('audio/')) return null;
-      return restoredVersions(prisma, file.itemId, file.index, file.restoreProfile ?? null);
+      return restoredVersions(prisma, file.itemId, file.index, file.restoreProfile ?? null, file.visibility);
     },
   },
 
   LibraryItem: {
     shareUrl: (item: { shortId: string }) => libraryShareUrl(item.shortId),
+    visibility: (item: { visibility?: string | null }) => item.visibility ?? 'PUBLIC',
+    // True for the viewer who owns a non-public item (e.g. their digitised
+    // records); public items are nobody's to manage here.
+    isMine: (item: { uploadedById?: string | null }, _: unknown, { user }: GraphQLContext) =>
+      Boolean(user?.id && item.uploadedById === user.id),
+    // Our own thumbnail route needs the media signature on a non-public item.
+    thumbnailUrl: (item: { id: string; visibility?: string | null; thumbnailUrl?: string | null }) =>
+      itemMediaUrl(item, item.thumbnailUrl ?? null),
     // The same work in the other form (lib/libraryWorkLinks.ts): a
     // recording's scores, a score's recordings. Rejected links and hidden
     // items never show.
     async sameWorkScores(item: { id: string; category: string }, _: unknown, { prisma }: GraphQLContext) {
       if (item.category !== 'AUDIO_RECORDING') return [];
       const links = await prisma.libraryWorkLink.findMany({
-        where: { recordingId: item.id, rejectedAt: null, score: { hiddenAt: null } },
+        where: { recordingId: item.id, rejectedAt: null, score: PUBLIC_ITEM_WHERE },
         include: { score: true },
         orderBy: [{ method: 'asc' }, { createdAt: 'asc' }],
         take: 8,
@@ -76,7 +87,7 @@ export const libraryResolvers = {
     async sameWorkRecordings(item: { id: string; category: string }, _: unknown, { prisma }: GraphQLContext) {
       if (item.category !== 'SHEET_MUSIC') return [];
       const links = await prisma.libraryWorkLink.findMany({
-        where: { scoreId: item.id, rejectedAt: null, recording: { hiddenAt: null } },
+        where: { scoreId: item.id, rejectedAt: null, recording: PUBLIC_ITEM_WHERE },
         include: { recording: true },
         orderBy: [{ method: 'asc' }, { createdAt: 'asc' }],
         take: 8,
@@ -87,8 +98,8 @@ export const libraryResolvers = {
       !['BNF', 'DNB', 'EUROPEANA'].includes(item.source) || Boolean(item.mirroredAt),
     // Same-origin route (apps/web proxies /api/library/* to apps/api's
     // /library/*), so the browser never fetches the upstream file itself.
-    scoreUrl: (item: { id: string; musicXmlSourceUrl?: string | null }) =>
-      item.musicXmlSourceUrl ? `/api/library/items/${item.id}/score.mxl` : null,
+    scoreUrl: (item: { id: string; visibility?: string | null; musicXmlSourceUrl?: string | null }) =>
+      itemMediaUrl(item, item.musicXmlSourceUrl ? `/api/library/items/${item.id}/score.mxl` : null),
     // Gallica page scans / tracks (served by index.ts's /library/items/:id/*
     // routes) - only once the operator has enabled BnF library media.
     // Gallica's own embeddable player (the "share > embed" iframe BnF offers on
@@ -102,7 +113,7 @@ export const libraryResolvers = {
     // direct range-request streaming - no reason to relay MBs through us).
     // Once the item has a local copy (lib/libraryMirror.ts) every file is
     // served from our own store.
-    files: (item: { id: string; shortId: string; files?: unknown; mirroredAt?: Date | null; restoreProfile?: string | null }) =>
+    files: (item: { id: string; shortId: string; files?: unknown; mirroredAt?: Date | null; restoreProfile?: string | null; visibility?: string | null }) =>
       (Array.isArray(item.files) ? item.files : []).flatMap((file: any, index: number) => {
         const contentType = String(file?.contentType ?? 'application/pdf');
         const audio = contentType.startsWith('audio/');
@@ -114,7 +125,7 @@ export const libraryResolvers = {
           : direct ? file.sourceUrl : `/api/library/items/${item.id}/files/${index}.pdf`;
         return [{
           label: String(file?.label ?? `File ${index + 1}`),
-          url,
+          url: itemMediaUrl(item, url),
           contentType,
           durationSeconds: Number.isFinite(file?.durationSeconds) ? file.durationSeconds : null,
           shareUrl: libraryShareUrl(item.shortId, index + 1),
@@ -122,18 +133,19 @@ export const libraryResolvers = {
           itemId: item.id,
           index,
           restoreProfile: item.restoreProfile ?? null,
+          visibility: item.visibility ?? 'PUBLIC',
         }];
       }),
     // Only from our local copy: our server never fetches Gallica for a
     // visitor (Gallica blocks IPs that send unattended bursts). Until the
     // copy exists the viewer loads Gallica in the visitor's browser.
-    pagesUrl: (item: { id: string; source: string; mirroredAt?: Date | null }) =>
-      item.source === 'BNF' && item.mirroredAt ? `/api/library/items/${item.id}/pages.json` : null,
+    pagesUrl: (item: { id: string; source: string; mirroredAt?: Date | null; visibility?: string | null }) =>
+      itemMediaUrl(item, item.source === 'BNF' && item.mirroredAt ? `/api/library/items/${item.id}/pages.json` : null),
   },
 
   Query: {
     async libraryItems(_: unknown, { filter, page = 1, limit = 20 }: any, { prisma }: GraphQLContext) {
-      const where: any = { hiddenAt: null };
+      const where: any = { ...PUBLIC_ITEM_WHERE };
       if (filter?.category) where.category = filter.category;
       if (filter?.query) {
         where.OR = [
@@ -148,6 +160,21 @@ export const libraryResolvers = {
         prisma.libraryItem.count({ where }),
       ]);
       return { nodes, pageInfo: { hasNextPage: skip + nodes.length < totalCount, hasPreviousPage: page > 1, totalCount } };
+    },
+
+    // The viewer's own non-public items (e.g. their digitised records),
+    // newest first - the "My recordings" view of /library.
+    async myPrivateLibraryItems(_: unknown, { page = 1, limit = 24 }: any, { prisma, user }: GraphQLContext) {
+      requireAuth(user);
+      const take = Math.min(Math.max(Math.trunc(limit) || 24, 1), 100);
+      const safePage = Math.max(Math.trunc(page) || 1, 1);
+      const skip = (safePage - 1) * take;
+      const where = { uploadedById: user.id, hiddenAt: null, visibility: { not: 'PUBLIC' } } as any;
+      const [nodes, totalCount] = await Promise.all([
+        prisma.libraryItem.findMany({ where, skip, take, orderBy: { ingestedAt: 'desc' } }),
+        prisma.libraryItem.count({ where }),
+      ]);
+      return { nodes, pageInfo: { hasNextPage: skip + nodes.length < totalCount, hasPreviousPage: safePage > 1, totalCount } };
     },
 
     async searchLibrary(_: unknown, { input }: any, { prisma }: GraphQLContext) {
@@ -166,21 +193,26 @@ export const libraryResolvers = {
       };
     },
 
-    async libraryItem(_: unknown, { id }: any, { prisma }: GraphQLContext) {
+    // Non-public items (e.g. digitised records) only for their owner and admins.
+    async libraryItem(_: unknown, { id }: any, { prisma, user }: GraphQLContext) {
       const item = await prisma.libraryItem.findUnique({ where: { id } });
-      if (!item || item.hiddenAt) return null;
-      return item;
+      return canViewItem(user, item) ? item : null;
     },
 
     // Resolves a permanent /l/<shortId> link. A hidden item still resolves
     // (available: false) so the link shows "no longer available", not a 404.
-    async libraryPermalink(_: unknown, { shortId }: { shortId: string }, { prisma }: GraphQLContext) {
+    // A non-public item resolves without its title for anyone but its owner
+    // and admins: the item page itself then decides (it is signed in).
+    async libraryPermalink(_: unknown, { shortId }: { shortId: string }, { prisma, user }: GraphQLContext) {
       if (!SHORT_ID_PATTERN.test(shortId)) return null;
       const item = await prisma.libraryItem.findUnique({
         where: { shortId },
-        select: { id: true, shortId: true, title: true, hiddenAt: true },
+        select: { id: true, shortId: true, title: true, hiddenAt: true, visibility: true, uploadedById: true },
       });
       if (!item) return null;
+      if (isPrivateItem(item) && !canViewItem(user, item)) {
+        return { shortId: item.shortId, itemId: item.id, title: '', available: !item.hiddenAt };
+      }
       return { shortId: item.shortId, itemId: item.id, title: item.title, available: !item.hiddenAt };
     },
 

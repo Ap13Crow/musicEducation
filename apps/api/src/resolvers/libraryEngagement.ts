@@ -10,6 +10,7 @@ import {
 } from '../lib/libraryEngagement.js';
 import { awardXpOnce } from './xp.js';
 import type { GraphQLContext } from '../types.js';
+import { canViewItem } from '../lib/libraryVisibility.js';
 
 // Reading/listening tracking for the Library and the XP it earns - rules in
 // lib/libraryEngagement.ts. Signed-in users only; anonymous visitors are
@@ -66,8 +67,8 @@ export const libraryEngagementResolvers = {
     async recordLibraryEngagement(_: unknown, { input }: { input: any }, { prisma, user }: GraphQLContext) {
       requireAuth(user);
       const mode: EngagementMode = input.mode === 'LISTEN' ? 'LISTEN' : 'READ';
-      const item = await prisma.libraryItem.findUnique({ where: { id: input.itemId }, select: { id: true, files: true, hiddenAt: true } });
-      if (!item || item.hiddenAt) throw new GraphQLError('Library item not found.', { extensions: { code: 'NOT_FOUND' } });
+      const item = await prisma.libraryItem.findUnique({ where: { id: input.itemId }, select: { id: true, files: true, hiddenAt: true, visibility: true, uploadedById: true } });
+      if (!item || !canViewItem(user, item)) throw new GraphQLError('Library item not found.', { extensions: { code: 'NOT_FOUND' } });
 
       const now = new Date();
       const key = { userId_itemId_mode: { userId: user.id, itemId: item.id, mode } };

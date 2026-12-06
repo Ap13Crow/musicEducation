@@ -2,6 +2,7 @@ import { GraphQLError } from 'graphql';
 import { requireAuth, requireRole } from '../middleware/auth.js';
 import { SHORT_ID_PATTERN, libraryFolderShareUrl } from '../lib/libraryLinks.js';
 import type { GraphQLContext } from '../types.js';
+import { PUBLIC_ITEM_WHERE, canViewItem, visibleItemWhere, type Viewer } from '../lib/libraryVisibility.js';
 
 // Favorites and nested folders for the Library - every signed-in role keeps
 // its own; only an ADMIN may publish a folder (read-only, /f/<shortId>).
@@ -80,9 +81,9 @@ async function itemState(prisma: GraphQLContext['prisma'], userId: string, itemI
   return { itemId, isFavorite: Boolean(favorite), folderIds: entries.map((entry: { folderId: string }) => entry.folderId) };
 }
 
-async function requireVisibleItem(prisma: GraphQLContext['prisma'], itemId: string) {
-  const item = await prisma.libraryItem.findUnique({ where: { id: itemId }, select: { hiddenAt: true } });
-  if (!item || item.hiddenAt) throw new GraphQLError('Library item not found.', { extensions: { code: 'NOT_FOUND' } });
+async function requireVisibleItem(prisma: GraphQLContext['prisma'], itemId: string, user: Viewer) {
+  const item = await prisma.libraryItem.findUnique({ where: { id: itemId }, select: { hiddenAt: true, visibility: true, uploadedById: true } });
+  if (!canViewItem(user, item)) throw new GraphQLError('Library item not found.', { extensions: { code: 'NOT_FOUND' } });
 }
 
 // A folder is publicly visible when it or any ancestor is public - publishing
@@ -116,8 +117,8 @@ async function itemPage(delegate: JoinDelegate, where: any, orderBy: any, page?:
 export const libraryFolderResolvers = {
   LibraryFolder: {
     shareUrl: (folder: FolderRow) => (folder.isPublic ? libraryFolderShareUrl(folder.shortId) : null),
-    itemCount: (folder: FolderRow & { _count?: { items: number } }, _: unknown, { prisma }: GraphQLContext) =>
-      folder._count?.items ?? prisma.libraryFolderItem.count({ where: { folderId: folder.id, item: { hiddenAt: null } } }),
+    itemCount: (folder: FolderRow & { _count?: { items: number } }, _: unknown, { prisma, user }: GraphQLContext) =>
+      folder._count?.items ?? prisma.libraryFolderItem.count({ where: { folderId: folder.id, item: visibleItemWhere(user) } }),
   },
 
   Query: {
@@ -126,19 +127,19 @@ export const libraryFolderResolvers = {
       return prisma.libraryFolder.findMany({
         where: { ownerId: user.id },
         orderBy: [{ name: 'asc' }],
-        include: { _count: { select: { items: { where: { item: { hiddenAt: null } } } } } },
+        include: { _count: { select: { items: { where: { item: visibleItemWhere(user) } } } } },
       });
     },
 
     async myLibraryFavorites(_: unknown, { page, limit }: any, { prisma, user }: GraphQLContext) {
       requireAuth(user);
-      return itemPage(prisma.libraryFavorite, { userId: user.id, item: { hiddenAt: null } }, { createdAt: 'desc' }, page, limit);
+      return itemPage(prisma.libraryFavorite, { userId: user.id, item: visibleItemWhere(user) }, { createdAt: 'desc' }, page, limit);
     },
 
     async myLibraryFolderItems(_: unknown, { folderId, page, limit }: any, { prisma, user }: GraphQLContext) {
       requireAuth(user);
       await ownFolder(prisma, user.id, folderId);
-      return itemPage(prisma.libraryFolderItem, { folderId, item: { hiddenAt: null } }, { addedAt: 'desc' }, page, limit);
+      return itemPage(prisma.libraryFolderItem, { folderId, item: visibleItemWhere(user) }, { addedAt: 'desc' }, page, limit);
     },
 
     async myLibraryItemStates(_: unknown, { itemIds }: { itemIds: string[] }, { prisma, user }: GraphQLContext) {
@@ -165,9 +166,10 @@ export const libraryFolderResolvers = {
         prisma.libraryFolder.findMany({
           where: { parentId: folder.id },
           orderBy: { name: 'asc' },
-          include: { _count: { select: { items: { where: { item: { hiddenAt: null } } } } } },
+          include: { _count: { select: { items: { where: { item: PUBLIC_ITEM_WHERE } } } } },
         }),
-        prisma.libraryFolderItem.findMany({ where: { folderId: folder.id, item: { hiddenAt: null } }, orderBy: { addedAt: 'desc' }, take: 500, include: { item: true } }),
+        // A private item someone filed in a public folder never shows there.
+        prisma.libraryFolderItem.findMany({ where: { folderId: folder.id, item: PUBLIC_ITEM_WHERE }, orderBy: { addedAt: 'desc' }, take: 500, include: { item: true } }),
       ]);
       return {
         shortId: folder.shortId,
@@ -183,7 +185,7 @@ export const libraryFolderResolvers = {
     async setLibraryFavorite(_: unknown, { itemId, favorite }: { itemId: string; favorite: boolean }, { prisma, user }: GraphQLContext) {
       requireAuth(user);
       if (favorite) {
-        await requireVisibleItem(prisma, itemId);
+        await requireVisibleItem(prisma, itemId, user);
         await prisma.libraryFavorite.upsert({
           where: { userId_itemId: { userId: user.id, itemId } },
           create: { userId: user.id, itemId },
@@ -240,7 +242,7 @@ export const libraryFolderResolvers = {
       requireAuth(user);
       await ownFolder(prisma, user.id, folderId);
       if (included) {
-        await requireVisibleItem(prisma, itemId);
+        await requireVisibleItem(prisma, itemId, user);
         await prisma.libraryFolderItem.upsert({
           where: { folderId_itemId: { folderId, itemId } },
           create: { folderId, itemId },

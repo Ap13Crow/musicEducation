@@ -134,7 +134,7 @@ const LEXICON_TTL_MS = 10 * 60 * 1000;
 async function loadLexicon(prisma: PrismaClient): Promise<Lexicon> {
   if (lexicon && Date.now() - lexicon.at < LEXICON_TTL_MS) return lexicon.value;
   const rows: { word: string; ndoc: number }[] = await prisma.$queryRawUnsafe(
-    `SELECT word, ndoc::int AS ndoc FROM ts_stat('SELECT "searchVector" FROM "LibraryItem" WHERE "hiddenAt" IS NULL') WHERE length(word) >= 3 AND word !~ '^[0-9]+$'`,
+    `SELECT word, ndoc::int AS ndoc FROM ts_stat('SELECT "searchVector" FROM "LibraryItem" WHERE "hiddenAt" IS NULL AND "visibility" = ''PUBLIC''') WHERE length(word) >= 3 AND word !~ '^[0-9]+$'`,
   );
   const value: Lexicon = { words: new Map(rows.map((row) => [row.word, row.ndoc])), grams: new Map() };
   lexicon = { value, at: Date.now() };
@@ -342,7 +342,7 @@ async function run(prisma: PrismaClient, input: LibrarySearchInput, fuzzy: boole
       ${CENTURY_SQL} AS century,
       ${text ? text.rank : Prisma.sql`0`}::float AS rank
     FROM "LibraryItem"
-    WHERE "hiddenAt" IS NULL AND ${text ? text.where : Prisma.sql`TRUE`}`;
+    WHERE "hiddenAt" IS NULL AND "visibility" = 'PUBLIC' AND ${text ? text.where : Prisma.sql`TRUE`}`;
 
   const sort = input.sort && input.sort !== 'RELEVANCE' ? ORDER[input.sort] : text ? Prisma.sql`rank DESC, "ingestedAt" DESC, id` : ORDER.NEWEST;
   const facet = (column: Prisma.Sql, key: FacetKey, from = Prisma.sql`base`) => Prisma.sql`(

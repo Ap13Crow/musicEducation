@@ -54,8 +54,8 @@ export const adminResolvers = {
         prisma.externalEventProjection.count({
           where: { OR: [{ expiresAt: null }, { expiresAt: { gte: now } }] },
         }),
-        prisma.libraryItem.count({ where: { category: 'SHEET_MUSIC', hiddenAt: null } }),
-        prisma.libraryItem.count({ where: { category: 'AUDIO_RECORDING', hiddenAt: null } }),
+        prisma.libraryItem.count({ where: { category: 'SHEET_MUSIC', hiddenAt: null, visibility: 'PUBLIC' } }),
+        prisma.libraryItem.count({ where: { category: 'AUDIO_RECORDING', hiddenAt: null, visibility: 'PUBLIC' } }),
       ]);
       return { totalCourses, totalTeachers, totalStudents, totalEvents: nativeEvents + externalEvents, totalScores, totalRecordings };
     },

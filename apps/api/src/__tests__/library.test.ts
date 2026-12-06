@@ -31,7 +31,7 @@ describe('Query.libraryItems / libraryItem - public, no auth', () => {
 
     const result = await libraryResolvers.Query.libraryItems(null, {}, { prisma, user: null } as any);
 
-    expect(findMany).toHaveBeenCalledWith(expect.objectContaining({ where: { hiddenAt: null } }));
+    expect(findMany).toHaveBeenCalledWith(expect.objectContaining({ where: { hiddenAt: null, visibility: 'PUBLIC' } }));
     expect(result).toEqual({ nodes: [{ id: '1' }, { id: '2' }], pageInfo: { hasNextPage: false, hasPreviousPage: false, totalCount: 2 } });
   });
 
@@ -206,6 +206,7 @@ describe('LibraryItem.files', () => {
         itemId: 'q1',
         index: 0,
         restoreProfile: null,
+        visibility: 'PUBLIC',
       },
     ]);
     expect(libraryResolvers.LibraryItem.files({ id: 'q2', shortId: 'q2short', files: null })).toEqual([]);
@@ -235,7 +236,7 @@ describe('LibraryItem.files', () => {
         shortId: 'm1short',
         files: [{ label: 'Meditation', sourceUrl: url, contentType: 'audio/mpeg', durationSeconds: 430 }],
       }),
-    ).toEqual([{ label: 'Meditation', url, contentType: 'audio/mpeg', durationSeconds: 430, shareUrl: 'https://mymusic.coach/l/m1short/1', itemId: 'm1', index: 0, restoreProfile: null }]);
+    ).toEqual([{ label: 'Meditation', url, contentType: 'audio/mpeg', durationSeconds: 430, shareUrl: 'https://mymusic.coach/l/m1short/1', itemId: 'm1', index: 0, restoreProfile: null, visibility: 'PUBLIC' }]);
   });
 });
 

@@ -197,8 +197,8 @@ export function matchWorks(recordings: WorkItem[], scores: WorkItem[]): WorkLink
 export async function relinkLibraryWorks(prisma: PrismaClient): Promise<{ links: number; added: number; removed: number }> {
   const select = { id: true, title: true, creator: true, source: true, ark: true };
   const [recordings, scores] = await Promise.all([
-    prisma.libraryItem.findMany({ where: { category: 'AUDIO_RECORDING', hiddenAt: null }, select }),
-    prisma.libraryItem.findMany({ where: { category: 'SHEET_MUSIC', hiddenAt: null }, select }),
+    prisma.libraryItem.findMany({ where: { category: 'AUDIO_RECORDING', hiddenAt: null, visibility: 'PUBLIC' }, select }),
+    prisma.libraryItem.findMany({ where: { category: 'SHEET_MUSIC', hiddenAt: null, visibility: 'PUBLIC' }, select }),
   ]);
   const key = (link: { recordingId: string; scoreId: string }) => `${link.recordingId}|${link.scoreId}`;
   const idOf = new Map([...recordings, ...scores].map((item: any) => [`${item.source}:${item.ark}`, item.id as string]));

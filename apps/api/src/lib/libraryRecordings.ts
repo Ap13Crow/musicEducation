@@ -301,6 +301,8 @@ export async function teachingRecordings(prisma: PrismaClient, user: User, query
   const where: any = {
     category: 'AUDIO_RECORDING',
     hiddenAt: null,
+    // Never a private item (e.g. digitised records) in a lesson or event.
+    visibility: 'PUBLIC',
     AND: words.map((word) => ({
       OR: ['title', 'creator', 'performers'].map((field) => ({ [field]: { contains: word, mode: 'insensitive' } })),
     })),

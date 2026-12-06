@@ -1643,6 +1643,10 @@ model LibraryItem {
   rightsHolder       String?
   rightsGrant        String?
   rightsGrantedAt    DateTime?
+  // PUBLIC = the open Library. PRIVATE / RELEASE_PENDING = only the owner
+  // (uploadedById) and admins see it - e.g. a customer's digitised records
+  // (apps/api/src/lib/libraryVisibility.ts).
+  visibility         LibraryVisibility @default(PUBLIC)
   eventRecordings    EventRecording[]
   ingestedAt         DateTime @default(now())
   updatedAt          DateTime @updatedAt
@@ -1652,6 +1656,13 @@ model LibraryItem {
   @@index([titleKey])
   @@index([year])
   @@index([uploadedById])
+  @@index([visibility])
+}
+
+enum LibraryVisibility {
+  PUBLIC
+  PRIVATE
+  RELEASE_PENDING
 }
 
 // Card thumbnail for a LibraryItem, generated once by the thumbnail backfill

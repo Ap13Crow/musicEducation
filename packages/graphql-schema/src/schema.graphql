@@ -818,8 +818,20 @@ enum OpenScoreCorpus {
   STRING_QUARTETS
 }
 
+# Who may see a Library item: PUBLIC (the open Library), PRIVATE (only its
+# owner and admins, e.g. a customer's digitised records) or RELEASE_PENDING
+# (owner asked to make it public; waiting for an admin).
+enum LibraryVisibility {
+  PUBLIC
+  PRIVATE
+  RELEASE_PENDING
+}
+
 type LibraryItem {
   id: ID!
+  visibility: LibraryVisibility!
+  # The viewer owns this item (their upload or digitised record).
+  isMine: Boolean!
   # The same work in the other form, matched by composer plus catalogue
   # number or distinctive title (apps/api/src/lib/libraryWorkLinks.ts):
   # a recording's scores, a score's recordings. Empty for other items.
@@ -2417,6 +2429,8 @@ type Query {
   # Signed-in user's own favorites and folders (any role).
   myLibraryFolders: [LibraryFolder!]!
   myLibraryFavorites(page: Int, limit: Int): LibraryItemConnection!
+  # The signed-in user's own non-public items (e.g. digitised records).
+  myPrivateLibraryItems(page: Int, limit: Int): LibraryItemConnection!
   myLibraryFolderItems(folderId: ID!, page: Int, limit: Int): LibraryItemConnection!
   myLibraryItemStates(itemIds: [ID!]!): [LibraryItemState!]!
   myLibraryEngagement(itemId: ID!): [LibraryEngagement!]!

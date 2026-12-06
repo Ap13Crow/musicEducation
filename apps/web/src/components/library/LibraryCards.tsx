@@ -1,7 +1,7 @@
 'use client';
 
 import Link from 'next/link';
-import { ExternalLink } from 'lucide-react';
+import { ExternalLink, Lock } from 'lucide-react';
 import { LibraryThumbnail } from '@/app/library/LibraryThumbnail';
 import { SOURCE_LABELS } from '@/app/library/sources';
 import { useItemStates, useLibraryCollections } from './LibraryCollections';
@@ -12,7 +12,7 @@ import { ITEM_DRAG_TYPE } from './LibrarySidebar';
 // and folder views on /library.
 
 export const CARD_FIELDS = `
-  id source category title creator date permalink thumbnailUrl isPublicDomainWork scoreUrl pagesUrl embedUrl audioUrl availableHere
+  id visibility source category title creator date permalink thumbnailUrl isPublicDomainWork scoreUrl pagesUrl embedUrl audioUrl availableHere
   files { contentType }
 `;
 
@@ -51,6 +51,11 @@ export function LibraryCard({ item, note }: { item: any; note?: string }) {
           </span>
           {item.scoreUrl && (
             <span className="inline-block w-fit rounded-full bg-green-50 px-2 py-0.5 text-xs font-medium text-green-700">Score</span>
+          )}
+          {item.visibility && item.visibility !== 'PUBLIC' && (
+            <span className="inline-flex w-fit items-center gap-1 rounded-full bg-gray-100 px-2 py-0.5 text-xs font-medium text-gray-700" title="Only you can see this recording.">
+              <Lock className="h-3 w-3" /> Private
+            </span>
           )}
           {item.availableHere === false && (
             <span

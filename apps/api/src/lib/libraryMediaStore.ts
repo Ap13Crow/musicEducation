@@ -84,9 +84,11 @@ async function readStoredKey(key: string, range?: string | null): Promise<Stored
 }
 
 // Sends a stored object to the browser, honouring a single byte range so
-// audio can seek. Content never changes for a hash, so it caches forever.
-export async function sendLibraryObject(req: Request, res: Response, sha256: string): Promise<void> {
-  return sendStoredKey(req, res, objectKey(sha256));
+// audio can seek. Content never changes for a hash, so it caches forever -
+// except a non-public item's file (options.private), which only the
+// visitor's own browser may keep.
+export async function sendLibraryObject(req: Request, res: Response, sha256: string, options: { private?: boolean } = {}): Promise<void> {
+  return sendStoredKey(req, res, objectKey(sha256), options.private ? 'private, max-age=3600' : undefined);
 }
 
 // Uploaded files (lib/storage.ts, when no external S3 is configured) live
@@ -118,12 +120,12 @@ export async function sendStoredUpload(req: Request, res: Response, key: string)
   return sendStoredKey(req, res, `${UPLOADS_PREFIX}${key}`);
 }
 
-async function sendStoredKey(req: Request, res: Response, key: string): Promise<void> {
+async function sendStoredKey(req: Request, res: Response, key: string, cacheControl = 'public, max-age=31536000, immutable'): Promise<void> {
   const range = /^bytes=\d*-\d*$/.test(req.headers.range ?? '') ? req.headers.range! : null;
   const object = await readStoredKey(key, range);
   res.setHeader('content-type', object.contentType);
   res.setHeader('accept-ranges', 'bytes');
-  res.setHeader('cache-control', 'public, max-age=31536000, immutable');
+  res.setHeader('cache-control', cacheControl);
   res.setHeader('content-length', String(object.contentLength));
   if (range && object.contentRange) {
     res.status(206);
