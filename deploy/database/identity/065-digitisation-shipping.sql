@@ -71,7 +71,9 @@ CREATE INDEX IF NOT EXISTS "DigitisationOrder_status_shippingRetryAt_idx" ON "Di
 -- 062 seeded the labs' courier services with readable names, which never
 -- match EasyPost's codes. Same choice, EasyPost names ("Carrier" or
 -- "Carrier:Service") - only where an admin has not changed them yet.
-UPDATE "DigitisationLab" SET "inboundServices" = ARRAY['UPS:Ground', 'USPS:Priority'], "returnServices" = ARRAY['UPS:Ground', 'USPS:Priority']
+-- The US lab also gets USPS Ground Advantage: the EasyPost account has no
+-- UPS, so without it customers would see USPS Priority only.
+UPDATE "DigitisationLab" SET "inboundServices" = ARRAY['USPS:GroundAdvantage', 'USPS:Priority', 'UPS:Ground'], "returnServices" = ARRAY['USPS:GroundAdvantage', 'USPS:Priority', 'UPS:Ground']
   WHERE "code" = 'US' AND "inboundServices" = ARRAY['UPS Ground', 'USPS Priority Mail'] AND "returnServices" = ARRAY['UPS Ground', 'USPS Priority Mail'];
 UPDATE "DigitisationLab" SET "inboundServices" = ARRAY['DHLExpress'], "returnServices" = ARRAY['DHLExpress']
   WHERE "code" = 'CH' AND "inboundServices" = ARRAY['DHL Express Worldwide'] AND "returnServices" = ARRAY['DHL Express Worldwide'];

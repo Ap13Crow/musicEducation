@@ -76,6 +76,16 @@ describe('digitisation labs', () => {
     expect(() => validateLabInput('CH', { ...full, parcelPresets: [{ ...full.parcelPresets[0], weightKg: 500 }] })).toThrow('weightKg');
   });
 
+  it('accepts only EasyPost courier names for pickup and return services', () => {
+    const lab = validateLabInput('CH', { ...full, inboundServices: ['USPS:GroundAdvantage', 'DHLExpress', 'USPS:GroundAdvantage'], returnServices: ['UPS:Ground'] });
+    expect(lab.inboundServices).toEqual(['USPS:GroundAdvantage', 'DHLExpress']);
+    expect(lab.returnServices).toEqual(['UPS:Ground']);
+    expect(() => validateLabInput('CH', { ...full, inboundServices: ['UPS Ground'] })).toThrow('not an EasyPost name');
+    expect(() => validateLabInput('CH', { ...full, returnServices: ['USPS Priority Mail'] })).toThrow('not an EasyPost name');
+    expect(() => validateLabInput('CH', { ...full, inboundServices: ['USPS:Priority:Mail'] })).toThrow(LabInputError);
+    expect(() => validateLabInput('CH', { ...full, inboundServices: [':Priority'] })).toThrow(LabInputError);
+  });
+
   it('routes to an open lab, preferring one in the same country', () => {
     const ch = { code: 'CH', enabled: true, country: 'CH', routingCountries: ['US', 'FR', 'DE', 'GB', 'CH'] };
     const us = { code: 'US', enabled: false, country: 'US', routingCountries: ['US'] };
