@@ -27,7 +27,7 @@ import {
 const GET_CHECKOUT = gql`
   query DigitisationCheckout($input: DigitisationCheckoutInput!) {
     digitisationCheckout(input: $input) {
-      available problems currency itemCount serviceCents totalCents shippingEstimated adminTrial
+      available problems currency itemCount serviceCents totalCents shippingEstimated adminTrial customsDeclaration
       seller { legalName sellerLine }
       importCharges { leg amountCents payer charged }
       lines { sku label quantity totalCents }
@@ -160,8 +160,10 @@ export default function DigitiseCheckoutPage() {
   const country = draft?.country ?? 'US';
   const wantReturn = draft?.originals === 'RETURN';
   // Parcels to the Swiss lab from abroad carry a customs declaration: the
-  // value is needed even without insurance.
-  const crossBorder = country !== 'US' && country !== 'CH';
+  // value is needed even without insurance. The server knows the route's lab
+  // (every pilot market ships to Switzerland; assume so until it answers).
+  const [customs, setCustoms] = useState<{ country: string; value: boolean } | null>(null);
+  const crossBorder = customs?.country === country ? customs.value : country !== 'CH';
   const declared = insured || crossBorder ? declaredValueCents : 0;
   const shippingInput = useMemo(() => {
     if (!signedIn || !base?.lines.length || !addressComplete(pickup, country)) return null;
@@ -208,6 +210,10 @@ export default function DigitiseCheckoutPage() {
   );
   const { data, previousData, loading, error: checkoutError } = useQuery(GET_CHECKOUT, { variables: { input: checkoutInput }, skip: !checkoutInput });
   const checkout = (data ?? previousData)?.digitisationCheckout;
+  const customsAnswer = data?.digitisationCheckout?.customsDeclaration;
+  useEffect(() => {
+    if (typeof customsAnswer === 'boolean') setCustoms({ country, value: customsAnswer });
+  }, [customsAnswer, country]);
 
   if (!loaded) return null;
   if (!draft || !base?.lines.length) {

@@ -426,7 +426,7 @@ export function DigitiseConfigurator({ embedded = false }: { embedded?: boolean 
                     )}
                     <p className="text-xs text-muted">
                       Shipping to our studio{draft.originals === 'RETURN' ? ' and back' : ''} is quoted at checkout for your address - you drop the parcel off with a prepaid label.
-                      {['FR', 'DE', 'GB'].includes(draft.country) && ' When your parcel comes back, your country may charge import VAT on the service value.'}
+                      {['FR', 'DE', 'GB', 'US'].includes(draft.country) && ' Parcels to our Swiss studio carry customs papers; estimated import charges are shown separately at checkout. When your parcel comes back, your country may charge import tax or duty on the service value.'}
                     </p>
                   </>
                 )}

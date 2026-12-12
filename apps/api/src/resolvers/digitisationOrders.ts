@@ -226,6 +226,7 @@ async function prepareCheckout(prisma: Prisma, input: any, user: GraphQLContext[
     importCharges,
     declaredValueCents,
     adminTrial: adminTrial && !(inboundRoute?.enabled ?? false),
+    customsDeclaration: Boolean(inboundRoute && lab && isCrossBorder(inboundRoute, lab)),
     merchant,
     pilot,
     // false: nobody sells to this country right now (Swiss pilot off).
@@ -603,6 +604,7 @@ export const digitisationOrderResolvers = {
         // Estimated import charges per cross-border leg, with who pays them.
         importCharges: prepared.importCharges,
         adminTrial: prepared.adminTrial,
+        customsDeclaration: prepared.customsDeclaration,
       };
     },
 

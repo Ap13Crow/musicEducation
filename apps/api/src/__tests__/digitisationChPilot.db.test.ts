@@ -58,8 +58,8 @@ type Price = { cents: number; currency: string; account: string } | null;
 function fakeEasyPost() {
   const prices: Record<string, Price> = {
     'SwissPost:PostPacPriority': { cents: 1050, currency: 'CHF', account: 'ca_swisspost_apollon' },
-    'USPS:GroundAdvantage': { cents: 820, currency: 'USD', account: 'ca_usps_llc' },
     'UPS:Standard': { cents: 3200, currency: 'CHF', account: 'ca_ups_apollon' },
+    'UPS:Expedited': { cents: 6400, currency: 'CHF', account: 'ca_ups_apollon' },
   };
   const shipments = new Map<string, any>();
   const calls = { created: [] as any[], buys: [] as string[], reratings: 0 };
@@ -228,7 +228,6 @@ suite('Swiss pilot and drop-off shipping (database)', () => {
     return RM.setDigitisationRouteEnabled(null, { ...at, enabled: true }, ctx('admin'));
   }
   const swissPost = { carrierAccountIds: ['ca_swisspost_apollon'], carrier: 'SwissPost', service: 'PostPacPriority', rateCurrency: 'CHF', dropOff: { carrierName: 'Swiss Post', url: 'https://places.post.ch/?q={postalCode}' } };
-  const usps = { carrierAccountIds: ['ca_usps_llc'], carrier: 'USPS', service: 'GroundAdvantage', rateCurrency: 'USD', dropOff: { carrierName: 'USPS', url: 'https://tools.usps.com/locations/?zip={postalCode}' } };
   const upsImport = {
     carrierAccountIds: ['ca_ups_apollon'],
     carrier: 'UPS',
@@ -279,8 +278,7 @@ suite('Swiss pilot and drop-off shipping (database)', () => {
       policies[kind] = doc.id;
     }
     const lab = { enabled: true, legalName: 'Apollon Care AG', street1: 'Laborweg 1', postalCode: '8005', city: 'Zürich', phone: '+41 44 000 00 00', email: 'lab@pilot.test' };
-    await prisma.digitisationLab.update({ where: { code: 'CH' }, data: { ...lab, routingCountries: ['FR', 'DE', 'GB', 'CH'] } });
-    await prisma.digitisationLab.update({ where: { code: 'US' }, data: { ...lab, legalName: 'US lab', street1: '5 Lab Ave', postalCode: '10002', city: 'New York', region: 'NY', phone: '+1 212 555 0199' } });
+    await prisma.digitisationLab.update({ where: { code: 'CH' }, data: { ...lab, routingCountries: ['US', 'FR', 'DE', 'GB', 'CH'] } });
     await prisma.adminSetting.create({ data: { key: 'digitisation.enabled', value: 'true' } });
     await prisma.libraryMediaObject.create({ data: { sha256: SHA, contentType: 'audio/flac', size: 17 } });
   });
@@ -291,11 +289,11 @@ suite('Swiss pilot and drop-off shipping (database)', () => {
   });
 
   // ── Routes: off until checked ─────────────────────────────────────────────
-  it('starts with all five markets off in both directions', async () => {
+  it('starts with all five markets off in both directions, all to the Swiss lab', async () => {
     const routes = await RQ.digitisationRoutes(null, {}, ctx('admin'));
     expect(routes.map((r: any) => `${r.market}-${r.direction}-${r.labCode}-${r.enabled}`).sort()).toEqual([
       'CH-INBOUND-CH-false', 'CH-RETURN-CH-false', 'DE-INBOUND-CH-false', 'DE-RETURN-CH-false', 'FR-INBOUND-CH-false',
-      'FR-RETURN-CH-false', 'GB-INBOUND-CH-false', 'GB-RETURN-CH-false', 'US-INBOUND-US-false', 'US-RETURN-US-false',
+      'FR-RETURN-CH-false', 'GB-INBOUND-CH-false', 'GB-RETURN-CH-false', 'US-INBOUND-CH-false', 'US-RETURN-CH-false',
     ]);
     await expect(RQ.digitisationRoutes(null, {}, ctx('customer'))).rejects.toThrow();
   });
@@ -776,15 +774,46 @@ suite('Swiss pilot and drop-off shipping (database)', () => {
     expect((await order(first)).merchant).toBe('APOLLON_CH');
   });
 
-  // ── The LLC: US -> US lab, unchanged payments ─────────────────────────────
-  it('sells, labels and refunds US orders as the LLC on the shared account', async () => {
-    await RM.updateDigitisationRoute(null, { market: 'US', direction: 'INBOUND', input: usps }, ctx('admin'));
-    await passChecks('US', 'INBOUND', 820, 'USD');
-    const input = { country: 'US', lines: [{ sku: 'VINYL_LP', quantity: 1 }], originals: 'DONATE', pickupAddress: usAddress, declaredValueCents: 0, insured: false, acceptedPolicyIds: [policies.DIGITISATION_TERMS, policies.USAGE_STORAGE_POLICY] };
+  // ── The LLC: US -> CH lab, cross-border, unchanged payments ─────────────
+  const upsUs = {
+    ...upsImport,
+    service: 'Expedited',
+    importCharges: '{"dutyPercent":0,"taxPercent":8.1,"brokerageCents":1500,"currency":"CHF"}',
+    dropOff: { carrierName: 'UPS', url: 'https://www.ups.com/dropoff/?loc=en_US&postal={postalCode}' },
+  };
+  it('keeps US -> CH closed until the customs procedure and import payer are confirmed', async () => {
+    await RM.updateDigitisationRoute(null, { market: 'US', direction: 'INBOUND', input: { ...upsUs, customsProcedure: null, importChargesPayer: null, importCharges: null } }, ctx('admin'));
+    const bare = (await RQ.digitisationRoutes(null, {}, ctx('admin'))).find((r: any) => r.market === 'US' && r.direction === 'INBOUND');
+    expect(bare).toMatchObject({ labCode: 'CH', crossBorder: true, enabled: false });
+    expect(bare.blockers).toEqual(expect.arrayContaining(['Cross-border: the customs procedure is not confirmed.', 'Cross-border: who pays import charges is not confirmed.']));
+    // Even with every live check passed.
+    await expect(passChecks('US', 'INBOUND', 6400, 'CHF')).rejects.toThrow('customs procedure is not confirmed');
+    await RM.updateDigitisationRoute(null, { market: 'US', direction: 'INBOUND', input: { ...upsUs, importCharges: null } }, ctx('admin'));
+    await expect(RM.setDigitisationRouteEnabled(null, { market: 'US', direction: 'INBOUND', enabled: true }, ctx('admin'))).rejects.toThrow('no import charges estimate');
+    const checkout = await Q.digitisationCheckout(null, { input: { country: 'US', lines: [{ sku: 'VINYL_LP', quantity: 1 }], originals: 'DONATE', declaredValueCents: 10000, insured: false } }, ctx('customer'));
+    expect(checkout.available).toBe(false);
+  });
+
+  it('ships US -> CH with customs paperwork, sold and refunded by the LLC on the shared account', async () => {
+    await RM.updateDigitisationRoute(null, { market: 'US', direction: 'INBOUND', input: upsUs }, ctx('admin'));
+    await passChecks('US', 'INBOUND', 6400, 'CHF');
+    const input = { country: 'US', lines: [{ sku: 'VINYL_LP', quantity: 1 }], originals: 'DONATE', pickupAddress: usAddress, declaredValueCents: 10000, insured: false, acceptedPolicyIds: [policies.DIGITISATION_TERMS, policies.USAGE_STORAGE_POLICY] };
+    expect((await quote({ ...input, declaredValueCents: 0 })).options.problems).toContain('Enter the value of your recordings: it goes on the customs declaration.');
+    // The return is optional: while CH -> US is off, only donation or recycling.
+    expect((await quote({ ...input, originals: 'RETURN' })).options.problems).toContain('We cannot return originals to United States yet - choose donation or recycling, or contact us.');
+
     const { options, ids } = await quote(input);
-    expect(options.inbound[0]).toMatchObject({ carrier: 'USPS', service: 'GroundAdvantage', rawCents: 820, rawCurrency: 'USD', currency: 'USD' });
-    expect(ep.calls.created.find((entry) => entry.from.zip === '10001')).toMatchObject({ to: { zip: '10002', country: 'US' }, verifyFrom: true, customs: null });
+    // Swiss-billed import service, quoted in CHF, charged in USD; the decoy and UPS Standard are ignored.
+    expect(options.inbound).toHaveLength(1);
+    expect(options.inbound[0]).toMatchObject({ carrier: 'UPS', service: 'Expedited', rawCents: 6400, rawCurrency: 'CHF', currency: 'USD' });
+    const sent = ep.calls.created.filter((entry) => entry.from.zip === '10001').pop();
+    expect(sent).toMatchObject({ to: { zip: '8005', country: 'CH' }, carrierAccounts: ['ca_ups_apollon'], options: { incoterm: 'DAP' }, customs: { customs_items: [expect.objectContaining({ origin_country: 'US' })] } });
+
     const checkout = await Q.digitisationCheckout(null, { input: { ...input, ...ids } }, ctx('customer'));
+    expect(checkout.customsDeclaration).toBe(true);
+    expect(checkout.extraLines.map((line: any) => line.sku)).toEqual(['SHIPPING_INBOUND', 'IMPORT_CHARGES']);
+    expect(checkout.importCharges).toEqual([{ leg: 'INBOUND', amountCents: checkout.extraLines[1].totalCents, payer: 'CUSTOMER_AT_CHECKOUT', charged: true }]);
+    expect(checkout.extraLines[1].totalCents).toBeGreaterThan(810);
     expect(checkout.seller).toMatchObject({ code: 'LLC', legalName: 'Bruneau Music & Media Group LLC', policyKind: 'DIGITISATION_TERMS', deliveryMethod: 'DROP_OFF' });
     expect(checkout.policies.map((doc: any) => doc.kind)).not.toContain('CH_PILOT_TERMS');
 
@@ -793,10 +822,12 @@ suite('Swiss pilot and drop-off shipping (database)', () => {
     expect(apollon.calls.sessions.length).toBe(apollonSessions);
     const params = llc.calls.sessions[llc.calls.sessions.length - 1];
     expect(params.metadata).toMatchObject({ merchant: 'LLC', orderNumber: started.number });
+    expect(params.line_items[0].price_data.currency).toBe('usd');
+    expect(params.line_items.map((line: any) => line.price_data.product_data.name)).toEqual(expect.arrayContaining([expect.stringContaining('Estimated import charges')]));
     // The payment page closes when the shipping quote expires.
     expect(params.expires_at).toBeGreaterThan(Date.now() / 1000 + 100 * 60);
     expect(params.expires_at).toBeLessThan(Date.now() / 1000 + 125 * 60);
-    expect(await order(started.number)).toMatchObject({ merchant: 'LLC', merchantAccountRef: null, deliveryMethod: 'DROP_OFF', labCode: 'US' });
+    expect(await order(started.number)).toMatchObject({ merchant: 'LLC', merchantAccountRef: null, deliveryMethod: 'DROP_OFF', labCode: 'CH', pickupDate: null });
 
     const sessionId = sessionOf(llc, started.number);
     const wrong = paidEvent(llc, sessionId, SECRETS.apollon);
@@ -808,17 +839,38 @@ suite('Swiss pilot and drop-off shipping (database)', () => {
     const paid = await order(started.number);
     expect(paid.status).toBe('LABEL_READY');
     expect(paid.events.filter((e) => e.type === 'PAID')).toHaveLength(1);
-    expect(paid.shipments.map((s) => [s.carrier, s.carrierAccountId])).toEqual([['USPS', 'ca_usps_llc']]);
+    expect(paid.shipments.map((s) => [s.carrier, s.service, s.carrierAccountId])).toEqual([['UPS', 'Expedited', 'ca_ups_apollon']]);
+    const view = await Q.digitisationOrder(null, { number: started.number }, ctx('customer'));
+    expect(view.shipments[0]).toMatchObject({ forms: [{ type: 'commercial_invoice', url: expect.stringContaining('-ci.pdf') }], dropOff: { carrierName: 'UPS', url: 'https://www.ups.com/dropoff/?loc=en_US&postal=10001' } });
 
     // Before the label exists the customer may cancel; afterwards support handles it.
     await expect(M.cancelDigitisationOrder(null, { number: started.number }, ctx('customer'))).rejects.toThrow('label has been issued');
     const unpaidUs = await M.createDigitisationOrder(null, { input: { ...input, ...(await quote(input)).ids } }, ctx('customer'));
     await pay(llc, unpaidUs.number, SECRETS.llc);
     const apollonRefunds = apollon.calls.refunds.length;
-    const view = await M.cancelDigitisationOrder(null, { number: unpaidUs.number }, ctx('customer'));
-    expect(view.status).toBe('REFUNDED');
+    const cancelled = await M.cancelDigitisationOrder(null, { number: unpaidUs.number }, ctx('customer'));
+    expect(cancelled.status).toBe('REFUNDED');
     expect(llc.calls.refunds.pop()).toMatchObject({ params: { payment_intent: `pi_${sessionOf(llc, unpaidUs.number)}` } });
     expect(apollon.calls.refunds.length).toBe(apollonRefunds);
+  });
+
+  it('offers the optional CH -> US return once that route is checked, import charges kept apart', async () => {
+    await expect(RM.updateDigitisationRoute(null, { market: 'US', direction: 'RETURN', input: { ...upsUs, dropOff: null, customsProcedure: null } }, ctx('admin'))).resolves.toBeTruthy();
+    await expect(passChecks('US', 'RETURN', 6400, 'CHF')).rejects.toThrow('customs procedure is not confirmed');
+    // US import of the returned originals: paid by the customer on delivery, shown, not charged.
+    await RM.updateDigitisationRoute(null, { market: 'US', direction: 'RETURN', input: { ...upsUs, dropOff: null, importChargesPayer: 'CUSTOMER_ON_DELIVERY' } }, ctx('admin'));
+    await passChecks('US', 'RETURN', 6400, 'CHF');
+    const input = { country: 'US', lines: [{ sku: 'VINYL_LP', quantity: 1 }], originals: 'RETURN', pickupAddress: usAddress, declaredValueCents: 10000, insured: false, acceptedPolicyIds: [policies.DIGITISATION_TERMS, policies.USAGE_STORAGE_POLICY] };
+    const { options, ids } = await quote(input);
+    expect(options.problems).toEqual([]);
+    const back = ep.calls.created.filter((entry) => entry.from.zip === '8005' && entry.to.zip === '10001').pop();
+    expect(back).toMatchObject({ to: { country: 'US' }, customs: { customs_items: [expect.anything()] } });
+    const checkout = await Q.digitisationCheckout(null, { input: { ...input, ...ids } }, ctx('customer'));
+    expect(checkout.extraLines.map((line: any) => line.sku)).toEqual(['SHIPPING_INBOUND', 'SHIPPING_RETURN', 'IMPORT_CHARGES']);
+    expect(checkout.importCharges.map((c: any) => [c.leg, c.payer, c.charged])).toEqual([
+      ['INBOUND', 'CUSTOMER_AT_CHECKOUT', true],
+      ['RETURN', 'CUSTOMER_ON_DELIVERY', false],
+    ]);
   });
 
   it('leaves orders placed before drop-off shipping to the courier flow', async () => {
@@ -841,7 +893,7 @@ suite('Swiss pilot and drop-off shipping (database)', () => {
   it('keeps the routes that were never checked off', async () => {
     const routes = await RQ.digitisationRoutes(null, {}, ctx('admin'));
     const on = routes.filter((r: any) => r.enabled).map((r: any) => `${r.market}-${r.direction}`).sort();
-    expect(on).toEqual(['CH-INBOUND', 'CH-RETURN', 'DE-INBOUND', 'DE-RETURN', 'US-INBOUND']);
+    expect(on).toEqual(['CH-INBOUND', 'CH-RETURN', 'DE-INBOUND', 'DE-RETURN', 'US-INBOUND', 'US-RETURN']);
     for (const market of ['FR', 'GB']) {
       const checkout = await Q.digitisationCheckout(null, { input: { country: market, lines: [{ sku: 'CASSETTE', quantity: 1 }], originals: 'DONATE', declaredValueCents: 1000, insured: false } }, ctx('customer'));
       expect(checkout.available).toBe(false);

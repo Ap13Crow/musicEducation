@@ -2745,6 +2745,8 @@ type DigitisationCheckout {
   importCharges: [DigitisationImportCharge!]!
   # Admin trying a route that is not live yet (EasyPost TEST key).
   adminTrial: Boolean!
+  "The parcel crosses a border: a customs declaration (declared value) is needed."
+  customsDeclaration: Boolean!
 }
 
 type DigitisationImportCharge {

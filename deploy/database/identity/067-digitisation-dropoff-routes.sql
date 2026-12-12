@@ -42,12 +42,13 @@ CREATE TABLE IF NOT EXISTS "DigitisationRoute" (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS "DigitisationRoute_market_direction_key" ON "DigitisationRoute"("market", "direction");
 
--- The five markets, both directions, all OFF. Lab per route: US ships to the
--- US lab (it stays off while that lab is closed); the others to CH.
+-- The five pilot markets, both directions, all OFF, all to Apollon's Swiss
+-- lab. Every route but CH <-> CH crosses a border: customs procedure and
+-- import-charges payer must be confirmed before it can be switched on.
 INSERT INTO "DigitisationRoute" ("id", "market", "direction", "labCode", "rateCurrency")
 VALUES
   ('route-ch-in',  'CH', 'INBOUND', 'CH', 'CHF'), ('route-ch-ret', 'CH', 'RETURN', 'CH', 'CHF'),
-  ('route-us-in',  'US', 'INBOUND', 'US', 'USD'), ('route-us-ret', 'US', 'RETURN', 'US', 'USD'),
+  ('route-us-in',  'US', 'INBOUND', 'CH', NULL),  ('route-us-ret', 'US', 'RETURN', 'CH', NULL),
   ('route-de-in',  'DE', 'INBOUND', 'CH', NULL),  ('route-de-ret', 'DE', 'RETURN', 'CH', NULL),
   ('route-fr-in',  'FR', 'INBOUND', 'CH', NULL),  ('route-fr-ret', 'FR', 'RETURN', 'CH', NULL),
   ('route-gb-in',  'GB', 'INBOUND', 'CH', NULL),  ('route-gb-ret', 'GB', 'RETURN', 'CH', NULL)

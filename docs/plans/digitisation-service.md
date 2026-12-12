@@ -110,9 +110,9 @@ Swiss orders ship like every other new order: a quoted, prepaid drop-off label o
 **No pickup.** New orders get no pickup day, no pickup booking, no pickup fee and no pickup e-mail. After verified payment the customer gets a **prepaid label**, prints it, sticks it on the box and hands the parcel in at an eligible carrier location. Orders placed before (`deliveryMethod = COURIER_PICKUP`) keep their courier flow unchanged (`lib/digitisationShippingService.ts`); the merchant/payment set-up is unchanged.
 
 ### Routes (`DigitisationRoute`, migration 067, `lib/digitisationRoutes.ts`)
-- One row per **market** (customer country) and **direction**: `INBOUND` customer → lab, `RETURN` lab → customer. Seeded **off**: CH ↔ CH lab, US ↔ US lab, DE/FR/GB ↔ CH lab.
+- One row per **market** (customer country) and **direction**: `INBOUND` customer → lab, `RETURN` lab → customer. Seeded **off**, all five pilot markets to **Apollon's Swiss lab**: CH ↔ CH lab, and US/DE/FR/GB ↔ CH lab (cross-border). The return leg is optional per order (only when the customer asks for the originals back).
 - Each route names: `provider` (EASYPOST; a direct UPS adapter only where EasyPost cannot rate *and* buy the exact Swiss-billed import service, not built), `carrierAccountIds` (EasyPost `carrier_accounts` filter), the exact `carrier` + `service`, `rateCurrency` (what the account bills in), `providerOptions` (e.g. `{"incoterm":"DAP"}`), and for inbound the drop-off finder link (`dropOff.url`, `{postalCode}` / `{country}` / `{city}` placeholders).
-- Cross-border routes also need the **confirmed customs procedure** and **who pays import charges** (`CUSTOMER_AT_CHECKOUT`, `CUSTOMER_ON_DELIVERY`, `LAB`) plus an estimate (`{ taxPercent, dutyPercent, brokerageCents, currency }`) before they can be switched on. Swiss guidance: temporary importation / inward processing (https://www.bazg.admin.ch/en/inward-processing-traffic-temporary-importation).
+- Cross-border routes (every route but CH ↔ CH, **US included**) also need the **confirmed customs procedure** and **who pays import charges** (`CUSTOMER_AT_CHECKOUT`, `CUSTOMER_ON_DELIVERY`, `LAB`) plus an estimate (`{ taxPercent, dutyPercent, brokerageCents, currency }`) before they can be switched on. Swiss guidance: temporary importation / inward processing (https://www.bazg.admin.ch/en/inward-processing-traffic-temporary-importation).
 - **Go-live gate.** `setDigitisationRouteEnabled(on)` is refused while `routeBlockers` lists anything. Checks are recorded with `recordDigitisationRouteCheck`; the outcome is computed from the evidence, and only `mode: LIVE` counts:
   - `RATE` — the account's price for a real parcel, **in the expected currency**, within 1% of the carrier portal;
   - `LABEL` — a live label printed and scannable;
@@ -140,7 +140,7 @@ Swiss orders ship like every other new order: a quoted, prepaid drop-off label o
 | Route | Account (EasyPost `ca_…`) | Service | Currency | Drop-off finder | Customs / import |
 |---|---|---|---|---|---|
 | CH → CH lab, CH lab → CH | Apollon Care AG's carrier account connected in EasyPost (Swiss Post, if EasyPost supports it for this contract; otherwise the carrier Apollon contracts) | exact EasyPost service name | CHF | the carrier's location finder | — |
-| US → US lab, US lab → US | the LLC's existing EasyPost account (e.g. USPS) | e.g. `GroundAdvantage` | USD | e.g. USPS locations | — (US lab must be open) |
+| US → CH lab, CH lab → US (optional return) | Swiss-billed import account (e.g. UPS / DHL Express import via EasyPost) | exact international service | CHF (or the account's) | carrier finder for US drop-off | procedure, payer, estimate; for the return, US import of the originals (e.g. American goods returned) |
 | DE → CH lab, CH lab → DE | Swiss-billed import account (e.g. UPS / DHL Express import via EasyPost) | exact service | CHF (or the account's) | carrier finder | procedure, payer, estimate |
 | FR → CH lab, CH lab → FR | as DE | | | | procedure, payer, estimate |
 | GB → CH lab, CH lab → GB | as DE | | | | procedure, payer, estimate |
@@ -148,7 +148,7 @@ Swiss orders ship like every other new order: a quoted, prepaid drop-off label o
 Plus: the EasyPost LIVE key (Admin → API keys) and webhook; the lab parcel presets (box sizes and weights) and lab addresses.
 
 ### Status of the five routes (draft PR, 2026-12-12)
-All five are **off** and unverified. Covered with fixtures only (fake EasyPost, fake Stripe, real database): CH → CH and US → US end to end, DE → CH with customs forms and import charges; FR/GB stay closed. Per route, still to do live with separate authorization: account rate vs carrier portal, correct checkout amount, printable label, drop-off scan, final invoice.
+All five are **off** and unverified. Covered with fixtures only (fake EasyPost, fake Stripe, real database): CH → CH end to end; DE → CH and US → CH with customs forms and import charges (US: blocked until customs procedure, payer and estimate are set; optional CH → US return with import charges paid on delivery); FR/GB stay closed. The US lab is no longer used by any route; older courier orders keep theirs. Per route, still to do live with separate authorization: account rate vs carrier portal, correct checkout amount, printable label, drop-off scan, final invoice.
 
 ## What exists and will be reused
 - **Library items:** `LibraryItem` with `source: UPLOAD` and `uploadedById`; content-addressed Garage store `storeLibraryObject` (`apps/api/src/lib/libraryMediaStore.ts`).
