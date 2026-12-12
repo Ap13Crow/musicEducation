@@ -4,7 +4,6 @@ import type { PrismaClient } from '@my-music-coach/database';
 import { requireAuth, requireRole } from '../middleware/auth.js';
 import type { GraphQLContext } from '../types.js';
 import { QuoteError, computeQuote } from '../lib/digitisationPricing.js';
-import { routeToLab } from '../lib/digitisationLabs.js';
 import { POLICY_KINDS, currentPolicy } from '../lib/policyDocuments.js';
 import {
   ORIGINALS_CHOICES,
@@ -13,23 +12,31 @@ import {
   checkoutTotals,
   customerCanCancel,
   formatOrderNumber,
-  pickupDates,
   validateAddress,
   type OrderStatus,
   type OriginalsChoice,
 } from '../lib/digitisationOrders.js';
 import { digitisationOrderMail } from '../lib/digitisationMail.js';
 import { SHIPMENT_STATUS_LABELS, ShippingInputError, rateLabel } from '../lib/digitisationShipping.js';
+import { ShippingUnavailableError, buyReturnLabel, kickShippingBookings, runShippingBookings } from '../lib/digitisationShippingService.js';
 import {
-  ShippingUnavailableError,
-  buyReturnLabel,
-  chosenRates,
-  kickShippingBookings,
-  quoteHash,
-  quoteShipping,
-  rateSnapshot,
-  runShippingBookings,
-} from '../lib/digitisationShippingService.js';
+  LabelTermsError,
+  chosenRouteQuote,
+  claimQuotes,
+  issueReturnLabel,
+  kickDropOffLabels,
+  loadRoute,
+  presentRouteQuote,
+  quoteRoute,
+  routeShipmentInputs,
+  routeSnapshot,
+  runDropOffLabels,
+  type RouteLab,
+} from '../lib/digitisationDropOff.js';
+import { importChargesEstimate, isCrossBorder, type Route } from '../lib/digitisationRoutes.js';
+import { activeMode } from '../lib/logisticsCredentials.js';
+import { convertCents, fxTable } from '../lib/fxRates.js';
+import { DIGITISATION_COUNTRIES } from '../lib/digitisationPricing.js';
 import type { PostalAddress } from '../lib/digitisationOrders.js';
 import { enqueueMail, recipientAddresses } from '../lib/mailOutbox.js';
 import { currentPriceList, digitisationEnabled } from './digitisation.js';
@@ -44,14 +51,13 @@ import {
   merchantSecretKey,
   merchantStripeProvider,
   merchantWebhookSecret,
-  pilotShipping,
+  NEW_ORDER_DELIVERY,
   sellerInfo,
   stripeForMerchant,
   verifyMerchantAccount,
   type Merchant,
   type MerchantCode,
 } from '../lib/digitisationMerchants.js';
-import { createPilotInboundLabel, labelPath } from '../lib/swissPostPilot.js';
 import { linkToken } from '../lib/signedLinks.js';
 import { getFrontendUrl } from './payments.js';
 import { logger } from '../utils/logger.js';
@@ -59,7 +65,8 @@ import { logger } from '../utils/logger.js';
 // Digitisation orders (docs/plans/digitisation-service.md, slice 3): the
 // checkout preview, order creation with a Stripe Checkout Session, payment
 // (webhook or success-page reconcile), cancellation with full refund before
-// the pickup is booked, and the customer's order pages. Every step writes
+// the shipping label is issued, and the customer's order pages. New orders
+// ship with a prepaid drop-off label on their route (lib/digitisationDropOff.ts). Every step writes
 // an OrderEvent (append-only timeline).
 
 type Prisma = GraphQLContext['prisma'];
@@ -96,11 +103,12 @@ async function currentPolicies(prisma: Prisma, merchant: Merchant) {
 }
 
 // Everything checkout needs to know, computed on the server: the quote,
-// the lab, shipping, insurance, pickup dates and the documents to accept.
-// `problems` lists why an order cannot be placed right now.
-// With `addresses`, the chosen courier rates must have been quoted for
-// exactly these addresses and items (createDigitisationOrder).
-async function prepareCheckout(prisma: Prisma, input: any, user: GraphQLContext['user'], addresses?: { pickup: PostalAddress; ret: PostalAddress | null }) {
+// the route and lab, the quoted transport of each leg, estimated import
+// charges, insurance and the documents to accept. `problems` lists why an
+// order cannot be placed right now. With `addresses`, the chosen quotes
+// must have been made for exactly these addresses, parcel and declared
+// value, and still be valid (createDigitisationOrder).
+async function prepareCheckout(prisma: Prisma, input: any, user: GraphQLContext['user'], addresses?: { sender: PostalAddress; ret: PostalAddress | null }) {
   const problems: string[] = [];
   const isAdmin = user?.role === 'ADMIN';
 
@@ -127,50 +135,76 @@ async function prepareCheckout(prisma: Prisma, input: any, user: GraphQLContext[
 
   const originals = String(input?.originals ?? 'RETURN') as OriginalsChoice;
   if (!ORIGINALS_CHOICES.includes(originals)) badInput('Choose what happens to your originals.');
+  const wantReturn = originals === 'RETURN';
+  const declaredValueCents = Math.trunc(Number(input?.declaredValueCents ?? 0));
 
-  const labs = await prisma.digitisationLab.findMany();
-  const lab = routeToLab(labs, quote.country);
-  if (!lab) problems.push('We cannot collect from your country at the moment.');
+  // The routes of this market. A route that has not passed its live checks
+  // is off: no checkout. Admins may try a configured route only while
+  // EasyPost runs on the TEST key (test labels, nothing is bought).
+  const inboundRoute = await loadRoute(prisma, quote.country, 'INBOUND');
+  const returnRoute = wantReturn ? await loadRoute(prisma, quote.country, 'RETURN') : null;
+  const lab: (RouteLab & { name: string; enabled: boolean }) | null = inboundRoute ? await prisma.digitisationLab.findUnique({ where: { code: inboundRoute.labCode } }) : null;
+  const adminTrial = isAdmin && (await activeMode(prisma, 'EASYPOST')) === 'TEST';
+  const usable = (route: Route | null) => Boolean(route && (route.enabled || (adminTrial && route.carrier && route.service && route.carrierAccountIds.length)));
+  const country = DIGITISATION_COUNTRIES.find((entry) => entry.code === quote.country)?.name ?? quote.country;
+  if (!usable(inboundRoute) || !lab) problems.push(`We cannot send shipping labels in ${country} yet.`);
+  else if (!lab.enabled) problems.push('We cannot accept parcels at the moment.');
+  if (wantReturn && !usable(returnRoute)) problems.push(`We cannot return originals to ${country} yet - choose donation or recycling, or contact us.`);
+  if (returnRoute && inboundRoute && returnRoute.labCode !== inboundRoute.labCode) problems.push('Shipping is not configured correctly for your country - please contact us.');
 
+  // Quotes: checked strictly when placing the order, shown when valid for
+  // the summary.
   const media = quote.lines.map((line) => ({ sku: line.sku, quantity: line.quantity }));
-  // Swiss pilot: Swiss Post drop-off with a prepaid label at the pilot's
-  // fixed prices; no courier rates. Everyone else: EasyPost as before.
-  const swissPost = pilot ? await pilotShipping(prisma) : null;
-  const rates = swissPost
-    ? { inbound: null, ret: null, problem: null }
-    : lab
-    ? await chosenRates(prisma, {
-        userId: user?.id ?? null,
-        inboundRateId: input?.inboundRateId ?? null,
-        returnRateId: input?.returnRateId ?? null,
-        labCode: lab.code,
-        currency: quote.currency,
-        hash: addresses
-          ? quoteHash({ lab, media, pickupAddress: addresses.pickup, returnAddress: addresses.ret, originals, currency: quote.currency })
-          : null,
-        wantReturn: originals === 'RETURN',
-      })
-    : { inbound: null, ret: null, problem: null };
-  if (rates.problem) problems.push(rates.problem);
+  const legQuote = async (route: Route | null, id: unknown, customer: PostalAddress | null) => {
+    if (!route || !lab || !user) return null;
+    if (addresses && customer) {
+      let hash: string;
+      try {
+        hash = routeShipmentInputs({ route, lab, currency: quote.currency, itemCount: quote.itemCount, media, customer, declaredValueCents }).hash;
+      } catch (error) {
+        if (error instanceof ShippingInputError) {
+          problems.push(error.message);
+          return null;
+        }
+        throw error;
+      }
+      // At least 31 minutes left: the payment page stays open 30.
+      const checked = await chosenRouteQuote(prisma, { quoteId: id as string, userId: user.id, route, hash, now: new Date(Date.now() + 31 * 60_000) });
+      if (checked.problem) problems.push(checked.problem);
+      return checked.row ? presentRouteQuote(checked.row) : null;
+    }
+    if (!id) return null;
+    const row = await prisma.digitisationRateQuote.findUnique({ where: { id: String(id) } });
+    return row && row.userId === user.id && row.routeId === route.id && row.expiresAt > new Date() ? presentRouteQuote(row) : null;
+  };
+  const inboundQuote = await legQuote(inboundRoute, input?.inboundRateId, addresses?.sender ?? null);
+  const returnQuote = wantReturn ? await legQuote(returnRoute, input?.returnRateId, addresses ? addresses.ret ?? addresses.sender : null) : null;
+
+  // Estimated import charges of cross-border legs, kept apart from transport.
+  const importCharges: Array<{ leg: 'INBOUND' | 'RETURN'; amountCents: number; payer: string; charged: boolean }> = [];
+  if (lab) {
+    const fx = await fxTable();
+    for (const [leg, route] of [['INBOUND', inboundRoute], ['RETURN', returnRoute]] as const) {
+      if (!route || !isCrossBorder(route, lab)) continue;
+      if (addresses && declaredValueCents <= 0) problems.push('Enter the value of your recordings: it goes on the customs declaration.');
+      const estimate = importChargesEstimate(route, Math.max(0, declaredValueCents), (cents, from) => convertCents(cents, from, quote.currency, fx));
+      if (estimate) importCharges.push({ leg, ...estimate });
+    }
+  }
 
   let totals;
   try {
     totals = checkoutTotals(quote, {
       labCountry: lab?.country ?? 'CH',
       originals,
-      declaredValueCents: Math.trunc(Number(input?.declaredValueCents ?? 0)),
+      declaredValueCents,
       insured: input?.insured === true,
       rules: list.rules,
-      shipping: swissPost
-        ? {
-            inbound: { amountCents: swissPost.inboundCents, label: `Swiss Post ${swissPost.inboundService}, prepaid label - drop off at a post office` },
-            ret: originals === 'RETURN' ? { amountCents: swissPost.returnCents, label: `Swiss Post ${swissPost.returnService}, tracked` } : null,
-            dropOff: true,
-          }
-        : {
-            inbound: rates.inbound ? { amountCents: rates.inbound.amountCents, label: rateLabel(rates.inbound.carrier, rates.inbound.service) } : null,
-            ret: rates.ret ? { amountCents: rates.ret.amountCents, label: rateLabel(rates.ret.carrier, rates.ret.service) } : null,
-          },
+      shipping: {
+        inbound: inboundQuote ? { amountCents: inboundQuote.amountCents, label: inboundQuote.label } : null,
+        ret: returnQuote ? { amountCents: returnQuote.amountCents, label: returnQuote.label } : null,
+      },
+      importCharges: importCharges.filter((charge) => charge.charged),
     });
   } catch (error) {
     if (error instanceof OrderInputError) return badInput(error.message);
@@ -187,7 +221,11 @@ async function prepareCheckout(prisma: Prisma, input: any, user: GraphQLContext[
     originals,
     lab,
     media,
-    rates,
+    routes: { inbound: inboundRoute, ret: returnRoute },
+    quotes: { inbound: inboundQuote, ret: returnQuote },
+    importCharges,
+    declaredValueCents,
+    adminTrial: adminTrial && !(inboundRoute?.enabled ?? false),
     merchant,
     pilot,
     // false: nobody sells to this country right now (Swiss pilot off).
@@ -195,8 +233,6 @@ async function prepareCheckout(prisma: Prisma, input: any, user: GraphQLContext[
     bufferPercent: list.rules.shippingBufferPercent,
     priceVersionId: list.version.id,
     policies,
-    // Drop-off needs no pickup day.
-    pickupDates: lab && !pilot ? pickupDates(lab) : [],
     problems,
   };
 }
@@ -211,7 +247,7 @@ export function presentOrder(order: any, viewer: { id: string; role: string }) {
   const recordings = (order.libraryItems ?? []).filter((item: any) => !item.hiddenAt && item.uploadedById === order.userId);
   const owner = order.userId === viewer.id;
   return {
-    seller: sellerInfo(merchant, accepted),
+    seller: sellerInfo(merchant, accepted, order.deliveryMethod ?? 'COURIER_PICKUP'),
     deliveryMethod: order.deliveryMethod ?? 'COURIER_PICKUP',
     recordings: recordings.map((item: any) => ({ id: item.id, title: item.title })),
     // Signed for the owner (and admins): the route needs no sign-in.
@@ -248,16 +284,11 @@ export function presentOrder(order: any, viewer: { id: string; role: string }) {
         statusLabel: SHIPMENT_STATUS_LABELS[shipment.status] ?? shipment.status,
         trackingCode: shipment.trackingCode,
         trackingUrl: shipment.trackingUrl,
-        // The customer prints the pickup label; return labels stay with the lab.
-        // Swiss Post labels are PDFs in our store, behind a signed link.
-        labelUrl:
-          isAdmin || shipment.direction === 'INBOUND'
-            ? shipment.provider === 'SWISS_POST'
-              ? shipment.labelSha256
-                ? labelPath(shipment.id)
-                : null
-              : shipment.labelUrl
-            : null,
+        // The customer prints the inbound label and its customs papers;
+        // return labels stay with the lab.
+        labelUrl: isAdmin || shipment.direction === 'INBOUND' ? shipment.labelUrl : null,
+        forms: isAdmin || shipment.direction === 'INBOUND' ? (Array.isArray(shipment.forms) ? shipment.forms : []) : [],
+        dropOff: shipment.direction === 'INBOUND' ? shipment.dropOff ?? null : null,
         pickupConfirmation: shipment.pickupConfirmation,
         events: Array.isArray(shipment.events) ? shipment.events : [],
         lastError: isAdmin ? shipment.lastError : null,
@@ -308,6 +339,54 @@ async function queueOrderMail(
   await enqueueMail(tx, { kind: 'DIGITISATION', recipients, subject, html });
 }
 
+// Order lines beyond the service: shipping, import charges, insurance.
+const EXTRA_SKUS = ['SHIPPING_PICKUP', 'SHIPPING_INBOUND', 'SHIPPING_RETURN', 'IMPORT_CHARGES', 'IMPORT_CHARGES_RETURN', 'INSURANCE'];
+const MIN_SESSION_SECONDS = 30 * 60 + 30;
+
+function sessionExpiry(order: any, merchant: MerchantCode, now = Date.now()): number | undefined {
+  const legs = [order.quote?.shipping?.inbound, order.quote?.shipping?.return].filter((leg: any) => leg?.expiresAt);
+  const quoteEnd = legs.length ? Math.min(...legs.map((leg: any) => new Date(leg.expiresAt).getTime())) : null;
+  const floor = Math.floor(now / 1000) + MIN_SESSION_SECONDS;
+  if (merchant === 'APOLLON_CH') return floor;
+  if (quoteEnd === null) return undefined;
+  return Math.min(Math.max(Math.floor(quoteEnd / 1000), floor), Math.floor(now / 1000) + 23 * 3600);
+}
+
+// Before a later "Pay now": quotes that would expire during payment are
+// made again for the same route and service. The customer pays what the
+// order says; if the new price is higher, or the service changed, the
+// order cannot be paid and must be placed again.
+async function refreshOrderQuotes(prisma: Prisma, order: any) {
+  const shipping = order.quote?.shipping;
+  if (order.deliveryMethod !== 'DROP_OFF' || !shipping?.inbound) return order;
+  const soon = Date.now() + 31 * 60_000;
+  const legs = (['inbound', 'return'] as const).filter((leg) => shipping[leg] && new Date(shipping[leg].expiresAt).getTime() <= soon);
+  if (!legs.length) return order;
+  const lab = await prisma.digitisationLab.findUnique({ where: { code: order.labCode } });
+  const bufferPercent = (await currentPriceList(prisma)).rules.shippingBufferPercent;
+  const next = { ...shipping };
+  for (const leg of legs) {
+    const old = shipping[leg];
+    const route = await prisma.digitisationRoute.findUnique({ where: { id: old.routeId } });
+    if (!route?.enabled || !lab) badInput('Shipping for this order is paused - please cancel it and try again later. Nothing was charged.');
+    const customer = leg === 'inbound' ? order.pickupAddress : order.returnAddress ?? order.pickupAddress;
+    const media = (order.quote?.lines ?? []).map((line: any) => ({ sku: line.sku, quantity: line.quantity }));
+    const result = await quoteRoute(prisma, { userId: order.userId, route: route as any, lab: lab as any, currency: order.currency, itemCount: Number(order.quote?.itemCount ?? 1), media, customer, declaredValueCents: order.declaredValueCents, bufferPercent });
+    if (!result.quote) badInput(`${result.problem ?? 'Shipping could not be quoted again.'} Nothing was charged.`);
+    const charged = (order.lines as any[]).find((line) => line.sku === (leg === 'inbound' ? 'SHIPPING_INBOUND' : 'SHIPPING_RETURN'))?.totalCents ?? old.amountCents;
+    const row: any = await prisma.digitisationRateQuote.findUnique({ where: { id: result.quote!.id } });
+    const sameService = row.carrier === old.carrier && row.service === old.service;
+    const fx = await fxTable();
+    if (!sameService || convertCents(row.rawCents, row.rawCurrency, order.currency, fx) > charged) {
+      badInput('The shipping price has changed since you placed this order. Please cancel it and order again to see the new price. Nothing was charged.');
+    }
+    // The quote the label will be bought on; the customer still pays the order's price.
+    if (!(await claimQuotes(prisma, [row.id]))) badInput('Shipping could not be quoted again - please try once more. Nothing was charged.');
+    next[leg] = { ...routeSnapshot(row), amountCents: old.amountCents };
+  }
+  return prisma.digitisationOrder.update({ where: { id: order.id }, data: { quote: { ...order.quote, shipping: next } }, include: ORDER_INCLUDE });
+}
+
 async function createStripeSession(prisma: Prisma, order: any, email: string | null) {
   const frontendUrl = getFrontendUrl();
   const merchant = merchantOf(order.merchant);
@@ -320,12 +399,13 @@ async function createStripeSession(prisma: Prisma, order: any, email: string | n
   }
   const metadata = { userId: order.userId, type: 'digitisation', refId: order.id, orderNumber: order.number, merchant: merchant.code };
   const service = order.quote.serviceCents as number;
-  const extras = (order.lines as any[]).filter((line) => ['SHIPPING_PICKUP', 'SHIPPING_RETURN', 'INSURANCE'].includes(line.sku));
+  const extras = (order.lines as any[]).filter((line) => EXTRA_SKUS.includes(line.sku));
   return stripeForMerchant(merchant.code).checkout.sessions.create({
     mode: 'payment',
     // A pilot session lives 30 minutes (Stripe's minimum), so switching the
-    // pilot off closes the payment window quickly.
-    ...(merchant.code === 'APOLLON_CH' ? { expires_at: Math.floor(Date.now() / 1000) + 30 * 60 + 30 } : {}),
+    // pilot off closes the payment window quickly. A drop-off order's page
+    // closes when its shipping quote expires: no payment on a stale price.
+    expires_at: sessionExpiry(order, merchant.code),
     customer_email: email ?? undefined,
     line_items: [
       {
@@ -447,8 +527,8 @@ export async function applyPaidDigitisationCheckout(
       data: {
         orderId: order.id,
         type: 'PAID',
-        message: merchant.code === 'APOLLON_CH'
-          ? 'Payment received - thank you! Your prepaid Swiss Post label follows shortly.'
+        message: order.deliveryMethod === 'DROP_OFF'
+          ? 'Payment received - thank you! Your prepaid shipping label follows shortly.'
           : 'Payment received - thank you! We are booking the courier pickup.',
         data: { sessionId: session.id, merchant: merchant.code },
       },
@@ -459,21 +539,17 @@ export async function applyPaidDigitisationCheckout(
           orderId: order.id,
           type: 'ON_HOLD',
           customerVisible: false,
-          message: `Paid amount ${session.amount_total} ${session.currency} does not match the order total ${order.totalCents} ${order.currency} - check before booking the pickup.`,
+          message: `Paid amount ${session.amount_total} ${session.currency} does not match the order total ${order.totalCents} ${order.currency} - check before issuing the label.`,
         },
       });
     }
     await queueOrderMail(tx, merchant.code === 'APOLLON_CH' ? 'PILOT_ORDER_CONFIRMED' : 'ORDER_CONFIRMED', { ...order, status: amountMatches ? 'PAID' : 'ON_HOLD' }, order.user);
   });
   if (!amountMatches || !moved) return;
-  if (order.deliveryMethod === 'SWISS_POST_DROPOFF') {
-    // Label from the Swiss Post API when connected; otherwise the lab
-    // attaches it by hand. Never a courier pickup.
-    await createPilotInboundLabel(prisma, order.id).catch((error) => logger.error({ error, order: order.number }, 'Swiss Post label step failed'));
-  } else {
-    // Book the label and the courier right away (the job also runs every 2 minutes).
-    kickShippingBookings(prisma);
-  }
+  // Buy the prepaid label right away (the job also runs every 2 minutes).
+  // Orders placed before drop-off shipping keep their courier booking.
+  if (order.deliveryMethod === 'DROP_OFF') kickDropOffLabels(prisma);
+  else kickShippingBookings(prisma);
 }
 
 // The Swiss pilot's own Stripe webhook (/webhooks/stripe-apollon-ch),
@@ -523,50 +599,52 @@ export const digitisationOrderResolvers = {
         totalCents: prepared.totals.totalCents,
         shippingEstimated: prepared.totals.shippingEstimated,
         lab: prepared.lab ? { code: prepared.lab.code, name: prepared.lab.name, country: prepared.lab.country } : null,
-        pickupDates: prepared.pickupDates,
         policies: prepared.policies,
+        // Estimated import charges per cross-border leg, with who pays them.
+        importCharges: prepared.importCharges,
+        adminTrial: prepared.adminTrial,
       };
     },
 
-    // Live courier rates for the entered addresses. Signed in only: each
-    // call creates EasyPost shipments.
+    // The quoted transport of each leg for the entered addresses: the
+    // route's carrier account and service, the packed parcel and the
+    // declared value. Signed in only: each new quote creates an EasyPost
+    // shipment (no label is bought).
     async digitisationShippingOptions(_: unknown, { input }: any, { prisma, user }: GraphQLContext) {
       requireAuth(user);
       const empty = (problems: string[], mode = 'TEST') => ({ inbound: [], returnOptions: [], problems, mode });
       const prepared = await prepareCheckout(prisma, { ...input, inboundRateId: null, returnRateId: null }, user);
-      if (!prepared.lab) return empty(prepared.problems);
-      let pickup: PostalAddress;
+      const blocking = prepared.problems.filter((problem) => !problem.startsWith('Get the price'));
+      if (!prepared.lab || !prepared.routes.inbound || blocking.length) return empty(blocking.length ? blocking : ['Shipping is not available for your country yet.']);
+      let sender: PostalAddress;
       let ret: PostalAddress | null = null;
       try {
-        pickup = validateAddress(input?.pickupAddress, 'Pickup address');
+        sender = validateAddress(input?.pickupAddress, 'Your address');
         if (prepared.originals === 'RETURN' && input?.returnAddress) ret = validateAddress(input.returnAddress, 'Return address');
       } catch (error) {
         if (error instanceof OrderInputError) return empty([error.message]);
         throw error;
       }
-      if (pickup.country !== prepared.quote.country) return empty(['The pickup address must be in the country you chose for the prices.']);
+      if (sender.country !== prepared.quote.country) return empty(['Your address must be in the country you chose for the prices.']);
+      if (ret && ret.country !== prepared.quote.country) return empty(['The return address must be in the same country.']);
+      if (isCrossBorder(prepared.routes.inbound, prepared.lab) && prepared.declaredValueCents <= 0) return empty(['Enter the value of your recordings: it goes on the customs declaration.']);
       const recent = await prisma.digitisationRateQuote.count({ where: { userId: user.id, createdAt: { gt: new Date(Date.now() - 60 * 60_000) } } });
       if (recent > 300) return empty(['Too many price requests - please try again in an hour.']);
+      const base = { userId: user.id, lab: prepared.lab, currency: prepared.quote.currency, itemCount: prepared.quote.itemCount, media: prepared.media, declaredValueCents: prepared.declaredValueCents, bufferPercent: prepared.bufferPercent };
       try {
-        return await quoteShipping(prisma, {
-          userId: user.id,
-          lab: prepared.lab as any,
-          currency: prepared.quote.currency,
-          itemCount: prepared.quote.itemCount,
-          media: prepared.media,
-          originals: prepared.originals,
-          pickupAddress: pickup,
-          returnAddress: ret,
-          declaredValueCents: input?.insured ? Math.trunc(Number(input?.declaredValueCents ?? 0)) : 0,
-          bufferPercent: prepared.bufferPercent,
-        });
+        const mode = await activeMode(prisma, 'EASYPOST');
+        const inbound = await quoteRoute(prisma, { ...base, route: prepared.routes.inbound, customer: sender });
+        const back = prepared.originals === 'RETURN' && prepared.routes.ret ? await quoteRoute(prisma, { ...base, route: prepared.routes.ret, customer: ret ?? sender }) : null;
+        const problems = [inbound.problem, back?.problem].filter((problem): problem is string => Boolean(problem));
+        const present = (entry: any) => ({ ...entry, dropOffCarrier: entry.dropOff?.carrierName ?? null, dropOffUrl: entry.dropOff?.url ?? null });
+        return { inbound: inbound.quote ? [present(inbound.quote)] : [], returnOptions: back?.quote ? [present(back.quote)] : [], problems, mode };
       } catch (error: any) {
         if (error instanceof ShippingUnavailableError || error instanceof ShippingInputError) {
-          logger.warn({ error: error.message }, 'Courier rates unavailable');
-          return empty(['Courier prices are not available at the moment. Please try again later or contact us.']);
+          logger.warn({ error: error.message }, 'Shipping quote unavailable');
+          return empty(['Shipping prices are not available at the moment. Please try again later or contact us.']);
         }
-        logger.error({ error }, 'Courier rates failed');
-        return empty(['Courier prices could not be loaded. Please try again in a moment.']);
+        logger.error({ error }, 'Shipping quote failed');
+        return empty(['Shipping prices could not be loaded. Please try again in a moment.']);
       }
     },
 
@@ -600,7 +678,7 @@ export const digitisationOrderResolvers = {
       let returnAddress: PostalAddress | null = null;
       let quotedReturn: PostalAddress | null = null;
       try {
-        pickupAddress = validateAddress(input?.pickupAddress, 'Pickup address');
+        pickupAddress = validateAddress(input?.pickupAddress, 'Your address');
         if (String(input?.originals ?? 'RETURN') === 'RETURN') {
           quotedReturn = input?.returnAddress ? validateAddress(input.returnAddress, 'Return address') : null;
           returnAddress = quotedReturn ?? pickupAddress;
@@ -609,19 +687,18 @@ export const digitisationOrderResolvers = {
         if (error instanceof OrderInputError) return badInput(error.message);
         throw error;
       }
-      const prepared = await prepareCheckout(prisma, input, user, { pickup: pickupAddress, ret: quotedReturn });
+      if (pickupAddress.country !== String(input?.country ?? '').toUpperCase()) badInput('Your address must be in the country you chose for the prices.');
+      if (returnAddress && returnAddress.country !== pickupAddress.country) badInput('The return address must be in the same country.');
+      const prepared = await prepareCheckout(prisma, input, user, { sender: pickupAddress, ret: quotedReturn });
       if (prepared.problems.length) badInput(prepared.problems.join(' '));
       const lab = prepared.lab!;
       const merchant = prepared.merchant;
-      if (!prepared.pilot) {
-        if (!prepared.rates.inbound) badInput('Choose a courier for the pickup.');
-        if (prepared.originals === 'RETURN' && !prepared.rates.ret) badInput('Choose a courier for the return of your originals.');
-      }
-      if (pickupAddress.country !== prepared.quote.country) badInput('The pickup address must be in the country you chose for the prices.');
-      if (returnAddress && returnAddress.country !== prepared.quote.country) badInput('The return address must be in the same country as the pickup.');
-      // Drop-off (Swiss pilot) has no pickup day: the order date is kept.
-      const pickupDate = prepared.pilot ? new Date().toISOString().slice(0, 10) : String(input?.pickupDate ?? '');
-      if (!prepared.pilot && !prepared.pickupDates.includes(pickupDate)) badInput('Choose one of the offered pickup days.');
+      if (!prepared.quotes.inbound) badInput('Get the price for shipping to our studio first.');
+      if (prepared.originals === 'RETURN' && !prepared.quotes.ret) badInput('Get the price for the return of your originals first.');
+      const [inboundRow, returnRow] = await Promise.all([
+        prisma.digitisationRateQuote.findUnique({ where: { id: prepared.quotes.inbound!.id } }),
+        prepared.quotes.ret ? prisma.digitisationRateQuote.findUnique({ where: { id: prepared.quotes.ret.id } }) : null,
+      ]);
       // The pilot's Stripe key must belong to Apollon's own account; the
       // account id is written onto the order and never changes.
       let merchantAccountRef: string | null = null;
@@ -642,6 +719,9 @@ export const digitisationOrderResolvers = {
       const allLines = [...prepared.totals.lines, ...prepared.totals.extraLines];
       const account = await prisma.user.findUnique({ where: { id: user.id }, select: { email: true } });
       const order = await prisma.$transaction(async (tx: any) => {
+        if (!(await claimQuotes(tx, [inboundRow!.id, ...(returnRow ? [returnRow.id] : [])]))) {
+          badInput('This shipping price was used for another order - please review the price again.');
+        }
         const [{ nextval }] = await tx.$queryRaw`SELECT nextval('"DigitisationOrder_number_seq"')::int AS nextval`;
         const number = formatOrderNumber(new Date().getUTCFullYear(), Number(nextval));
         const checkout = await tx.checkoutOrder.create({
@@ -671,21 +751,24 @@ export const digitisationOrderResolvers = {
             currency: prepared.totals.currency,
             merchant: merchant.code,
             merchantAccountRef,
-            deliveryMethod: merchant.deliveryMethod,
+            deliveryMethod: NEW_ORDER_DELIVERY,
             originalsChoice: prepared.originals,
             pickupAddress,
             returnAddress: returnAddress ?? undefined,
-            pickupDate,
-            declaredValueCents: Math.trunc(Number(input?.declaredValueCents ?? 0)),
+            pickupDate: null,
+            declaredValueCents: prepared.declaredValueCents,
             insured: input?.insured === true,
             priceVersionId: prepared.priceVersionId,
             quote: {
               ...prepared.quote,
               serviceCents: prepared.totals.serviceCents,
               shippingEstimated: prepared.totals.shippingEstimated,
-              shipping: prepared.pilot
-                ? { provider: 'SWISS_POST', dropOff: true, inbound: prepared.totals.extraLines.find((line) => line.sku === 'SHIPPING_PICKUP') ?? null, return: prepared.totals.extraLines.find((line) => line.sku === 'SHIPPING_RETURN') ?? null }
-                : { inbound: rateSnapshot(prepared.rates.inbound), return: prepared.rates.ret ? rateSnapshot(prepared.rates.ret) : null },
+              shipping: {
+                method: NEW_ORDER_DELIVERY,
+                inbound: routeSnapshot(inboundRow),
+                return: returnRow ? routeSnapshot(returnRow) : null,
+                importCharges: prepared.importCharges,
+              },
             },
             totalCents: prepared.totals.totalCents,
             acceptedPolicies: prepared.policies.filter((doc) => accepted.has(doc.id)).map(({ id, kind, version }) => ({ id, kind, version })),
@@ -695,9 +778,7 @@ export const digitisationOrderResolvers = {
             events: {
               create: [{
                 type: 'CREATED',
-                message: prepared.pilot
-                  ? `Order placed with ${merchant.legalName}: ${prepared.quote.itemCount} item${prepared.quote.itemCount === 1 ? '' : 's'}, sent with a prepaid Swiss Post label.`
-                  : `Order placed: ${prepared.quote.itemCount} item${prepared.quote.itemCount === 1 ? '' : 's'}, pickup on ${new Date(`${pickupDate}T12:00:00Z`).toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' })}.`,
+                message: `Order placed${prepared.pilot ? ` with ${merchant.legalName}` : ''}: ${prepared.quote.itemCount} item${prepared.quote.itemCount === 1 ? '' : 's'}. After payment you get a prepaid ${prepared.quotes.inbound!.label} label to drop the parcel off.`,
                 actorId: user.id,
                 data: { merchant: merchant.code },
               }],
@@ -723,7 +804,8 @@ export const digitisationOrderResolvers = {
       const order = await loadOrder(prisma, number, user);
       if (order.userId !== user.id) badInput('Only the customer can pay this order.');
       if (order.status !== 'PENDING_PAYMENT') badInput('This order is already paid or closed.');
-      const session = await createStripeSession(prisma, order, order.user?.email ?? null);
+      const fresh = await refreshOrderQuotes(prisma, order);
+      const session = await createStripeSession(prisma, fresh, order.user?.email ?? null);
       if (order.checkoutOrderId) await prisma.checkoutOrder.update({ where: { id: order.checkoutOrderId }, data: { stripeCheckoutSessionId: session.id } });
       return { number: order.number, checkoutUrl: session.url };
     },
@@ -756,28 +838,45 @@ export const digitisationOrderResolvers = {
       return presentOrder(order, user);
     },
 
-    async retryDigitisationShipping(_: unknown, { number }: { number: string }, { prisma, user }: GraphQLContext) {
+    // ADMIN: try the label again (after a failure or hold). For a drop-off
+    // order held because the carrier price went up, approvedCostCents (in
+    // the carrier's currency) accepts the new price: the lab pays the
+    // difference, the customer is never charged more.
+    async retryDigitisationShipping(_: unknown, { number, approvedCostCents }: { number: string; approvedCostCents?: number | null }, { prisma, user }: GraphQLContext) {
       requireRole(user, 'ADMIN');
       const order = await loadOrder(prisma, number, user!);
-      if (order.deliveryMethod !== 'COURIER_PICKUP') badInput('Swiss pilot orders have no courier pickup - attach the Swiss Post label instead.');
-      if (!['PAID', 'ON_HOLD'].includes(order.status) || !order.paidAt) badInput('Only a paid order without a booked pickup can be booked again.');
+      const dropOff = order.deliveryMethod === 'DROP_OFF';
+      if (!['PAID', 'ON_HOLD'].includes(order.status) || !order.paidAt) badInput(dropOff ? 'Only a paid order without a label can be retried.' : 'Only a paid order without a booked pickup can be booked again.');
+      if (approvedCostCents != null && (!dropOff || !Number.isInteger(approvedCostCents) || approvedCostCents <= 0)) badInput('An approved cost is a positive amount in cents, for drop-off orders.');
       await prisma.$transaction(async (tx: any) => {
+        if (approvedCostCents) await tx.digitisationShipment.updateMany({ where: { orderId: order.id, direction: 'INBOUND', status: 'CREATED' }, data: { approvedCostCents } });
         await tx.digitisationOrder.update({ where: { id: order.id }, data: { status: 'PAID', shippingAttempts: 0, shippingRetryAt: null, shippingError: null } });
-        await tx.orderEvent.create({ data: { orderId: order.id, type: 'SHIPPING_RETRY', customerVisible: false, actorId: user!.id, message: 'Pickup booking restarted by an admin.' } });
+        await tx.orderEvent.create({
+          data: {
+            orderId: order.id,
+            type: 'SHIPPING_RETRY',
+            customerVisible: false,
+            actorId: user!.id,
+            message: dropOff ? `Label purchase restarted by an admin${approvedCostCents ? ` (approved carrier cost up to ${approvedCostCents} cents, paid by the lab)` : ''}.` : 'Pickup booking restarted by an admin.',
+          },
+        });
       });
-      await runShippingBookings(prisma);
+      if (dropOff) await runDropOffLabels(prisma);
+      else await runShippingBookings(prisma);
       return presentOrder(await loadOrder(prisma, number, user!), user!);
     },
 
-    async buyDigitisationReturnLabel(_: unknown, { number }: { number: string }, { prisma, user }: GraphQLContext) {
+    async buyDigitisationReturnLabel(_: unknown, { number, approvedCostCents }: { number: string; approvedCostCents?: number | null }, { prisma, user }: GraphQLContext) {
       requireRole(user, 'ADMIN');
       const order = await loadOrder(prisma, number, user!);
       const lab = await prisma.digitisationLab.findUnique({ where: { code: order.labCode } });
       if (!lab) badInput('The lab of this order no longer exists.');
       try {
-        await buyReturnLabel(prisma, order, lab, user!.id);
+        if (order.deliveryMethod === 'DROP_OFF') await issueReturnLabel(prisma, order, lab as any, user!.id, { approvedCostCents: approvedCostCents ?? null });
+        else await buyReturnLabel(prisma, order, lab, user!.id);
       } catch (error: any) {
         if (error instanceof ShippingInputError || error instanceof ShippingUnavailableError) badInput(error.message);
+        if (error instanceof LabelTermsError) badInput(`${error.message} Nothing was bought. To accept the new price (paid by the lab), try again with an approved cost.`);
         logger.error({ error, order: order.number }, 'Return label purchase failed');
         badInput(`The return label could not be bought: ${error?.message ?? 'unknown error'}`);
       }
@@ -789,7 +888,7 @@ export const digitisationOrderResolvers = {
       const order = await loadOrder(prisma, number, user);
       const isAdmin = user.role === 'ADMIN';
       if (!customerCanCancel(order.status) && !(isAdmin && order.status === 'ON_HOLD')) {
-        badInput('The courier is already booked - please contact us through support to change this order.');
+        badInput('Your shipping label has been issued - please contact us through support to change this order.');
       }
       const note = reason ? String(reason).trim().slice(0, 500) : '';
 

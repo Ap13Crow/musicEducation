@@ -1,8 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server';
 
 // Same-origin proxy for apps/api's /digitisation/* file routes: published
-// policy PDFs, Swiss Post label PDFs and the ZIP of an order's recordings.
-// The label and ZIP routes check their own signed ?t= link; the body is
+// policy PDFs and the ZIP of an order's recordings. The ZIP route checks
+// its own signed ?t= link; the body is
 // streamed through (a ZIP can be several GB).
 const GRAPHQL_UPSTREAM =
   process.env.GRAPHQL_SERVER_URL ?? process.env.INTERNAL_GRAPHQL_URL ?? 'http://api:4000/graphql';

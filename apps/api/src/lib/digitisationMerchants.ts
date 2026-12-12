@@ -37,11 +37,13 @@ export type Merchant = {
   // Documents shown at checkout, and the ones that must be accepted.
   policyKinds: string[];
   requiredPolicyKinds: string[];
-  // Courier pickup (EasyPost) or Swiss Post drop-off with a prepaid label.
-  deliveryMethod: DeliveryMethod;
 };
 
-export type DeliveryMethod = 'COURIER_PICKUP' | 'SWISS_POST_DROPOFF';
+// Every new order ships with a prepaid drop-off label on its route
+// (lib/digitisationRoutes.ts), whoever sells it. COURIER_PICKUP is only on
+// orders placed before.
+export type DeliveryMethod = 'COURIER_PICKUP' | 'DROP_OFF';
+export const NEW_ORDER_DELIVERY: DeliveryMethod = 'DROP_OFF';
 
 export const MERCHANTS: Record<MerchantCode, Merchant> = {
   LLC: {
@@ -55,7 +57,6 @@ export const MERCHANTS: Record<MerchantCode, Merchant> = {
     termsKind: 'DIGITISATION_TERMS',
     policyKinds: ['DIGITISATION_TERMS', 'PRICE_POLICY', 'USAGE_STORAGE_POLICY', 'PACKING_GUIDE', 'CUSTOMS_NOTICE', 'ORIGINALS_POLICY'],
     requiredPolicyKinds: ['DIGITISATION_TERMS', 'USAGE_STORAGE_POLICY'],
-    deliveryMethod: 'COURIER_PICKUP',
   },
   APOLLON_CH: {
     code: 'APOLLON_CH',
@@ -68,7 +69,6 @@ export const MERCHANTS: Record<MerchantCode, Merchant> = {
     termsKind: 'CH_PILOT_TERMS',
     policyKinds: ['CH_PILOT_TERMS', 'USAGE_STORAGE_POLICY', 'PACKING_GUIDE', 'ORIGINALS_POLICY'],
     requiredPolicyKinds: ['CH_PILOT_TERMS', 'USAGE_STORAGE_POLICY'],
-    deliveryMethod: 'SWISS_POST_DROPOFF',
   },
 };
 
@@ -87,8 +87,6 @@ export function merchantOf(value: unknown): Merchant {
 // under Apollon Care AG. Anything else (absent, "false") keeps them closed:
 // no Swiss checkout, no Swiss payment. This is also the rollback switch.
 export const CH_PILOT_SETTING = 'digitisation.chPilot.enabled';
-// AdminSetting JSON: the Swiss Post prices and services of the pilot.
-export const CH_PILOT_SHIPPING_SETTING = 'digitisation.chPilot.shipping';
 export const PILOT_COUNTRY = 'CH';
 export const PILOT_CURRENCY = 'CHF';
 
@@ -107,44 +105,6 @@ export function merchantForNewOrder(country: string, currency: string, pilotEnab
   if (!pilotEnabled) return { merchant: null, problem: 'Orders from Switzerland are not open yet.' };
   if (currency !== PILOT_CURRENCY) return { merchant: null, problem: 'Swiss orders are paid in CHF.' };
   return { merchant: MERCHANTS.APOLLON_CH, problem: null };
-}
-
-export type PilotShipping = {
-  inboundCents: number;
-  returnCents: number;
-  inboundService: string;
-  returnService: string;
-};
-
-// Placeholder prices until the Swiss Post contract prices are entered in
-// AdminSetting "digitisation.chPilot.shipping".
-export const DEFAULT_PILOT_SHIPPING: PilotShipping = {
-  inboundCents: 1200,
-  returnCents: 1200,
-  inboundService: 'PostPac Priority',
-  returnService: 'PostPac Priority',
-};
-
-export function parsePilotShipping(value: string | null | undefined): PilotShipping {
-  let parsed: any = null;
-  try {
-    parsed = value ? JSON.parse(value) : null;
-  } catch {
-    parsed = null;
-  }
-  const cents = (raw: unknown, fallback: number) => (Number.isInteger(raw) && (raw as number) >= 0 && (raw as number) <= 100_000 ? (raw as number) : fallback);
-  const name = (raw: unknown, fallback: string) => (typeof raw === 'string' && raw.trim() ? raw.trim().slice(0, 80) : fallback);
-  return {
-    inboundCents: cents(parsed?.inboundCents, DEFAULT_PILOT_SHIPPING.inboundCents),
-    returnCents: cents(parsed?.returnCents, DEFAULT_PILOT_SHIPPING.returnCents),
-    inboundService: name(parsed?.inboundService, DEFAULT_PILOT_SHIPPING.inboundService),
-    returnService: name(parsed?.returnService, DEFAULT_PILOT_SHIPPING.returnService),
-  };
-}
-
-export async function pilotShipping(prisma: SettingsDb): Promise<PilotShipping> {
-  const row = await prisma.adminSetting.findUnique({ where: { key: CH_PILOT_SHIPPING_SETTING } });
-  return parsePilotShipping(row?.value);
 }
 
 // ── Stripe per merchant ─────────────────────────────────────────────────────
@@ -223,7 +183,7 @@ export function clearMerchantAccountCache() {
 
 // What the order page and checkout show: the storefront, the legal seller
 // and the version of the seller's terms that applies.
-export function sellerInfo(merchant: Merchant, policies: Array<{ id: string; kind: string; version: number; title?: string | null }>) {
+export function sellerInfo(merchant: Merchant, policies: Array<{ id: string; kind: string; version: number; title?: string | null }>, deliveryMethod: string = NEW_ORDER_DELIVERY) {
   const terms = policies.find((doc) => doc.kind === merchant.termsKind) ?? null;
   return {
     code: merchant.code,
@@ -231,7 +191,7 @@ export function sellerInfo(merchant: Merchant, policies: Array<{ id: string; kin
     legalName: merchant.legalName,
     country: merchant.country,
     sellerLine: merchant.sellerLine,
-    deliveryMethod: merchant.deliveryMethod,
+    deliveryMethod,
     policyKind: merchant.termsKind,
     policyId: terms?.id ?? null,
     policyVersion: terms?.version ?? null,

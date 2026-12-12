@@ -19,7 +19,7 @@ const GET = gql`
   }
 `;
 
-const FILTERS = ['', 'PENDING_PAYMENT', 'PAID', 'ON_HOLD', 'PICKUP_BOOKED', 'IN_TRANSIT', 'RECEIVED', 'IN_PROGRESS', 'FILES_READY', 'RETURN_SHIPPED', 'COMPLETED', 'CANCELLED', 'REFUNDED'];
+const FILTERS = ['', 'PENDING_PAYMENT', 'PAID', 'ON_HOLD', 'LABEL_READY', 'PICKUP_BOOKED', 'IN_TRANSIT', 'RECEIVED', 'IN_PROGRESS', 'FILES_READY', 'RETURN_SHIPPED', 'COMPLETED', 'CANCELLED', 'REFUNDED'];
 
 export function OrdersSection() {
   const [status, setStatus] = useState('');
@@ -54,7 +54,7 @@ export function OrdersSection() {
                 <td className="pr-3">{order.customer?.name ?? order.customer?.email}<span className="block text-xs text-gray-500">{order.customer?.email}</span></td>
                 <td className="pr-3"><span className={`rounded-full px-2 py-0.5 text-xs font-medium ${order.status === 'ON_HOLD' ? 'bg-amber-100 text-amber-900' : order.status === 'PAID' ? 'bg-green-50 text-green-800' : 'bg-gray-100 text-gray-700'}`}>{order.statusLabel}</span>{order.shippingError && <span className="mt-1 block text-xs text-red-700" title={order.shippingError}>Pickup booking failed ({order.shippingAttempts}×)</span>}</td>
                 <td className="pr-3 tabular-nums">{order.itemCount}</td>
-                <td className="pr-3">{order.pickupDate}</td>
+                <td className="pr-3">{order.pickupDate ?? 'drop-off'}</td>
                 <td className="text-right tabular-nums">{formatMoney(order.totalCents, order.currency)}</td>
               </tr>
             ))}

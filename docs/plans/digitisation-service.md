@@ -16,6 +16,7 @@ How it works:
 - **Local currency per country:** USD (US), EUR (FR, DE), GBP (UK), CHF (CH). Fixed price lists, no live FX.
 - Public release uses the **same rights grant as teacher uploads**: unlimited use for mymusic.coach, and the customer chooses keep-copyright or public domain.
 - Shipping: **EasyPost + DHL Express**, with live quotes, automatic pickup booking, labels, customs papers and tracking webhooks. US domestic shipments use UPS/USPS through EasyPost.
+  - **Superseded 2026-12-12:** no pickups any more - prepaid drop-off labels per route (see "Drop-off shipping"). Pickup steps in the slice descriptions below apply only to orders placed before.
 - Pricing: **premium craft** positioning.
 - Delivery: private Library folder **plus** a ZIP download (FLAC/WAV + MP3), an optional **USB stick** and optional **audio CD copies**.
 - Storage: **free for the life of the account**.
@@ -24,14 +25,14 @@ How it works:
 
 **Scope.** Only **new Swiss orders (country CH, currency CHF)**. For those, **Apollon Care AG** is the contracting seller and lab operator, and mymusic.coach remains the storefront. Nothing else changes:
 - The Texas LLC keeps every other order, product and payment flow, including every order that exists today.
-- France, Germany, the UK and the US are out of scope. They keep the LLC and the EasyPost courier flow as before.
+- France, Germany, the UK and the US are out of scope for the seller change: they keep the LLC. Shipping for every market changed afterwards to drop-off labels (see "Drop-off shipping" below).
 
 ### Seller per order (merchant)
 - `DigitisationOrder.merchant` is either `LLC` (the default; every existing order is backfilled by 066) or `APOLLON_CH`.
 - `merchantAccountRef` holds Apollon's Stripe account id (`acct_…`). It is required for `APOLLON_CH`, enforced by a check constraint.
-- `deliveryMethod` is `COURIER_PICKUP` or `SWISS_POST_DROPOFF`.
+- `deliveryMethod` is `DROP_OFF` for every new order (any seller) and `COURIER_PICKUP` on orders placed before drop-off shipping.
 - All three are written when the order is created. A database trigger refuses any later change, so checkout, webhook, reconcile and every refund of an order always use the account that took its money.
-- Definitions live in `apps/api/src/lib/digitisationMerchants.ts`: legal name, Stripe env names, terms kind, required documents and delivery method.
+- Definitions live in `apps/api/src/lib/digitisationMerchants.ts`: legal name, Stripe env names, terms kind and required documents.
 - **Routing** (`merchantForNewOrder`):
   - CH + CHF with the pilot on → `APOLLON_CH`.
   - CH with the pilot off → refused ("Orders from Switzerland are not open yet"), admins included. Swiss orders never fall back to the LLC.
@@ -51,7 +52,8 @@ How it works:
   - pilot sessions expire after 30 minutes (Stripe's minimum), so the payment window closes quickly;
   - a payment that still arrives for a pending pilot order is **refunded in full** on Apollon's account, and the order becomes REFUNDED;
   - existing Swiss orders keep their seller. Their lab work, cancellations and refunds continue on Apollon's account.
-- `digitisationChPilotStatus` (admin) shows the switch, the Stripe configuration, the key mode, account verification, the webhook, the Swiss Post API and `pickupEnabled: false`.
+- `digitisationChPilotStatus` (admin) shows the switch, the Stripe configuration, the key mode, account verification, the webhook, whether the CH → CH routes are on, and `pickupEnabled: false`.
+- Swiss checkout needs both switches: the pilot (seller) and the CH routes (shipping, below).
 
 ### Payments (Apollon's separate Stripe account)
 - The shared `STRIPE_SECRET_KEY` and `STRIPE_WEBHOOK_SECRET` are untouched. The pilot uses its own `STRIPE_APOLLON_CH_*` values, and a pilot key equal to the shared key counts as "not configured".
@@ -69,18 +71,8 @@ How it works:
 - **Reconcile** (`reconcileDigitisationPayment`) asks the account of the order the session was created for.
 - **Refunds** always use the order's merchant: customer cancellation, a late payment after cancellation, a payment during a closed pilot, and support refunds.
 
-### Shipping in the pilot (Swiss Post, `apps/api/src/lib/swissPostPilot.ts`)
-- **Inbound.** The customer receives a **prepaid, tracked Swiss Post label** and drops the parcel at a post office.
-  - The order goes PAID → **LABEL_READY**, with a "label ready" e-mail.
-  - It is **never** PICKUP_BOOKED: pickup stays off until such a service is confirmed by the carrier.
-- **Return.** A tracked Swiss Post parcel, **only when the customer chose RETURN**. A return label is refused for DONATE and DISPOSE, and those orders end with `completeDigitisationOrder`.
-- **Prices.** Pilot orders use fixed Swiss Post prices from AdminSetting `digitisation.chPilot.shipping`, as JSON `{ inboundCents, returnCents, inboundService, returnService }`. Until it is set, the placeholders are CHF 12.00 each way, PostPac Priority.
-- **Labels during the pilot (no API keys):**
-  - An admin attaches the label with `attachDigitisationLabel(number, { direction, trackingCode, service, labelFileUrl })`. The PDF comes from upload purpose `SHIPPING_LABEL`; the order page serves it through a signed link.
-  - The tracking number is validated: 18 digits, or an S10 number ending in CH.
-  - Scans (in transit, delivered, exception) are entered with `recordDigitisationShipmentScan`. They move the order IN_TRANSIT → RECEIVED and RETURN_SHIPPED → COMPLETED; an exception opens a support ticket.
-- **Swiss Post API.** `swissPostProvider` is the seam for it (label creation after payment, tracking poll every 30 minutes). It reports "not configured" until a client is written against Swiss Post's API with Apollon's credentials.
-- **EasyPost is unchanged outside the pilot.** The booking job, the return-label purchase, retry and the EasyPost webhook ignore or refuse `SWISS_POST_DROPOFF` orders and `SWISS_POST` shipments.
+### Shipping in the pilot
+Swiss orders ship like every other new order: a quoted, prepaid drop-off label on the CH → CH route, bought on Apollon's carrier account (see "Drop-off shipping"). The earlier manual Swiss Post label step (admin-attached PDF, fixed prices in `digitisation.chPilot.shipping`) is removed; it was never deployed.
 
 ### Lab workflow (slice 5, minimal server side, admin, any order)
 - `receiveDigitisationParcel(number, itemCount, note)` checks the parcel in: the item count (a difference is told to the customer), an internal condition note, status RECEIVED and the "parcel received" e-mail.
@@ -100,19 +92,63 @@ How it works:
 | `STRIPE_APOLLON_CH_ACCOUNT_ID` | same | Apollon's Stripe account id (`acct_…`); the key must belong to it. |
 | `STRIPE_APOLLON_CH_WEBHOOK_SECRET` | same | Signing secret of an endpoint in **Apollon's** Stripe account: URL `https://mymusic.coach/api/webhooks/stripe-apollon-ch`, event `checkout.session.completed`. |
 | Stripe account settings | Apollon's Stripe dashboard | CHF enabled; statement descriptor and public business name (e.g. "Apollon Care AG / mymusic.coach"); Swiss VAT number if applicable. |
-| `digitisation.chPilot.shipping` | AdminSetting (JSON) | Swiss Post contract prices (rappen) and product names for inbound and return, e.g. `{"inboundCents":1050,"returnCents":1050,"inboundService":"PostPac Priority","returnService":"PostPac Priority Signature"}`. |
 | CH lab | Admin > Digitisation > Labs | `enabled`; Apollon Care AG legal name, lab street, postal code, city, phone and e-mail (receiving address on the labels). |
 | `CH_PILOT_TERMS` | Admin > Digitisation > Documents | Apollon Care AG's contract terms (seller, liability, withdrawal, storage, originals), after legal review. Publish it and check `USAGE_STORAGE_POLICY`. |
-| Swiss Post (later) | — | Customer number / franking licence for prepaid labels, and Swiss Post Digital Commerce API (barcode/label and tracking) credentials. These are needed to replace the manual label step. Pickup ("Abholung") only once Swiss Post confirms the service; it stays off until then. |
+| CH → CH carrier | see "Drop-off shipping" | The carrier account and service of the CH routes. |
 
 ### Tested (no live secrets, charges, labels or bookings)
-- `apps/api/src/__tests__/digitisationChPilot.test.ts` (pure): routing, keys, session checks, Swiss Post numbers, drop-off totals, signed links, ZIP structure and CRC, e-mail footer.
-- `apps/api/src/__tests__/digitisationChPilot.db.test.ts`: against PostgreSQL with every migration, Stripe and Swiss Post as fakes, and webhooks carrying real Stripe signatures. It runs only with `TEST_DATABASE_URL`.
+- `apps/api/src/__tests__/digitisationChPilot.test.ts` (pure): routing, keys, session checks, drop-off totals, signed links, ZIP structure and CRC, e-mail footer.
+- `apps/api/src/__tests__/digitisationChPilot.db.test.ts`: against PostgreSQL with every migration, Stripe and EasyPost as fakes, and webhooks carrying real Stripe and EasyPost signatures. It runs only with `TEST_DATABASE_URL`.
 - Recipe:
   1. Start `postgres:17.10-alpine3.23`.
   2. Apply `deploy/database/identity/*.sql` in kustomization order.
   3. Run the API builder image with `openssl` installed and `TEST_DATABASE_URL` set, then `npx jest digitisationChPilot`.
 
+
+## Drop-off shipping (all new orders) — decided 2026-12-12
+
+**No pickup.** New orders get no pickup day, no pickup booking, no pickup fee and no pickup e-mail. After verified payment the customer gets a **prepaid label**, prints it, sticks it on the box and hands the parcel in at an eligible carrier location. Orders placed before (`deliveryMethod = COURIER_PICKUP`) keep their courier flow unchanged (`lib/digitisationShippingService.ts`); the merchant/payment set-up is unchanged.
+
+### Routes (`DigitisationRoute`, migration 067, `lib/digitisationRoutes.ts`)
+- One row per **market** (customer country) and **direction**: `INBOUND` customer → lab, `RETURN` lab → customer. Seeded **off**: CH ↔ CH lab, US ↔ US lab, DE/FR/GB ↔ CH lab.
+- Each route names: `provider` (EASYPOST; a direct UPS adapter only where EasyPost cannot rate *and* buy the exact Swiss-billed import service, not built), `carrierAccountIds` (EasyPost `carrier_accounts` filter), the exact `carrier` + `service`, `rateCurrency` (what the account bills in), `providerOptions` (e.g. `{"incoterm":"DAP"}`), and for inbound the drop-off finder link (`dropOff.url`, `{postalCode}` / `{country}` / `{city}` placeholders).
+- Cross-border routes also need the **confirmed customs procedure** and **who pays import charges** (`CUSTOMER_AT_CHECKOUT`, `CUSTOMER_ON_DELIVERY`, `LAB`) plus an estimate (`{ taxPercent, dutyPercent, brokerageCents, currency }`) before they can be switched on. Swiss guidance: temporary importation / inward processing (https://www.bazg.admin.ch/en/inward-processing-traffic-temporary-importation).
+- **Go-live gate.** `setDigitisationRouteEnabled(on)` is refused while `routeBlockers` lists anything. Checks are recorded with `recordDigitisationRouteCheck`; the outcome is computed from the evidence, and only `mode: LIVE` counts:
+  - `RATE` — the account's price for a real parcel, **in the expected currency**, within 1% of the carrier portal;
+  - `LABEL` — a live label printed and scannable;
+  - `DROPOFF` (inbound) — a drop-off point accepted it **and** the carrier scanned it;
+  - `INVOICE` — final invoice vs quote (reported, not required to open).
+- Changing account, service, currency, options or lab **switches the route off and clears its checks** (they prove one configuration). A failed required check switches it off. Everything is audited (`digitisation.routes`).
+- **Rollback:** `setDigitisationRouteEnabled(market, direction, false)` — new checkouts stop at once; orders already paid still get their quoted label. Admin UI: Admin → Digitisation → Shipping routes.
+- Admins may try a configured route that is not on yet only while EasyPost runs on the **TEST** key (checkout shows "Admin test").
+
+### Quote before charging (`lib/digitisationDropOff.ts quoteRoute`)
+- Inputs: the packed box (lab parcel presets: dimensions and weight), the real customer and lab addresses, the declared value (required for cross-border: it goes on the customs declaration), the route's account and service.
+- Saved as `DigitisationRateQuote`: provider, route, carrier account, service, EasyPost shipment/rate id, carrier amount + currency (`rawCents`/`rawCurrency`), checkout amount + currency (converted, +shipping buffer), parcel, drop-off info and expiry (2 h).
+- Only the exact route service on a route account is used; other rates (even cheaper carriers) are ignored. A rate in another currency than the route's is refused.
+- Inbound and return are separate checkout lines (`SHIPPING_INBOUND`, `SHIPPING_RETURN`); import charges are separate lines (`IMPORT_CHARGES`, `IMPORT_CHARGES_RETURN`) when the customer pays them at checkout, or shown as "not included" when paid on delivery.
+- **Requote:** the order is refused if address, parcel, declared value, currency, route account or service changed since the quote, or if fewer than 31 minutes are left. A quote serves one order only (`usedAt`): its EasyPost shipment can be bought once. The Stripe session closes when the quote expires (pilot: 30 minutes). A later "Pay now" requotes the same service; if it now costs more than the order says, payment is refused and the customer orders again.
+
+### After payment: one label (`issueInboundLabel`, job `runDropOffLabels` every 2 minutes and right after payment)
+- Orders are leased per attempt (no double purchase across pods); the label is bought on the **quoted EasyPost shipment**.
+- `purchaseRequestedAt` is written before buying. After a timeout the next attempt **looks the shipment up first**; EasyPost also refuses a second purchase of the same shipment.
+- **Agreed terms:** same carrier, service and account, same currency, price ≤ quote (or an admin-approved higher cost). A stale quote is re-rated first. Otherwise the order goes **ON_HOLD** with a ticket ("you will not be charged anything more"); no other carrier is substituted. Admin: `retryDigitisationShipping(number, approvedCostCents)` — the lab pays the difference.
+- The order page shows the printable label, tracking, the drop-off finder and the customs forms EasyPost returns (e.g. commercial invoice). Status **LABEL_READY** until the first carrier scan (EasyPost `pre_transit` keeps it there), then IN_TRANSIT → RECEIVED.
+- **Return:** `buyDigitisationReturnLabel(number, approvedCostCents)` buys lab → customer separately when the originals are ready, only for `originalsChoice = RETURN`, on the quoted service and account, under the same price rule.
+
+### Settings to supply per route (none are in the repository)
+| Route | Account (EasyPost `ca_…`) | Service | Currency | Drop-off finder | Customs / import |
+|---|---|---|---|---|---|
+| CH → CH lab, CH lab → CH | Apollon Care AG's carrier account connected in EasyPost (Swiss Post, if EasyPost supports it for this contract; otherwise the carrier Apollon contracts) | exact EasyPost service name | CHF | the carrier's location finder | — |
+| US → US lab, US lab → US | the LLC's existing EasyPost account (e.g. USPS) | e.g. `GroundAdvantage` | USD | e.g. USPS locations | — (US lab must be open) |
+| DE → CH lab, CH lab → DE | Swiss-billed import account (e.g. UPS / DHL Express import via EasyPost) | exact service | CHF (or the account's) | carrier finder | procedure, payer, estimate |
+| FR → CH lab, CH lab → FR | as DE | | | | procedure, payer, estimate |
+| GB → CH lab, CH lab → GB | as DE | | | | procedure, payer, estimate |
+
+Plus: the EasyPost LIVE key (Admin → API keys) and webhook; the lab parcel presets (box sizes and weights) and lab addresses.
+
+### Status of the five routes (draft PR, 2026-12-12)
+All five are **off** and unverified. Covered with fixtures only (fake EasyPost, fake Stripe, real database): CH → CH and US → US end to end, DE → CH with customs forms and import charges; FR/GB stay closed. Per route, still to do live with separate authorization: account rate vs carrier portal, correct checkout amount, printable label, drop-off scan, final invoice.
 
 ## What exists and will be reused
 - **Library items:** `LibraryItem` with `source: UPLOAD` and `uploadedById`; content-addressed Garage store `storeLibraryObject` (`apps/api/src/lib/libraryMediaStore.ts`).
@@ -168,7 +204,7 @@ What every item includes:
 
 Rules:
 - Volume discount on service lines: −10% from 10 items, −15% from 25 items, −20% from 50 items.
-- Shipping is a pass-through of the live DHL/UPS rate plus a 5% buffer for fuel surcharges and rate drift. It is shown separately for pickup and return.
+- Shipping is a pass-through of the quoted carrier rate on the market's route plus a 5% buffer for fuel surcharges and rate drift. It is shown separately for the label to the lab and the return; estimated import charges are separate lines.
 - Optional insurance is based on the declared value (EasyPost insurance). The terms say plainly that sentimental value can't be insured.
 - **Donate/dispose** removes the return shipment.
 - Prices live in a DB table so the admin can change them without a deploy. The quote is computed on the server and snapshotted onto the order, like `lib/pricing.ts`.

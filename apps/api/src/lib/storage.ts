@@ -106,7 +106,6 @@ export type UploadPurpose =
   | 'COURSE_LESSON_AUDIO'
   | 'LIBRARY_RECORDING'
   | 'POLICY_DOCUMENT'
-  | 'SHIPPING_LABEL'
   | 'SUPPORT_ATTACHMENT';
 
 // Matches the instrument/style/level vocabulary elsewhere in the codebase:
@@ -141,10 +140,6 @@ const PURPOSES: Record<UploadPurpose, { prefix: string; allowedContentTypes: str
   // ADMIN: a PDF version of a digitisation policy document (resolvers/
   // digitisationAdmin.ts savePolicyDraft moves it into the Library store).
   POLICY_DOCUMENT: { prefix: 'policy-documents', allowedContentTypes: ['application/pdf'] },
-  // ADMIN: a Swiss Post label PDF for a Swiss pilot order (resolvers/
-  // digitisationLab.ts attachDigitisationLabel moves it into the Library
-  // store, served only signed).
-  SHIPPING_LABEL: { prefix: 'shipping-labels', allowedContentTypes: ['application/pdf'] },
   // A photo or PDF attached to a support ticket message (resolvers/
   // support.ts moves it into the Library store, served only signed).
   SUPPORT_ATTACHMENT: {

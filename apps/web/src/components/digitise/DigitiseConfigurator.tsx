@@ -97,8 +97,8 @@ const FAQ = [
     a: 'Only you. They are stored privately in your Library account, like a personal folder. You can download them, and later ask us to share a recording publicly if its copyright allows.',
   },
   {
-    q: 'How does the pickup work?',
-    a: 'At checkout you choose a courier service and a pickup day. The courier collects the parcel at your door and brings it to our studio; you pay the shipping at cost.',
+    q: 'How do I send my recordings?',
+    a: 'At checkout we quote the carrier price for your parcel. After payment you get a prepaid label: print it, stick it on the box and hand the parcel in at a drop-off point near you. You pay the shipping at cost; parcels from abroad also carry the customs papers we prepare for you.',
   },
   {
     q: 'What do I get?',
@@ -425,7 +425,7 @@ export function DigitiseConfigurator({ embedded = false }: { embedded?: boolean 
                       </p>
                     )}
                     <p className="text-xs text-muted">
-                      Pickup{draft.originals === 'RETURN' ? ' and return' : ''} shipping is added at checkout from live courier rates.
+                      Shipping to our studio{draft.originals === 'RETURN' ? ' and back' : ''} is quoted at checkout for your address - you drop the parcel off with a prepaid label.
                       {['FR', 'DE', 'GB'].includes(draft.country) && ' When your parcel comes back, your country may charge import VAT on the service value.'}
                     </p>
                   </>

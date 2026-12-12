@@ -1,10 +1,12 @@
 import { PassThrough } from 'node:stream';
 import Stripe from 'stripe';
 
-// Swiss pilot end to end against a real PostgreSQL with every migration
-// applied (docs/plans/digitisation-service.md, "Swiss pilot"). Stripe, Swiss
-// Post and the object store are replaced by fakes; webhook payloads carry
-// real Stripe signatures. Runs only with TEST_DATABASE_URL set, e.g.
+// Swiss pilot and drop-off shipping end to end against a real PostgreSQL
+// with every migration applied (docs/plans/digitisation-service.md, "Swiss
+// pilot" and "Drop-off shipping"). Stripe, EasyPost and the object store are
+// replaced by fakes (fixtures: no live charge, rate or label); webhook
+// payloads carry real Stripe / EasyPost signatures. Runs only with
+// TEST_DATABASE_URL set, e.g.
 //   TEST_DATABASE_URL=postgresql://... npx jest digitisationChPilot.db
 // (see the plan's "Verification" for the scratch-database recipe).
 
@@ -19,6 +21,9 @@ jest.mock('../lib/libraryRecordings', () => {
     ),
   };
 });
+// The label job runs when the test says so (in production right after
+// payment and every 2 minutes).
+jest.mock('../lib/digitisationDropOff', () => ({ ...jest.requireActual('../lib/digitisationDropOff'), kickDropOffLabels: jest.fn() }));
 jest.mock('../lib/libraryMediaStore', () => {
   const actual = jest.requireActual('../lib/libraryMediaStore');
   return { ...actual, libraryMediaStoreConfigured: () => true, deleteStoredUpload: async () => undefined };
@@ -27,17 +32,16 @@ jest.mock('../lib/libraryMediaStore', () => {
 import { PrismaClient } from '@my-music-coach/database';
 import { digitisationOrderResolvers, handleDigitisationMerchantWebhook, stripeProvider } from '../resolvers/digitisationOrders';
 import { digitisationLabResolvers } from '../resolvers/digitisationLab';
+import { digitisationRouteResolvers } from '../resolvers/digitisationRoutes';
 import { supportResolvers } from '../resolvers/support';
 import { handleStripeWebhook } from '../resolvers/payments';
 import { merchantStripeProvider, CH_PILOT_SETTING, clearMerchantAccountCache } from '../lib/digitisationMerchants';
-import { swissPostProvider, labelStore, attachSwissPostLabel, applySwissPostScan } from '../lib/swissPostPilot';
-import { runShippingBookings, quoteHash, easypostProvider } from '../lib/digitisationShippingService';
+import { runShippingBookings, easypostProvider, handleEasyPostWebhook } from '../lib/digitisationShippingService';
+import { runDropOffLabels } from '../lib/digitisationDropOff';
+import { EasyPostError, signEasyPostBody } from '../lib/shipping/easypost';
+import { fxTable } from '../lib/fxRates';
 import { orderZipEntries, zipObjectSource, streamOrderZip } from '../lib/digitisationZip';
 import { canViewItem, itemMediaUrl, mediaRequestAllowed, visibleItemWhere } from '../lib/libraryVisibility';
-import { verifyLinkToken } from '../lib/signedLinks';
-import { currentPriceList } from '../resolvers/digitisation';
-import { computeQuote } from '../lib/digitisationPricing';
-import { pickupDates, validateAddress } from '../lib/digitisationOrders';
 
 const DB = process.env.TEST_DATABASE_URL;
 const suite = DB ? describe : describe.skip;
@@ -45,6 +49,83 @@ const suite = DB ? describe : describe.skip;
 const APOLLON_ACCOUNT = 'acct_apollon_test';
 const SECRETS = { llc: 'whsec_llc_test', apollon: 'whsec_apollon_test' };
 const signer = new Stripe('sk_test_signer');
+const EP_WEBHOOK_SECRET = 'ep_whsec_test';
+
+// EasyPost, as far as the drop-off flow uses it: shipments with one rate per
+// configured carrier account (plus a cheaper decoy carrier that must never
+// be used), re-rating at the current price, buying once per shipment.
+type Price = { cents: number; currency: string; account: string } | null;
+function fakeEasyPost() {
+  const prices: Record<string, Price> = {
+    'SwissPost:PostPacPriority': { cents: 1050, currency: 'CHF', account: 'ca_swisspost_apollon' },
+    'USPS:GroundAdvantage': { cents: 820, currency: 'USD', account: 'ca_usps_llc' },
+    'UPS:Standard': { cents: 3200, currency: 'CHF', account: 'ca_ups_apollon' },
+  };
+  const shipments = new Map<string, any>();
+  const calls = { created: [] as any[], buys: [] as string[], reratings: 0 };
+  // timeoutAfterBuy: the label is bought but the answer is lost, and the
+  // carrier cannot be reached right after either.
+  const flags = { timeoutAfterBuy: false, lookupDown: false };
+  let n = 0;
+  const ratesFor = (input: any) => {
+    const list: any[] = [{ id: `rate_decoy_${++n}`, carrier: 'DHLExpress', service: 'ExpressWorldwide', rate: '1.00', currency: 'CHF', delivery_days: 1, carrier_account_id: 'ca_decoy' }];
+    for (const [key, price] of Object.entries(prices)) {
+      if (!price || (input.carrierAccounts?.length && !input.carrierAccounts.includes(price.account))) continue;
+      const [carrier, service] = key.split(':');
+      list.push({ id: `rate_${++n}`, carrier, service, rate: (price.cents / 100).toFixed(2), currency: price.currency, delivery_days: 2, carrier_account_id: price.account });
+    }
+    return list;
+  };
+  const view = (s: any) => ({
+    id: s.id,
+    mode: 'test',
+    rates: s.rates,
+    messages: [],
+    selected_rate: s.bought ?? null,
+    tracking_code: s.bought ? s.tracking : null,
+    postage_label: s.bought ? { label_url: `https://easypost.test/labels/${s.id}.png`, label_pdf_url: `https://easypost.test/labels/${s.id}.pdf` } : null,
+    tracker: s.bought ? { id: `trk_${s.id}`, public_url: `https://track.easypost.test/${s.tracking}` } : null,
+    insurance: null,
+    forms: s.bought && s.input.customs ? [{ form_type: 'commercial_invoice', form_url: `https://easypost.test/forms/${s.id}-ci.pdf` }] : [],
+  });
+  const client = {
+    createShipment: async (input: any) => {
+      const s = { id: `shp_${++n}`, input, rates: ratesFor(input), bought: null as any, tracking: '' };
+      shipments.set(s.id, s);
+      calls.created.push(input);
+      return view(s);
+    },
+    getShipment: async (id: string) => {
+      if (flags.lookupDown) {
+        flags.lookupDown = false;
+        throw new Error('fetch failed');
+      }
+      return view(shipments.get(id));
+    },
+    rerateShipment: async (id: string) => {
+      const s = shipments.get(id);
+      s.rates = ratesFor(s.input);
+      calls.reratings++;
+      return { rates: s.rates };
+    },
+    buyShipment: async (id: string, rateId: string) => {
+      const s = shipments.get(id);
+      if (s.bought) throw new EasyPostError('Postage already exists for this shipment.', 422, 'SHIPMENT.POSTAGE.EXISTS');
+      const rate = s.rates.find((entry: any) => entry.id === rateId);
+      if (!rate) throw new EasyPostError('Rate not found.', 422, 'SHIPMENT.RATE.NOT_FOUND');
+      s.bought = rate;
+      s.tracking = `TRK${++n}`;
+      calls.buys.push(id);
+      if (flags.timeoutAfterBuy) {
+        flags.timeoutAfterBuy = false;
+        flags.lookupDown = true;
+        throw new Error('The operation was aborted due to timeout');
+      }
+      return view(s);
+    },
+  };
+  return { client, prices, shipments, calls, flags };
+}
 
 type Fake = ReturnType<typeof fakeStripe>;
 let sequence = 0;
@@ -82,29 +163,43 @@ function fakeStripe(name: string, accountId: string) {
   };
 }
 
-suite('Swiss pilot (database)', () => {
+suite('Swiss pilot and drop-off shipping (database)', () => {
   let prisma: PrismaClient;
   let llc: Fake;
   let apollon: Fake;
+  const ep = fakeEasyPost();
   const users: Record<string, { id: string; role: string; email: string }> = {};
   const policies: Record<string, string> = {};
   const Q = digitisationOrderResolvers.Query as any;
   const M = digitisationOrderResolvers.Mutation as any;
-  const LQ = digitisationLabResolvers.Query as any;
   const LM = digitisationLabResolvers.Mutation as any;
+  const RQ = digitisationRouteResolvers.Query as any;
+  const RM = digitisationRouteResolvers.Mutation as any;
   const ctx = (who: string) => ({ prisma, user: users[who] } as any);
 
   const chAddress = { name: 'Heidi Muster', street1: 'Bahnhofstrasse 1', postalCode: '8001', city: 'Zürich', country: 'CH', phone: '+41 44 123 45 67' };
   const usAddress = { name: 'Ada Lovelace', street1: '1 Main St', postalCode: '10001', city: 'New York', region: 'NY', country: 'US', phone: '+1 212 555 0100' };
-  const chInput = (originals = 'RETURN') => ({
-    country: 'CH',
-    lines: [{ sku: 'CASSETTE', quantity: 2 }],
-    originals,
-    pickupAddress: chAddress,
-    declaredValueCents: 0,
-    insured: false,
-    acceptedPolicyIds: [policies.CH_PILOT_TERMS, policies.USAGE_STORAGE_POLICY],
-  });
+  const deAddress = { name: 'Clara Schumann', street1: 'Hauptstrasse 1', postalCode: '10115', city: 'Berlin', country: 'DE', phone: '+49 30 1234567' };
+  const chBasket = (originals = 'RETURN') => ({ country: 'CH', lines: [{ sku: 'CASSETTE', quantity: 2 }], originals, declaredValueCents: 0, insured: false });
+  const chInput = (originals = 'RETURN') => ({ ...chBasket(originals), pickupAddress: chAddress, acceptedPolicyIds: [policies.CH_PILOT_TERMS, policies.USAGE_STORAGE_POLICY] });
+
+  // Quotes the order's legs, then places it with those quotes.
+  async function quote(input: any, who = 'customer') {
+    const options = await Q.digitisationShippingOptions(null, { input }, ctx(who));
+    return { options, ids: { inboundRateId: options.inbound[0]?.id ?? null, returnRateId: options.returnOptions[0]?.id ?? null } };
+  }
+  async function place(input: any, who = 'customer') {
+    const { ids } = await quote(input, who);
+    return M.createDigitisationOrder(null, { input: { ...input, ...ids } }, ctx(who));
+  }
+  async function pay(fake: Fake, number: string, secret: string) {
+    const event = paidEvent(fake, sessionOf(fake, number), secret);
+    return secret === SECRETS.llc ? handleStripeWebhook(prisma, event.body, event.signature) : handleDigitisationMerchantWebhook(prisma, event.body, event.signature);
+  }
+  async function track(shipmentId: string, trackingCode: string, status: string, message: string) {
+    const payload = JSON.stringify({ description: 'tracker.updated', result: { object: 'Tracker', shipment_id: shipmentId, tracking_code: trackingCode, status, public_url: `https://track.easypost.test/${trackingCode}`, tracking_details: [{ datetime: new Date().toISOString(), message, tracking_location: { city: 'Zürich', country: 'CH' } }] } });
+    return handleEasyPostWebhook(prisma, Buffer.from(payload), signEasyPostBody(payload, EP_WEBHOOK_SECRET));
+  }
 
   // A paid checkout.session.completed event, signed for the given endpoint.
   function paidEvent(fake: Fake, sessionId: string, secret: string, overrides: { amount?: number; account?: string } = {}) {
@@ -117,8 +212,34 @@ suite('Swiss pilot (database)', () => {
     return { body: Buffer.from(payload), signature: signer.webhooks.generateTestHeaderString({ payload, secret }) };
   }
 
-  const order = (number: string) => prisma.digitisationOrder.findUniqueOrThrow({ where: { number }, include: { events: true, shipments: true } });
+  const order = (number: string) => prisma.digitisationOrder.findUniqueOrThrow({ where: { number }, include: { events: true, shipments: true, lines: true } });
   const sessionOf = (fake: Fake, number: string) => [...fake.sessions.values()].filter((s) => s.metadata.orderNumber === number).pop().id as string;
+  const ago = (minutes: number) => new Date(Date.now() - minutes * 60_000);
+
+  // The operator's live checks, as fixtures: what the evidence of a passed
+  // check looks like. Real live checks are run separately, with approval.
+  async function passChecks(market: string, direction: string, amountCents: number, currency: string) {
+    const at = { market, direction };
+    await RM.recordDigitisationRouteCheck(null, { ...at, check: 'RATE', input: { mode: 'LIVE', amountCents, portalAmountCents: amountCents, currency } }, ctx('admin'));
+    await RM.recordDigitisationRouteCheck(null, { ...at, check: 'LABEL', input: { mode: 'LIVE', trackingCode: `FIXTURE-${market}`, printable: true } }, ctx('admin'));
+    if (direction === 'INBOUND') {
+      await RM.recordDigitisationRouteCheck(null, { ...at, check: 'DROPOFF', input: { mode: 'LIVE', trackingCode: `FIXTURE-${market}`, location: 'Fixture drop-off point', accepted: true, firstScanAt: new Date().toISOString() } }, ctx('admin'));
+    }
+    return RM.setDigitisationRouteEnabled(null, { ...at, enabled: true }, ctx('admin'));
+  }
+  const swissPost = { carrierAccountIds: ['ca_swisspost_apollon'], carrier: 'SwissPost', service: 'PostPacPriority', rateCurrency: 'CHF', dropOff: { carrierName: 'Swiss Post', url: 'https://places.post.ch/?q={postalCode}' } };
+  const usps = { carrierAccountIds: ['ca_usps_llc'], carrier: 'USPS', service: 'GroundAdvantage', rateCurrency: 'USD', dropOff: { carrierName: 'USPS', url: 'https://tools.usps.com/locations/?zip={postalCode}' } };
+  const upsImport = {
+    carrierAccountIds: ['ca_ups_apollon'],
+    carrier: 'UPS',
+    service: 'Standard',
+    rateCurrency: 'CHF',
+    providerOptions: '{"incoterm":"DAP"}',
+    customsProcedure: 'Temporary importation for processing (inward processing), DAP',
+    importChargesPayer: 'CUSTOMER_AT_CHECKOUT',
+    importCharges: '{"taxPercent":8.1,"brokerageCents":1500,"currency":"CHF"}',
+    dropOff: { carrierName: 'UPS', url: 'https://www.ups.com/dropoff/?loc=en_DE&postal={postalCode}' },
+  };
 
   beforeAll(async () => {
     Object.assign(process.env, {
@@ -129,16 +250,19 @@ suite('Swiss pilot (database)', () => {
       STRIPE_APOLLON_CH_SECRET_KEY: 'sk_test_apollon',
       STRIPE_APOLLON_CH_WEBHOOK_SECRET: SECRETS.apollon,
       STRIPE_APOLLON_CH_ACCOUNT_ID: APOLLON_ACCOUNT,
+      EASYPOST_TEST_API_KEY: 'EZTK_fixture',
+      EASYPOST_WEBHOOK_SECRET: EP_WEBHOOK_SECRET,
     });
+    // Fixed exchange rates (the fallback table), no network.
+    await fxTable((async () => {
+      throw new Error('offline');
+    }) as any);
     prisma = new PrismaClient({ datasources: { db: { url: DB } } });
     llc = fakeStripe('llc', 'acct_llc');
     apollon = fakeStripe('apollon', APOLLON_ACCOUNT);
     stripeProvider.get = () => llc as any;
     merchantStripeProvider.get = (code: string) => (code === 'LLC' ? (llc as any) : (apollon as any));
-    easypostProvider.client = () => {
-      throw new Error('EasyPost is not used in this test');
-    };
-    labelStore.put = async () => SHA;
+    easypostProvider.client = () => ep.client as any;
     zipObjectSource.open = async () => {
       const stream = new PassThrough();
       stream.end(Buffer.from('fLaC master bytes'));
@@ -166,6 +290,49 @@ suite('Swiss pilot (database)', () => {
     await prisma?.$disconnect();
   });
 
+  // ── Routes: off until checked ─────────────────────────────────────────────
+  it('starts with all five markets off in both directions', async () => {
+    const routes = await RQ.digitisationRoutes(null, {}, ctx('admin'));
+    expect(routes.map((r: any) => `${r.market}-${r.direction}-${r.labCode}-${r.enabled}`).sort()).toEqual([
+      'CH-INBOUND-CH-false', 'CH-RETURN-CH-false', 'DE-INBOUND-CH-false', 'DE-RETURN-CH-false', 'FR-INBOUND-CH-false',
+      'FR-RETURN-CH-false', 'GB-INBOUND-CH-false', 'GB-RETURN-CH-false', 'US-INBOUND-US-false', 'US-RETURN-US-false',
+    ]);
+    await expect(RQ.digitisationRoutes(null, {}, ctx('customer'))).rejects.toThrow();
+  });
+
+  it('switches a route on only after its live checks, and off again when it is reconfigured', async () => {
+    await RM.updateDigitisationRoute(null, { market: 'CH', direction: 'INBOUND', input: swissPost }, ctx('admin'));
+    await expect(RM.setDigitisationRouteEnabled(null, { market: 'CH', direction: 'INBOUND', enabled: true }, ctx('admin'))).rejects.toThrow('RATE check has not been run');
+    // A check run against the TEST key does not count.
+    await RM.recordDigitisationRouteCheck(null, { market: 'CH', direction: 'INBOUND', check: 'RATE', input: { mode: 'TEST', amountCents: 1050, portalAmountCents: 1050, currency: 'CHF' } }, ctx('admin'));
+    await expect(RM.setDigitisationRouteEnabled(null, { market: 'CH', direction: 'INBOUND', enabled: true }, ctx('admin'))).rejects.toThrow('only run in test mode');
+    let route = await passChecks('CH', 'INBOUND', 1050, 'CHF');
+    expect(route).toMatchObject({ enabled: true, blockers: [] });
+    // Another service: the checks proved the old one - off and cleared.
+    route = await RM.updateDigitisationRoute(null, { market: 'CH', direction: 'INBOUND', input: { ...swissPost, service: 'PostPacEconomy' } }, ctx('admin'));
+    expect(route.enabled).toBe(false);
+    expect(route.checks.filter((check: any) => check.recorded)).toHaveLength(0);
+    await RM.updateDigitisationRoute(null, { market: 'CH', direction: 'INBOUND', input: swissPost }, ctx('admin'));
+    expect((await passChecks('CH', 'INBOUND', 1050, 'CHF')).enabled).toBe(true);
+    await RM.updateDigitisationRoute(null, { market: 'CH', direction: 'RETURN', input: { ...swissPost, dropOff: null } }, ctx('admin'));
+    expect((await passChecks('CH', 'RETURN', 1050, 'CHF')).enabled).toBe(true);
+    expect(await prisma.adminAuditLog.count({ where: { area: 'digitisation.routes' } })).toBeGreaterThan(5);
+  });
+
+  it('keeps a route without an eligible drop-off service closed', async () => {
+    await RM.updateDigitisationRoute(null, { market: 'FR', direction: 'INBOUND', input: { ...upsImport, dropOff: null } }, ctx('admin'));
+    const fr = (await RQ.digitisationRoutes(null, {}, ctx('admin'))).find((r: any) => r.market === 'FR' && r.direction === 'INBOUND');
+    expect(fr.blockers).toContain('No drop-off finder is set for customers.');
+    // Customers: no checkout from France.
+    const basket = { country: 'FR', lines: [{ sku: 'CASSETTE', quantity: 2 }], originals: 'DONATE', declaredValueCents: 5000, insured: false };
+    const checkout = await Q.digitisationCheckout(null, { input: basket }, ctx('customer'));
+    expect(checkout.problems).toContain('We cannot send shipping labels in France yet.');
+    // An admin trying the configured route on the TEST key gets no label either.
+    const tried = await Q.digitisationShippingOptions(null, { input: { ...basket, pickupAddress: { ...deAddress, country: 'FR', postalCode: '75001', city: 'Paris', phone: '+33 1 23 45 67 89' } } }, ctx('admin'));
+    expect(tried.inbound).toEqual([]);
+    expect(tried.problems).toContain('No drop-off service is set up for your country yet, so we cannot send you a label.');
+  });
+
   // ── Launch switch off ─────────────────────────────────────────────────────
   it('takes no Swiss order while the launch switch is off - admins included', async () => {
     const checkout = await Q.digitisationCheckout(null, { input: chInput() }, ctx('customer'));
@@ -187,42 +354,80 @@ suite('Swiss pilot (database)', () => {
     clearMerchantAccountCache();
     await expect(LM.setDigitisationChPilot(null, { enabled: true }, ctx('customer'))).rejects.toThrow();
     const status = await LM.setDigitisationChPilot(null, { enabled: true }, ctx('admin'));
-    expect(status).toMatchObject({ enabled: true, accountVerified: true, stripeMode: 'TEST', webhookConfigured: true, pickupEnabled: false, swissPostApiConnected: false });
+    expect(status).toMatchObject({ enabled: true, accountVerified: true, stripeMode: 'TEST', webhookConfigured: true, pickupEnabled: false, shippingRouteEnabled: true, returnRouteEnabled: true });
     expect(await prisma.adminAuditLog.count({ where: { target: CH_PILOT_SETTING } })).toBe(1);
   });
 
-  // ── Checkout and payment ──────────────────────────────────────────────────
+  // ── Quote before charging ─────────────────────────────────────────────────
   let first = '';
-  it('sells a Swiss order as Apollon Care AG through its own Stripe account', async () => {
+  it('quotes the exact shipment on the route before checkout', async () => {
+    const { options } = await quote({ ...chBasket(), pickupAddress: chAddress });
+    expect(options.problems).toEqual([]);
+    const [inbound] = options.inbound;
+    expect(inbound).toMatchObject({ leg: 'INBOUND', carrier: 'SwissPost', service: 'PostPacPriority', rawCents: 1050, rawCurrency: 'CHF', currency: 'CHF', dropOffCarrier: 'Swiss Post', dropOffUrl: 'https://places.post.ch/?q=8001' });
+    expect(inbound.amountCents).toBe(Math.round(1050 * 1.05));
+    expect(options.returnOptions[0]).toMatchObject({ leg: 'RETURN', carrier: 'SwissPost', rawCents: 1050 });
+    // The quote names provider, account, route, parcel and expiry; the
+    // shipment went to the route's account with the real addresses.
+    const row = await prisma.digitisationRateQuote.findUniqueOrThrow({ where: { id: inbound.id } });
+    expect(row).toMatchObject({ provider: 'EASYPOST', routeId: 'route-ch-in', carrierAccountId: 'ca_swisspost_apollon', rawCents: 1050, rawCurrency: 'CHF', amountCents: inbound.amountCents, currency: 'CHF', declaredValueCents: 0 });
+    expect(row.parcel).toMatchObject({ lengthCm: expect.any(Number), weightKg: expect.any(Number) });
+    expect(row.expiresAt.getTime()).toBeGreaterThan(Date.now() + 100 * 60_000);
+    const sent = ep.calls.created.find((input) => input.from.zip === '8001');
+    expect(sent).toMatchObject({ carrierAccounts: ['ca_swisspost_apollon'], to: { zip: '8005', country: 'CH' }, customs: null, parcel: { weight: expect.any(Number), length: expect.any(Number) } });
+    // The same inputs reuse the fresh quote.
+    const createdBefore = ep.calls.created.length;
+    await quote({ ...chBasket(), pickupAddress: chAddress });
+    expect(ep.calls.created.length).toBe(createdBefore);
+
+    // Inbound and return shipping are separate lines.
+    const checkout = await Q.digitisationCheckout(null, { input: { ...chBasket(), inboundRateId: inbound.id, returnRateId: options.returnOptions[0].id } }, ctx('customer'));
+    expect(checkout.extraLines.map((line: any) => [line.sku, line.totalCents])).toEqual([['SHIPPING_INBOUND', inbound.amountCents], ['SHIPPING_RETURN', options.returnOptions[0].amountCents]]);
+    expect(checkout.shippingEstimated).toBe(false);
+  });
+
+  it('requotes when the address, parcel or declared value changes', async () => {
+    const { ids } = await quote({ ...chBasket(), pickupAddress: chAddress });
+    await expect(M.createDigitisationOrder(null, { input: chInput() }, ctx('customer'))).rejects.toThrow('Get the price');
+    await expect(M.createDigitisationOrder(null, { input: { ...chInput(), ...ids, pickupAddress: { ...chAddress, postalCode: '3011', city: 'Bern' } } }, ctx('customer'))).rejects.toThrow('changed');
+    await expect(M.createDigitisationOrder(null, { input: { ...chInput(), ...ids, lines: [{ sku: 'CASSETTE', quantity: 40 }] } }, ctx('customer'))).rejects.toThrow('changed');
+    await expect(M.createDigitisationOrder(null, { input: { ...chInput(), ...ids, declaredValueCents: 30000 } }, ctx('customer'))).rejects.toThrow('changed');
+    // An expired quote: look at a new price first.
+    await prisma.digitisationRateQuote.update({ where: { id: ids.inboundRateId }, data: { expiresAt: new Date(Date.now() + 10 * 60_000) } });
+    await expect(M.createDigitisationOrder(null, { input: { ...chInput(), ...ids } }, ctx('customer'))).rejects.toThrow('expired');
+    // A quote of another customer is not usable.
+    const theirs = await quote({ ...chBasket(), pickupAddress: chAddress }, 'other');
+    await expect(M.createDigitisationOrder(null, { input: { ...chInput(), ...theirs.ids } }, ctx('customer'))).rejects.toThrow('again');
+    expect(apollon.calls.sessions).toHaveLength(0);
+  });
+
+  it('sells a Swiss order as Apollon Care AG with the quoted label and no pickup day', async () => {
     const checkout = await Q.digitisationCheckout(null, { input: chInput() }, ctx('customer'));
-    expect(checkout.available).toBe(true);
-    expect(checkout.seller).toMatchObject({ code: 'APOLLON_CH', legalName: 'Apollon Care AG', storefront: 'mymusic.coach', policyKind: 'CH_PILOT_TERMS', policyVersion: 2, deliveryMethod: 'SWISS_POST_DROPOFF' });
-    expect(checkout.policies.map((doc: any) => doc.kind).sort()).toEqual(['CH_PILOT_TERMS', 'USAGE_STORAGE_POLICY']);
-    expect(checkout.pickupDates).toEqual([]);
-    expect(checkout.extraLines.map((line: any) => line.sku)).toEqual(['SHIPPING_PICKUP', 'SHIPPING_RETURN']);
+    expect(checkout.seller).toMatchObject({ code: 'APOLLON_CH', legalName: 'Apollon Care AG', storefront: 'mymusic.coach', policyKind: 'CH_PILOT_TERMS', policyVersion: 2, deliveryMethod: 'DROP_OFF' });
+    expect(checkout.pickupDates).toBeUndefined();
+    await expect(place({ ...chInput(), acceptedPolicyIds: [policies.DIGITISATION_TERMS, policies.USAGE_STORAGE_POLICY] })).rejects.toThrow('Please accept');
 
-    // The LLC's terms alone are not enough for a Swiss order.
-    await expect(M.createDigitisationOrder(null, { input: { ...chInput(), acceptedPolicyIds: [policies.DIGITISATION_TERMS, policies.USAGE_STORAGE_POLICY] } }, ctx('customer'))).rejects.toThrow('Please accept');
-
-    const started = await M.createDigitisationOrder(null, { input: chInput() }, ctx('customer'));
+    const started = await place(chInput());
     first = started.number;
     expect(started.checkoutUrl).toContain('apollon');
     expect(llc.calls.sessions).toHaveLength(0);
     const params = apollon.calls.sessions[0];
     expect(params.metadata).toMatchObject({ type: 'digitisation', merchant: 'APOLLON_CH', orderNumber: first, userId: users.customer.id });
-    expect(params.line_items[0].price_data.currency).toBe('chf');
     expect(params.expires_at).toBeGreaterThan(Date.now() / 1000 + 29 * 60);
+    expect(params.line_items.map((line: any) => line.price_data.product_data.name).join(' | ')).toMatch(/Prepaid label to our studio .*\| Return of your originals/);
 
     const row = await order(first);
-    expect(row).toMatchObject({ merchant: 'APOLLON_CH', merchantAccountRef: APOLLON_ACCOUNT, deliveryMethod: 'SWISS_POST_DROPOFF', currency: 'CHF', status: 'PENDING_PAYMENT' });
-    const view = await Q.digitisationOrder(null, { number: first }, ctx('customer'));
-    expect(view.seller).toMatchObject({ legalName: 'Apollon Care AG', policyVersion: 2, policyId: policies.CH_PILOT_TERMS });
+    expect(row).toMatchObject({ merchant: 'APOLLON_CH', merchantAccountRef: APOLLON_ACCOUNT, deliveryMethod: 'DROP_OFF', pickupDate: null, currency: 'CHF', status: 'PENDING_PAYMENT' });
+    expect((row.quote as any).shipping.inbound).toMatchObject({ provider: 'EASYPOST', routeId: 'route-ch-in', carrierAccountId: 'ca_swisspost_apollon', carrier: 'SwissPost', service: 'PostPacPriority', rawCents: 1050, rawCurrency: 'CHF', currency: 'CHF', expiresAt: expect.any(String) });
+    expect(row.totalCents).toBe(row.lines.reduce((sum, line) => sum + line.totalCents, 0));
+    expect(row.events.map((e) => e.message).join(' ')).not.toMatch(/pickup/i);
   });
 
-  it('refuses to change the merchant of an order', async () => {
+  it('refuses to change the merchant or delivery method of an order', async () => {
     const row = await order(first);
     await expect(prisma.digitisationOrder.update({ where: { id: row.id }, data: { merchant: 'LLC' } })).rejects.toThrow();
     await expect(prisma.digitisationOrder.update({ where: { id: row.id }, data: { merchantAccountRef: 'acct_other' } })).rejects.toThrow();
+    await expect(prisma.digitisationOrder.update({ where: { id: row.id }, data: { deliveryMethod: 'COURIER_PICKUP' } })).rejects.toThrow();
     expect((await order(first)).merchant).toBe('APOLLON_CH');
   });
 
@@ -238,78 +443,155 @@ suite('Swiss pilot (database)', () => {
     expect(await prisma.payment.count({ where: { providerRef: sessionId } })).toBe(0);
   });
 
-  it('marks the order paid once, however often Stripe replays the event', async () => {
+  // ── After payment: one label ──────────────────────────────────────────────
+  it('buys exactly one label however often the payment event is replayed', async () => {
     const sessionId = sessionOf(apollon, first);
     const event = paidEvent(apollon, sessionId, SECRETS.apollon);
     expect(await handleDigitisationMerchantWebhook(prisma, event.body, event.signature)).toBe('ok');
     expect(await handleDigitisationMerchantWebhook(prisma, event.body, event.signature)).toBe('ok');
-    // The success page confirms the same payment again.
     await M.reconcileDigitisationPayment(null, { sessionId }, ctx('customer'));
+    expect((await order(first)).status).toBe('PAID');
+    // Two label jobs at once (two API pods), then the replay again.
+    await Promise.all([runDropOffLabels(prisma), runDropOffLabels(prisma)]);
+    await handleDigitisationMerchantWebhook(prisma, event.body, event.signature);
+    await runDropOffLabels(prisma);
+
     const row = await order(first);
-    expect(row.status).toBe('PAID');
+    const shipmentId = (row.quote as any).shipping.inbound.shipmentId;
+    expect(ep.calls.buys.filter((id) => id === shipmentId)).toHaveLength(1);
+    expect(row.status).toBe('LABEL_READY');
     expect(row.events.filter((e) => e.type === 'PAID')).toHaveLength(1);
+    expect(row.events.filter((e) => e.type === 'LABEL_READY')).toHaveLength(1);
+    expect(row.events.map((e) => e.type)).not.toContain('PICKUP_BOOKED');
     expect(await prisma.payment.count({ where: { providerRef: sessionId } })).toBe(1);
-    expect(await prisma.mailOutboxMessage.count({ where: { subject: { contains: first } } })).toBe(1);
-    const mail = await prisma.mailOutboxMessage.findFirstOrThrow({ where: { subject: { contains: first } } });
-    expect(mail.html).toContain('Apollon Care AG');
-    // No Swiss Post API: the label waits for the lab; nothing booked.
-    expect(row.shipments).toHaveLength(0);
+    // The quoted service on the quoted account, never the cheaper decoy.
+    expect(row.shipments).toHaveLength(1);
+    expect(row.shipments[0]).toMatchObject({ direction: 'INBOUND', status: 'LABEL_PURCHASED', carrier: 'SwissPost', service: 'PostPacPriority', carrierAccountId: 'ca_swisspost_apollon', routeId: 'route-ch-in', quotedCents: 1050, costCents: 1050, costCurrency: 'CHF', easypostShipmentId: shipmentId });
+    const mails = await prisma.mailOutboxMessage.findMany({ where: { subject: { contains: first } }, orderBy: { createdAt: 'asc' } });
+    expect(mails.map((mail) => mail.subject)).toEqual([`Your digitisation order ${first} is confirmed`, `Your prepaid shipping label - order ${first}`]);
+    expect(mails[0].html).toContain('Apollon Care AG');
+    expect(mails[1].html).toContain('https://places.post.ch/?q=8001');
+
+    // The customer's order page: printable label, tracking, drop-off point.
+    const view = await Q.digitisationOrder(null, { number: first }, ctx('customer'));
+    expect(view.statusLabel).toBe('Label ready - drop your parcel off');
+    expect(view.shipments[0]).toMatchObject({ labelUrl: `https://easypost.test/labels/${shipmentId}.pdf`, trackingCode: expect.stringMatching(/^TRK/), dropOff: { eligible: true, carrierName: 'Swiss Post', url: 'https://places.post.ch/?q=8001' }, forms: [] });
+    expect(view.canCancel).toBe(false);
   });
 
-  it('never gives a Swiss order to the courier booking job', async () => {
-    const result = await runShippingBookings(prisma);
-    expect(result).toEqual({ booked: 0, failed: 0, onHold: 0 });
-    expect((await order(first)).shippingAttempts).toBe(0);
-    await expect(M.retryDigitisationShipping(null, { number: first }, ctx('admin'))).rejects.toThrow('Swiss Post');
+  it('never gives a drop-off order to the courier pickup job', async () => {
+    expect(await runShippingBookings(prisma)).toEqual({ booked: 0, failed: 0, onHold: 0 });
   });
 
-  it('puts a payment of the wrong amount on hold', async () => {
-    const started = await M.createDigitisationOrder(null, { input: chInput() }, ctx('customer'));
+  it('stays "label ready" until the first carrier scan, then follows the parcel', async () => {
+    const row = await order(first);
+    const label = row.shipments[0];
+    expect(await track(label.easypostShipmentId!, label.trackingCode!, 'pre_transit', 'Label created')).toBe('ok');
+    expect((await order(first)).status).toBe('LABEL_READY');
+    expect((await order(first)).shipments[0].status).toBe('LABEL_PURCHASED');
+    await track(label.easypostShipmentId!, label.trackingCode!, 'in_transit', 'Handed in at Zürich 1');
+    expect((await order(first)).status).toBe('IN_TRANSIT');
+    await track(label.easypostShipmentId!, label.trackingCode!, 'delivered', 'Delivered to the lab');
+    expect((await order(first)).status).toBe('RECEIVED');
+  });
+
+  it('puts a payment of the wrong amount on hold and buys no label', async () => {
+    const started = await place(chInput());
     const event = paidEvent(apollon, sessionOf(apollon, started.number), SECRETS.apollon, { amount: 100 });
     await handleDigitisationMerchantWebhook(prisma, event.body, event.signature);
+    await runDropOffLabels(prisma);
     const row = await order(started.number);
     expect(row.status).toBe('ON_HOLD');
+    expect(row.shipments).toHaveLength(0);
     expect(row.events.some((e) => e.type === 'ON_HOLD' && !e.customerVisible)).toBe(true);
   });
 
-  // ── Labels and tracking ───────────────────────────────────────────────────
-  it('attaches the prepaid Swiss Post label (no pickup booking) and follows the parcel', async () => {
-    await expect(LM.attachDigitisationLabel(null, { number: first, input: { direction: 'INBOUND', trackingCode: '1Z999' } }, ctx('admin'))).rejects.toThrow('Swiss Post tracking number');
-    await expect(LM.attachDigitisationLabel(null, { number: first, input: { direction: 'INBOUND', trackingCode: '99.00.123456.12345678' } }, ctx('customer'))).rejects.toThrow();
-    const row = await order(first);
-    await attachSwissPostLabel(prisma, { ...row, lines: [] }, { direction: 'INBOUND', trackingCode: '99.00.123456.12345678', labelPdf: Buffer.from('%PDF-1.4 label'), actorId: users.admin.id });
-    await expect(LM.attachDigitisationLabel(null, { number: first, input: { direction: 'INBOUND', trackingCode: '990012345612345679' } }, ctx('admin'))).rejects.toThrow();
-
-    const view = await Q.digitisationOrder(null, { number: first }, ctx('customer'));
-    expect(view.status).toBe('LABEL_READY');
-    const label = view.shipments[0];
-    expect(label).toMatchObject({ direction: 'INBOUND', carrier: 'SwissPost', trackingCode: '990012345612345678', trackingUrl: 'https://service.post.ch/ekp-web/ui/entry/search/990012345612345678' });
-    expect(label.labelUrl).toMatch(/^\/api\/digitisation\/shipments\/.+\/label\?t=/);
-    expect(verifyLinkToken('shipment-label', label.id, new URL(label.labelUrl, 'https://x').searchParams.get('t'))).toBe(true);
-    expect(await prisma.mailOutboxMessage.count({ where: { subject: { contains: 'Swiss Post label' } } })).toBe(1);
-
-    await LM.recordDigitisationShipmentScan(null, { shipmentId: label.id, status: 'IN_TRANSIT', message: 'Handed in at Zürich 1' }, ctx('admin'));
-    expect((await order(first)).status).toBe('IN_TRANSIT');
-    await LM.recordDigitisationShipmentScan(null, { shipmentId: label.id, status: 'DELIVERED', message: 'Delivered to the lab' }, ctx('admin'));
-    const delivered = await order(first);
-    expect(delivered.status).toBe('RECEIVED');
-    expect(delivered.events.map((e) => e.type)).not.toContain('PICKUP_BOOKED');
-    expect(await applySwissPostScan(prisma, label.id, (delivered.shipments[0].events as any[]).slice(-1)[0])).toBe('duplicate');
+  it('looks up a purchase that timed out instead of buying a second label', async () => {
+    const started = await place(chInput('DONATE'));
+    await pay(apollon, started.number, SECRETS.apollon);
+    ep.flags.timeoutAfterBuy = true;
+    const firstTry = await runDropOffLabels(prisma);
+    expect(firstTry.failed).toBe(1);
+    let row = await order(started.number);
+    expect(row.status).toBe('PAID');
+    expect(row.shippingError).toContain('timeout');
+    expect(row.shipments[0].purchaseRequestedAt).not.toBeNull();
+    // The carrier did buy it; the next attempt finds it.
+    await prisma.digitisationOrder.update({ where: { id: row.id }, data: { shippingRetryAt: ago(1) } });
+    await runDropOffLabels(prisma);
+    row = await order(started.number);
+    expect(row.status).toBe('LABEL_READY');
+    expect(ep.calls.buys.filter((id) => id === row.shipments[0].easypostShipmentId)).toHaveLength(1);
+    expect(row.shipments[0].trackingCode).toMatch(/^TRK/);
   });
 
-  it('creates the label through a (mocked) Swiss Post API when one is connected', async () => {
-    const original = { ...swissPostProvider };
-    swissPostProvider.configured = () => true;
-    swissPostProvider.createLabel = async () => ({ trackingCode: 'RR123456789CH', labelPdf: Buffer.from('%PDF-1.7 api label'), service: 'PostPac Priority' });
+  it('holds the order when the carrier price went up, and never charges the customer more', async () => {
+    const started = await place(chInput('DONATE'));
+    await pay(apollon, started.number, SECRETS.apollon);
+    let row = await order(started.number);
+    // The quote is old by the time the job runs, and the price rose.
+    await prisma.digitisationOrder.update({ where: { id: row.id }, data: { quote: { ...(row.quote as any), shipping: { ...(row.quote as any).shipping, inbound: { ...(row.quote as any).shipping.inbound, quotedAt: ago(180).toISOString() } } } } });
+    ep.prices['SwissPost:PostPacPriority']!.cents = 1290;
+    const buysBefore = ep.calls.buys.length;
     try {
-      const started = await M.createDigitisationOrder(null, { input: chInput('DONATE') }, ctx('customer'));
-      const event = paidEvent(apollon, sessionOf(apollon, started.number), SECRETS.apollon);
-      await handleDigitisationMerchantWebhook(prisma, event.body, event.signature);
-      const row = await order(started.number);
+      await runDropOffLabels(prisma);
+      row = await order(started.number);
+      expect(row.status).toBe('ON_HOLD');
+      expect(ep.calls.buys.length).toBe(buysBefore);
+      expect(row.shippingError).toContain('now costs 12.90 CHF, the quote was 10.50 CHF');
+      expect(row.events.find((e) => e.type === 'ON_HOLD')!.message).toContain('not be charged anything more');
+      expect(await prisma.supportTicket.count({ where: { orderId: row.id } })).toBe(1);
+      // The admin accepts the new price; the lab pays the difference.
+      const sessions = apollon.calls.sessions.length;
+      await M.retryDigitisationShipping(null, { number: started.number, approvedCostCents: 1290 }, ctx('admin'));
+      row = await order(started.number);
       expect(row.status).toBe('LABEL_READY');
-      expect(row.shipments.map((s) => [s.direction, s.trackingCode, s.provider])).toEqual([['INBOUND', 'RR123456789CH', 'SWISS_POST']]);
+      expect(row.shipments[0]).toMatchObject({ costCents: 1290, quotedCents: 1050, approvedCostCents: 1290 });
+      expect(row.totalCents).toBe(row.lines.reduce((sum, line) => sum + line.totalCents, 0));
+      expect(apollon.calls.sessions.length).toBe(sessions);
     } finally {
-      Object.assign(swissPostProvider, original);
+      ep.prices['SwissPost:PostPacPriority']!.cents = 1050;
+    }
+  });
+
+  it('never substitutes another carrier when the quoted service is gone', async () => {
+    const started = await place(chInput('DONATE'));
+    await pay(apollon, started.number, SECRETS.apollon);
+    const row = await order(started.number);
+    await prisma.digitisationOrder.update({ where: { id: row.id }, data: { quote: { ...(row.quote as any), shipping: { ...(row.quote as any).shipping, inbound: { ...(row.quote as any).shipping.inbound, quotedAt: ago(180).toISOString() } } } } });
+    const saved = ep.prices['SwissPost:PostPacPriority'];
+    ep.prices['SwissPost:PostPacPriority'] = null;
+    try {
+      await runDropOffLabels(prisma);
+      const held = await order(started.number);
+      expect(held.status).toBe('ON_HOLD');
+      expect(held.shippingError).toContain('no longer offered');
+      expect(held.shipments.every((s) => s.status === 'CREATED')).toBe(true);
+      expect(ep.calls.buys).not.toContain(held.shipments[0].easypostShipmentId);
+    } finally {
+      ep.prices['SwissPost:PostPacPriority'] = saved;
+    }
+  });
+
+  it('requotes a later "Pay now" and refuses it when the price has gone up', async () => {
+    const started = await place(chInput('DONATE'));
+    const row = await order(started.number);
+    const shipping = (row.quote as any).shipping;
+    await prisma.digitisationOrder.update({ where: { id: row.id }, data: { quote: { ...(row.quote as any), shipping: { ...shipping, inbound: { ...shipping.inbound, expiresAt: ago(1).toISOString() } } } } });
+    // Same price: a fresh quote, the customer pays what the order says.
+    const again = await M.payDigitisationOrder(null, { number: started.number }, ctx('customer'));
+    expect(again.checkoutUrl).toContain('apollon');
+    const renewed = (await order(started.number)).quote as any;
+    expect(new Date(renewed.shipping.inbound.expiresAt).getTime()).toBeGreaterThan(Date.now() + 60 * 60_000);
+    // Higher price: not payable, nothing charged.
+    await prisma.digitisationOrder.update({ where: { id: row.id }, data: { quote: { ...renewed, shipping: { ...renewed.shipping, inbound: { ...renewed.shipping.inbound, expiresAt: ago(1).toISOString() } } } } });
+    ep.prices['SwissPost:PostPacPriority']!.cents = 1900;
+    await prisma.digitisationRateQuote.updateMany({ data: { expiresAt: ago(1) } });
+    try {
+      await expect(M.payDigitisationOrder(null, { number: started.number }, ctx('customer'))).rejects.toThrow('shipping price has changed');
+    } finally {
+      ep.prices['SwissPost:PostPacPriority']!.cents = 1050;
+      await prisma.digitisationRateQuote.updateMany({ data: { expiresAt: ago(1) } });
     }
   });
 
@@ -329,7 +611,6 @@ suite('Swiss pilot (database)', () => {
 
     const item = await prisma.libraryItem.findUniqueOrThrow({ where: { id: view.recordings[0].id } });
     expect(item).toMatchObject({ visibility: 'PRIVATE', uploadedById: users.customer.id, year: 1979 });
-    // Private playback: owner yes, second account and anonymous no.
     expect(canViewItem(users.customer, item)).toBe(true);
     expect(canViewItem(users.other, item)).toBe(false);
     expect(canViewItem(null, item)).toBe(false);
@@ -339,7 +620,6 @@ suite('Swiss pilot (database)', () => {
     expect(mediaRequestAllowed(item, new URL(signed, 'https://x').searchParams.get('t'))).toBe(true);
     expect(mediaRequestAllowed(item, undefined)).toBe(false);
 
-    // ZIP: the owner's signed link works; the second account cannot get one.
     const mine = await Q.digitisationOrder(null, { number: first }, ctx('customer'));
     expect(mine.zipUrl).toMatch(/recordings\.zip\?t=/);
     await expect(Q.digitisationOrder(null, { number: first }, ctx('other'))).rejects.toThrow('Order not found');
@@ -354,51 +634,102 @@ suite('Swiss pilot (database)', () => {
     expect(Buffer.concat(chunks).subarray(0, 4).readUInt32LE(0)).toBe(0x04034b50);
     expect(await orderZipEntries(prisma, first, undefined)).toBeNull();
     expect(await orderZipEntries(prisma, first, `${token}x`)).toBeNull();
-    // A link signed for another order does not open this one.
     const other = await prisma.digitisationOrder.findFirstOrThrow({ where: { number: { not: first } } });
     const otherToken = (await import('../lib/signedLinks')).linkToken('order-zip', other.id);
     expect(await orderZipEntries(prisma, first, otherToken)).toBeNull();
   });
 
-  it('sends the originals back with a tracked Swiss Post parcel when chosen', async () => {
-    const view = await LM.attachDigitisationLabel(null, { number: first, input: { direction: 'RETURN', trackingCode: '99.00.654321.87654321', service: 'PostPac Priority Signature' } }, ctx('admin'));
+  it('sends the originals back on the quoted return service when chosen', async () => {
+    const view = await M.buyDigitisationReturnLabel(null, { number: first }, ctx('admin'));
     expect(view.status).toBe('RETURN_SHIPPED');
     const ret = view.shipments.find((s: any) => s.direction === 'RETURN');
-    // The customer does not get the return label itself.
+    expect(ret).toMatchObject({ carrier: 'SwissPost', service: 'PostPacPriority', status: 'LABEL_PURCHASED' });
+    const stored = await prisma.digitisationShipment.findUniqueOrThrow({ where: { id: ret.id } });
+    expect(stored).toMatchObject({ routeId: 'route-ch-ret', carrierAccountId: 'ca_swisspost_apollon', quotedCents: 1050, costCents: 1050 });
+    // The return label stays with the lab.
     expect((await Q.digitisationOrder(null, { number: first }, ctx('customer'))).shipments.find((s: any) => s.direction === 'RETURN').labelUrl).toBeNull();
-    await LM.recordDigitisationShipmentScan(null, { shipmentId: ret.id, status: 'DELIVERED', message: 'Delivered' }, ctx('admin'));
+    await expect(M.buyDigitisationReturnLabel(null, { number: first }, ctx('admin'))).rejects.toThrow();
+    await track(stored.easypostShipmentId!, stored.trackingCode!, 'delivered', 'Delivered');
     expect((await order(first)).status).toBe('COMPLETED');
   });
 
-  it('creates no return shipment for donated or disposed originals', async () => {
-    const started = await M.createDigitisationOrder(null, { input: chInput('DISPOSE') }, ctx('customer'));
+  it('creates no return shipment when the originals were not asked back', async () => {
+    const started = await place(chInput('DISPOSE'));
     const number = started.number;
     expect((await order(number)).quote).toMatchObject({ shipping: { return: null } });
-    await handleDigitisationMerchantWebhook(prisma, ...(Object.values(paidEvent(apollon, sessionOf(apollon, number), SECRETS.apollon)) as [Buffer, string]));
-    await LM.attachDigitisationLabel(null, { number, input: { direction: 'INBOUND', trackingCode: '990011111111111111' } }, ctx('admin'));
-    await LM.receiveDigitisationParcel(null, { number, itemCount: 1 }, ctx('admin'));
+    expect((await order(number)).lines.map((line) => line.sku)).not.toContain('SHIPPING_RETURN');
+    await pay(apollon, number, SECRETS.apollon);
+    await runDropOffLabels(prisma);
+    await LM.receiveDigitisationParcel(null, { number, itemCount: 2 }, ctx('admin'));
     await LM.advanceDigitisationOrder(null, { number, status: 'IN_PROGRESS' }, ctx('admin'));
     await LM.addDigitisationRecording(null, { number, input: { title: 'Tape', tracks: [{ fileUrl: 'local://upload/c' }] } }, ctx('admin'));
     await LM.advanceDigitisationOrder(null, { number, status: 'FILES_READY' }, ctx('admin'));
-    await expect(LM.attachDigitisationLabel(null, { number, input: { direction: 'RETURN', trackingCode: '990022222222222222' } }, ctx('admin'))).rejects.toThrow('no return shipment');
+    const created = ep.calls.created.length;
+    await expect(M.buyDigitisationReturnLabel(null, { number }, ctx('admin'))).rejects.toThrow('no return shipment');
+    expect(ep.calls.created.length).toBe(created);
     const done = await LM.completeDigitisationOrder(null, { number }, ctx('admin'));
     expect(done.status).toBe('COMPLETED');
     expect(done.shipments.map((s: any) => s.direction)).toEqual(['INBOUND']);
     expect(done.events.some((e: any) => e.type === 'ORIGINALS_DISPOSED')).toBe(true);
   });
 
+  // ── Cross-border: customs papers and import charges ───────────────────────
+  it('ships DE -> CH with customs paperwork and import charges kept apart from transport', async () => {
+    for (const direction of ['INBOUND', 'RETURN']) {
+      await RM.updateDigitisationRoute(null, { market: 'DE', direction, input: { ...upsImport, ...(direction === 'RETURN' ? { dropOff: null, importChargesPayer: 'CUSTOMER_ON_DELIVERY' } : {}) } }, ctx('admin'));
+    }
+    const route = (await RQ.digitisationRoutes(null, {}, ctx('admin'))).find((r: any) => r.market === 'DE' && r.direction === 'INBOUND');
+    expect(route).toMatchObject({ crossBorder: true, customsProcedure: upsImport.customsProcedure, importChargesPayer: 'CUSTOMER_AT_CHECKOUT' });
+    await passChecks('DE', 'INBOUND', 3200, 'CHF');
+    await passChecks('DE', 'RETURN', 3200, 'CHF');
+
+    const basket = { country: 'DE', lines: [{ sku: 'CASSETTE', quantity: 2 }], originals: 'RETURN', insured: false };
+    const input = { ...basket, declaredValueCents: 20000, pickupAddress: deAddress, acceptedPolicyIds: [policies.DIGITISATION_TERMS, policies.USAGE_STORAGE_POLICY] };
+    // The customs declaration needs a value.
+    expect((await quote({ ...input, declaredValueCents: 0 })).options.problems).toContain('Enter the value of your recordings: it goes on the customs declaration.');
+    const { options, ids } = await quote(input);
+    // Swiss-billed import service: quoted in CHF, charged in EUR.
+    expect(options.inbound[0]).toMatchObject({ carrier: 'UPS', service: 'Standard', rawCents: 3200, rawCurrency: 'CHF', currency: 'EUR' });
+    const sent = ep.calls.created.find((entry) => entry.from.zip === '10115');
+    expect(sent).toMatchObject({ carrierAccounts: ['ca_ups_apollon'], options: { incoterm: 'DAP' }, customs: { contents_type: 'other', customs_items: [expect.objectContaining({ quantity: 2, origin_country: 'DE' })] } });
+
+    const checkout = await Q.digitisationCheckout(null, { input: { ...input, ...ids } }, ctx('customer'));
+    expect(checkout.extraLines.map((line: any) => line.sku)).toEqual(['SHIPPING_INBOUND', 'SHIPPING_RETURN', 'IMPORT_CHARGES']);
+    const charges = checkout.extraLines.find((line: any) => line.sku === 'IMPORT_CHARGES');
+    // 8.1% of EUR 200 + CHF 15 brokerage at the fallback rate (0.94 CHF/EUR)
+    expect(charges.totalCents).toBe(1620 + Math.ceil(1500 / 0.94));
+    expect(checkout.importCharges).toEqual([
+      { leg: 'INBOUND', amountCents: charges.totalCents, payer: 'CUSTOMER_AT_CHECKOUT', charged: true },
+      { leg: 'RETURN', amountCents: expect.any(Number), payer: 'CUSTOMER_ON_DELIVERY', charged: false },
+    ]);
+    expect(checkout.seller.code).toBe('LLC');
+
+    const started = await M.createDigitisationOrder(null, { input: { ...input, ...ids } }, ctx('customer'));
+    const session = llc.calls.sessions.pop();
+    expect(session.line_items.map((line: any) => line.price_data.product_data.name)).toEqual(expect.arrayContaining([expect.stringContaining('Estimated import charges')]));
+    expect(session.line_items[0].price_data.currency).toBe('eur');
+    await pay(llc, started.number, SECRETS.llc);
+    await runDropOffLabels(prisma);
+    const view = await Q.digitisationOrder(null, { number: started.number }, ctx('customer'));
+    expect(view.status).toBe('LABEL_READY');
+    expect(view.shipments[0]).toMatchObject({ carrier: 'UPS', forms: [{ type: 'commercial_invoice', url: expect.stringContaining('-ci.pdf') }], dropOff: { carrierName: 'UPS', url: 'https://www.ups.com/dropoff/?loc=en_DE&postal=10115' } });
+    expect(view.events.find((e: any) => e.type === 'LABEL_READY').message).toContain('customs documents');
+  });
+
   // ── Cancellation and refunds go back to the Swiss account ─────────────────
   it('refunds a cancelled Swiss order on the Swiss account', async () => {
-    const started = await M.createDigitisationOrder(null, { input: chInput() }, ctx('customer'));
+    const started = await place(chInput());
     const sessionId = sessionOf(apollon, started.number);
-    await handleDigitisationMerchantWebhook(prisma, ...(Object.values(paidEvent(apollon, sessionId, SECRETS.apollon)) as [Buffer, string]));
+    await pay(apollon, started.number, SECRETS.apollon);
     const llcRefunds = llc.calls.refunds.length;
     const view = await M.cancelDigitisationOrder(null, { number: started.number, reason: 'Changed my mind' }, ctx('customer'));
     expect(view.status).toBe('REFUNDED');
     expect(apollon.calls.refunds.pop()).toMatchObject({ params: { payment_intent: `pi_${sessionId}` }, options: { idempotencyKey: expect.stringContaining('digitisation-refund-') } });
     expect(llc.calls.refunds).toHaveLength(llcRefunds);
-    // An unpaid one is cancelled and its Swiss session expired.
-    const unpaid = await M.createDigitisationOrder(null, { input: chInput() }, ctx('customer'));
+    // A refunded order gets no label.
+    await runDropOffLabels(prisma);
+    expect((await order(started.number)).shipments).toHaveLength(0);
+    const unpaid = await place(chInput());
     await M.cancelDigitisationOrder(null, { number: unpaid.number }, ctx('customer'));
     expect(apollon.calls.expired).toContain(sessionOf(apollon, unpaid.number));
   });
@@ -414,66 +745,106 @@ suite('Swiss pilot (database)', () => {
     expect((await order(first)).refundedCents).toBe(500);
   });
 
-  // ── Rollback switch ───────────────────────────────────────────────────────
+  // ── Rollback switches ─────────────────────────────────────────────────────
+  it('a route switched off takes no new orders; paid ones still get their label', async () => {
+    const started = await place(chInput('DONATE'));
+    await pay(apollon, started.number, SECRETS.apollon);
+    await RM.setDigitisationRouteEnabled(null, { market: 'CH', direction: 'INBOUND', enabled: false }, ctx('admin'));
+    const checkout = await Q.digitisationCheckout(null, { input: chInput() }, ctx('customer'));
+    expect(checkout.problems).toContain('We cannot send shipping labels in Switzerland yet.');
+    await runDropOffLabels(prisma);
+    expect((await order(started.number)).status).toBe('LABEL_READY');
+    await RM.setDigitisationRouteEnabled(null, { market: 'CH', direction: 'INBOUND', enabled: true }, ctx('admin'));
+  });
+
   it('takes no payment once the launch switch is off, and refunds a late one', async () => {
-    const open = await M.createDigitisationOrder(null, { input: chInput() }, ctx('customer'));
+    const open = await place(chInput());
     const status = await LM.setDigitisationChPilot(null, { enabled: false }, ctx('admin'));
     expect(status.enabled).toBe(false);
     const sessionsBefore = apollon.calls.sessions.length;
     await expect(M.payDigitisationOrder(null, { number: open.number }, ctx('customer'))).rejects.toThrow('paused');
     await expect(M.createDigitisationOrder(null, { input: chInput() }, ctx('customer'))).rejects.toThrow('Switzerland');
     expect(apollon.calls.sessions.length).toBe(sessionsBefore);
-    // A session opened before the switch is paid anyway: refunded in full.
     const sessionId = sessionOf(apollon, open.number);
-    await handleDigitisationMerchantWebhook(prisma, ...(Object.values(paidEvent(apollon, sessionId, SECRETS.apollon)) as [Buffer, string]));
+    await pay(apollon, open.number, SECRETS.apollon);
     const row = await order(open.number);
     expect(row.status).toBe('REFUNDED');
     expect(row.paidAt).toBeNull();
     expect(apollon.calls.refunds.pop()).toMatchObject({ params: { payment_intent: `pi_${sessionId}` } });
-    // Existing Swiss orders keep their seller and can still be refunded.
+    await runDropOffLabels(prisma);
+    expect((await order(open.number)).shipments).toHaveLength(0);
     expect((await order(first)).merchant).toBe('APOLLON_CH');
   });
 
-  // ── The LLC is unchanged ──────────────────────────────────────────────────
-  it('still sells, confirms and refunds US orders as the LLC on the shared account', async () => {
+  // ── The LLC: US -> US lab, unchanged payments ─────────────────────────────
+  it('sells, labels and refunds US orders as the LLC on the shared account', async () => {
+    await RM.updateDigitisationRoute(null, { market: 'US', direction: 'INBOUND', input: usps }, ctx('admin'));
+    await passChecks('US', 'INBOUND', 820, 'USD');
     const input = { country: 'US', lines: [{ sku: 'VINYL_LP', quantity: 1 }], originals: 'DONATE', pickupAddress: usAddress, declaredValueCents: 0, insured: false, acceptedPolicyIds: [policies.DIGITISATION_TERMS, policies.USAGE_STORAGE_POLICY] };
-    const lab = await prisma.digitisationLab.findUniqueOrThrow({ where: { code: 'US' } });
-    const list = await currentPriceList(prisma as any);
-    const quote = computeQuote(input as any, list.table, list.rules);
-    const media = quote.lines.map((line) => ({ sku: line.sku, quantity: line.quantity }));
-    const hash = quoteHash({ lab: lab as any, media, pickupAddress: validateAddress(usAddress, 'Pickup address'), returnAddress: null, originals: 'DONATE', currency: 'USD' });
-    const rate = await prisma.digitisationRateQuote.create({
-      data: { userId: users.customer.id, leg: 'INBOUND', mode: 'TEST', labCode: 'US', easypostShipmentId: 'shp_test', easypostRateId: 'rate_test', carrier: 'USPS', service: 'GroundAdvantage', rawCents: 1000, rawCurrency: 'USD', amountCents: 1050, currency: 'USD', addressHash: hash, expiresAt: new Date(Date.now() + 3600_000) },
-    });
-    const checkout = await Q.digitisationCheckout(null, { input: { ...input, inboundRateId: rate.id } }, ctx('customer'));
-    expect(checkout.seller).toMatchObject({ code: 'LLC', legalName: 'Bruneau Music & Media Group LLC', policyKind: 'DIGITISATION_TERMS', deliveryMethod: 'COURIER_PICKUP' });
+    const { options, ids } = await quote(input);
+    expect(options.inbound[0]).toMatchObject({ carrier: 'USPS', service: 'GroundAdvantage', rawCents: 820, rawCurrency: 'USD', currency: 'USD' });
+    expect(ep.calls.created.find((entry) => entry.from.zip === '10001')).toMatchObject({ to: { zip: '10002', country: 'US' }, verifyFrom: true, customs: null });
+    const checkout = await Q.digitisationCheckout(null, { input: { ...input, ...ids } }, ctx('customer'));
+    expect(checkout.seller).toMatchObject({ code: 'LLC', legalName: 'Bruneau Music & Media Group LLC', policyKind: 'DIGITISATION_TERMS', deliveryMethod: 'DROP_OFF' });
     expect(checkout.policies.map((doc: any) => doc.kind)).not.toContain('CH_PILOT_TERMS');
 
     const apollonSessions = apollon.calls.sessions.length;
-    const started = await M.createDigitisationOrder(null, { input: { ...input, inboundRateId: rate.id, pickupDate: pickupDates(lab)[0] } }, ctx('customer'));
+    const started = await M.createDigitisationOrder(null, { input: { ...input, ...ids } }, ctx('customer'));
     expect(apollon.calls.sessions.length).toBe(apollonSessions);
-    expect(llc.calls.sessions.pop().metadata).toMatchObject({ merchant: 'LLC', orderNumber: started.number });
-    const row = await order(started.number);
-    expect(row).toMatchObject({ merchant: 'LLC', merchantAccountRef: null, deliveryMethod: 'COURIER_PICKUP' });
+    const params = llc.calls.sessions[llc.calls.sessions.length - 1];
+    expect(params.metadata).toMatchObject({ merchant: 'LLC', orderNumber: started.number });
+    // The payment page closes when the shipping quote expires.
+    expect(params.expires_at).toBeGreaterThan(Date.now() / 1000 + 100 * 60);
+    expect(params.expires_at).toBeLessThan(Date.now() / 1000 + 125 * 60);
+    expect(await order(started.number)).toMatchObject({ merchant: 'LLC', merchantAccountRef: null, deliveryMethod: 'DROP_OFF', labCode: 'US' });
 
-    // The LLC order through the Swiss endpoint is refused.
     const sessionId = sessionOf(llc, started.number);
     const wrong = paidEvent(llc, sessionId, SECRETS.apollon);
     expect(await handleDigitisationMerchantWebhook(prisma, wrong.body, wrong.signature)).toBe('rejected');
-    // Through its own endpoint (shared secret) it is paid as before.
     const right = paidEvent(llc, sessionId, SECRETS.llc);
     await handleStripeWebhook(prisma, right.body, right.signature);
     await handleStripeWebhook(prisma, right.body, right.signature);
+    await runDropOffLabels(prisma);
     const paid = await order(started.number);
-    expect(paid.status).toBe('PAID');
+    expect(paid.status).toBe('LABEL_READY');
     expect(paid.events.filter((e) => e.type === 'PAID')).toHaveLength(1);
-    await expect(LM.attachDigitisationLabel(null, { number: started.number, input: { direction: 'INBOUND', trackingCode: '990033333333333333' } }, ctx('admin'))).rejects.toThrow('courier flow');
+    expect(paid.shipments.map((s) => [s.carrier, s.carrierAccountId])).toEqual([['USPS', 'ca_usps_llc']]);
 
-    await new Promise((resolve) => setTimeout(resolve, 200));
+    // Before the label exists the customer may cancel; afterwards support handles it.
+    await expect(M.cancelDigitisationOrder(null, { number: started.number }, ctx('customer'))).rejects.toThrow('label has been issued');
+    const unpaidUs = await M.createDigitisationOrder(null, { input: { ...input, ...(await quote(input)).ids } }, ctx('customer'));
+    await pay(llc, unpaidUs.number, SECRETS.llc);
     const apollonRefunds = apollon.calls.refunds.length;
-    const view = await M.cancelDigitisationOrder(null, { number: started.number }, ctx('customer'));
+    const view = await M.cancelDigitisationOrder(null, { number: unpaidUs.number }, ctx('customer'));
     expect(view.status).toBe('REFUNDED');
-    expect(llc.calls.refunds.pop()).toMatchObject({ params: { payment_intent: `pi_${sessionId}` } });
+    expect(llc.calls.refunds.pop()).toMatchObject({ params: { payment_intent: `pi_${sessionOf(llc, unpaidUs.number)}` } });
     expect(apollon.calls.refunds.length).toBe(apollonRefunds);
+  });
+
+  it('leaves orders placed before drop-off shipping to the courier flow', async () => {
+    const { priceVersionId } = await prisma.digitisationOrder.findFirstOrThrow();
+    const legacy = await prisma.digitisationOrder.create({
+      data: {
+        priceVersionId,
+        number: 'MMC-D-2026-9999', userId: users.customer.id, labCode: 'US', country: 'US', currency: 'USD', status: 'PAID', deliveryMethod: 'COURIER_PICKUP', originalsChoice: 'DONATE',
+        pickupAddress: usAddress, pickupDate: '2027-01-12', declaredValueCents: 0, insured: false, totalCents: 1000, paidAt: new Date(), shippingAttempts: 6,
+        quote: { itemCount: 1, shipping: { inbound: { shipmentId: 'shp_legacy', rateId: 'rate_legacy', carrier: 'USPS', service: 'GroundAdvantage', mode: 'TEST' } } },
+      } as any,
+    });
+    await runDropOffLabels(prisma);
+    const row = await prisma.digitisationOrder.findUniqueOrThrow({ where: { id: legacy.id }, include: { shipments: true } });
+    expect(row).toMatchObject({ status: 'PAID', deliveryMethod: 'COURIER_PICKUP', pickupDate: '2027-01-12', shippingAttempts: 6 });
+    expect(row.shipments).toHaveLength(0);
+    expect((await Q.digitisationOrder(null, { number: row.number }, ctx('customer'))).seller.deliveryMethod).toBe('COURIER_PICKUP');
+  });
+
+  it('keeps the routes that were never checked off', async () => {
+    const routes = await RQ.digitisationRoutes(null, {}, ctx('admin'));
+    const on = routes.filter((r: any) => r.enabled).map((r: any) => `${r.market}-${r.direction}`).sort();
+    expect(on).toEqual(['CH-INBOUND', 'CH-RETURN', 'DE-INBOUND', 'DE-RETURN', 'US-INBOUND']);
+    for (const market of ['FR', 'GB']) {
+      const checkout = await Q.digitisationCheckout(null, { input: { country: market, lines: [{ sku: 'CASSETTE', quantity: 1 }], originals: 'DONATE', declaredValueCents: 1000, insured: false } }, ctx('customer'));
+      expect(checkout.available).toBe(false);
+    }
   });
 });

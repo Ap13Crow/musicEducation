@@ -26,7 +26,7 @@ import { handleDigitisationMerchantWebhook } from './resolvers/digitisationOrder
 import { merchantSecretKey, merchantWebhookSecret } from './lib/digitisationMerchants.js';
 import { verifyLinkToken } from './lib/signedLinks.js';
 import { orderZipEntries, streamOrderZip } from './lib/digitisationZip.js';
-import { pollSwissPostTracking, swissPostProvider } from './lib/swissPostPilot.js';
+import { scheduleDropOffLabels } from './lib/digitisationDropOff.js';
 import { libraryFolderShareUrl, libraryQrCode, libraryShareUrl } from './lib/libraryLinks.js';
 import { libraryMediaStoreConfigured, putStoredUpload, sendLibraryObject, sendStoredUpload } from './lib/libraryMediaStore.js';
 import { isPrivateItem, mediaRequestAllowed } from './lib/libraryVisibility.js';
@@ -461,21 +461,6 @@ async function main() {
     }
   });
 
-  // Swiss pilot: a Swiss Post label PDF attached by the lab. The order page
-  // hands out the signed link (customer: pickup label; admins: all).
-  app.get('/digitisation/shipments/:id/label', async (req, res) => {
-    try {
-      if (!verifyLinkToken('shipment-label', req.params.id, req.query.t)) return res.status(404).send('Not found');
-      const shipment = await prisma.digitisationShipment.findUnique({ where: { id: req.params.id } });
-      if (!shipment?.labelSha256) return res.status(404).send('Not found');
-      res.setHeader('content-disposition', `inline; filename="label-${shipment.direction.toLowerCase()}-${shipment.trackingCode ?? shipment.id}.pdf"`);
-      return await sendLibraryObject(req, res, shipment.labelSha256, { private: true });
-    } catch (error) {
-      logger.error({ error, id: req.params.id }, 'Shipping label fetch failed');
-      if (!res.headersSent) res.status(500).send('Label unavailable');
-    }
-  });
-
   // All recordings of a digitisation order as one ZIP (stored, streamed).
   // Signed link only: the order page gives it to the owner and admins.
   app.get('/digitisation/orders/:number/recordings.zip', async (req, res) => {
@@ -788,12 +773,8 @@ async function main() {
   scheduleMembershipSettlement(prisma);
   scheduleSupportAutomation(prisma);
   scheduleShippingBookings(prisma);
-  // Swiss pilot tracking, only once a Swiss Post API client is connected.
-  if (swissPostProvider.configured()) {
-    setInterval(() => {
-      pollSwissPostTracking(prisma).catch((error) => logger.error({ error }, 'Swiss Post tracking poll failed'));
-    }, 30 * 60_000).unref?.();
-  }
+  // Prepaid drop-off labels of paid orders (lib/digitisationDropOff.ts).
+  scheduleDropOffLabels(prisma);
 }
 
 async function shutdown(signal: string) {

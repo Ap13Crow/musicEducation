@@ -8,10 +8,8 @@ import {
   merchantOf,
   merchantSecretKey,
   merchantWebhookSecret,
-  parsePilotShipping,
   sellerInfo,
 } from '../lib/digitisationMerchants';
-import { normaliseSwissPostTracking, swissPostTrackingUrl } from '../lib/swissPostPilot';
 import { orderStatusAfterTracking } from '../lib/digitisationShipping';
 import { checkoutTotals } from '../lib/digitisationOrders';
 import { DEFAULT_RULES, computeQuote, priceTable } from '../lib/digitisationPricing';
@@ -57,16 +55,10 @@ describe('Swiss pilot: who sells the order', () => {
       { id: 'p1', kind: 'DIGITISATION_TERMS', version: 3, title: 'LLC terms' },
       { id: 'p2', kind: 'CH_PILOT_TERMS', version: 2, title: 'Swiss terms' },
     ]);
-    expect(seller).toMatchObject({ code: 'APOLLON_CH', storefront: 'mymusic.coach', legalName: 'Apollon Care AG', country: 'CH', deliveryMethod: 'SWISS_POST_DROPOFF', policyKind: 'CH_PILOT_TERMS', policyId: 'p2', policyVersion: 2 });
+    expect(seller).toMatchObject({ code: 'APOLLON_CH', storefront: 'mymusic.coach', legalName: 'Apollon Care AG', country: 'CH', deliveryMethod: 'DROP_OFF', policyKind: 'CH_PILOT_TERMS', policyId: 'p2', policyVersion: 2 });
     expect(sellerInfo(MERCHANTS.LLC, []).policyVersion).toBeNull();
   });
 
-  it('reads the pilot Swiss Post prices with safe defaults', () => {
-    expect(parsePilotShipping(null)).toMatchObject({ inboundCents: 1200, returnCents: 1200 });
-    expect(parsePilotShipping('{"inboundCents":950,"returnService":"PostPac Economy"}')).toMatchObject({ inboundCents: 950, returnCents: 1200, returnService: 'PostPac Economy' });
-    expect(parsePilotShipping('{"inboundCents":-5}').inboundCents).toBe(1200);
-    expect(parsePilotShipping('not json').inboundCents).toBe(1200);
-  });
 });
 
 describe('Swiss pilot: checking a paid Checkout Session', () => {
@@ -97,15 +89,7 @@ describe('Swiss pilot: checking a paid Checkout Session', () => {
   });
 });
 
-describe('Swiss pilot: Swiss Post', () => {
-  it('accepts Swiss Post parcel numbers only', () => {
-    expect(normaliseSwissPostTracking('99.00.123456.12345678')).toBe('990012345612345678');
-    expect(normaliseSwissPostTracking('rr 123 456 789 ch')).toBe('RR123456789CH');
-    expect(() => normaliseSwissPostTracking('1Z999AA10123456784')).toThrow('Swiss Post');
-    expect(() => normaliseSwissPostTracking('')).toThrow();
-    expect(swissPostTrackingUrl('990012345612345678')).toBe('https://service.post.ch/ekp-web/ui/entry/search/990012345612345678');
-  });
-
+describe('Drop-off: tracking and totals', () => {
   it('moves a drop-off order along on tracking, never through PICKUP_BOOKED', () => {
     expect(orderStatusAfterTracking('INBOUND', 'IN_TRANSIT', 'LABEL_READY')).toBe('IN_TRANSIT');
     expect(orderStatusAfterTracking('INBOUND', 'DELIVERED', 'LABEL_READY')).toBe('RECEIVED');
@@ -122,13 +106,14 @@ describe('Swiss pilot: Swiss Post', () => {
       { sku: 'HANDLING', currency: 'CHF', amountCents: 1400 },
     ]);
     const quote = computeQuote({ country: 'CH', lines: [{ sku: 'CASSETTE', quantity: 2 }] } as any, table, DEFAULT_RULES);
-    const shipping = { inbound: { amountCents: 1200, label: 'Swiss Post PostPac Priority, prepaid label - drop off at a post office' }, ret: { amountCents: 1100, label: 'Swiss Post PostPac Priority, tracked' }, dropOff: true };
+    const shipping = { inbound: { amountCents: 1200, label: 'Swiss Post PostPac Priority' }, ret: { amountCents: 1100, label: 'Swiss Post PostPac Priority' } };
     const back = checkoutTotals(quote, { labCountry: 'CH', originals: 'RETURN', declaredValueCents: 0, insured: false, rules: DEFAULT_RULES, shipping });
-    expect(back.extraLines.map((line) => [line.sku, line.totalCents])).toEqual([['SHIPPING_PICKUP', 1200], ['SHIPPING_RETURN', 1100]]);
-    expect(back.extraLines[0].label).toBe('Shipping to our studio (Swiss Post PostPac Priority, prepaid label - drop off at a post office)');
+    expect(back.extraLines.map((line) => [line.sku, line.totalCents])).toEqual([['SHIPPING_INBOUND', 1200], ['SHIPPING_RETURN', 1100]]);
+    expect(back.extraLines[0].label).toBe('Prepaid label to our studio (Swiss Post PostPac Priority), you drop the parcel off');
     expect(back.shippingEstimated).toBe(false);
-    const donated = checkoutTotals(quote, { labCountry: 'CH', originals: 'DONATE', declaredValueCents: 0, insured: false, rules: DEFAULT_RULES, shipping: { ...shipping, ret: null } });
-    expect(donated.extraLines.map((line) => line.sku)).toEqual(['SHIPPING_PICKUP']);
+    // Import charges for a return the customer did not ask for are dropped.
+    const donated = checkoutTotals(quote, { labCountry: 'CH', originals: 'DONATE', declaredValueCents: 0, insured: false, rules: DEFAULT_RULES, shipping: { ...shipping, ret: null }, importCharges: [{ leg: 'RETURN', amountCents: 900 }] });
+    expect(donated.extraLines.map((line) => line.sku)).toEqual(['SHIPPING_INBOUND']);
   });
 });
 
@@ -142,7 +127,6 @@ describe('Swiss pilot: signed links and the ZIP', () => {
     const token = linkToken('order-zip', 'order-a', now);
     expect(verifyLinkToken('order-zip', 'order-a', token, now)).toBe(true);
     expect(verifyLinkToken('order-zip', 'order-b', token, now)).toBe(false);
-    expect(verifyLinkToken('shipment-label', 'order-a', token, now)).toBe(false);
     expect(verifyLinkToken('order-zip', 'order-a', `${token}x`, now)).toBe(false);
     expect(verifyLinkToken('order-zip', 'order-a', token, now + 7 * 3600_000)).toBe(false);
     expect(verifyLinkToken('order-zip', 'order-a', undefined, now)).toBe(false);
@@ -204,7 +188,7 @@ describe('Swiss pilot: e-mails name the seller', () => {
     const pilot = await digitisationOrderMail(prisma, 'PILOT_ORDER_CONFIRMED', { ...order, merchant: 'APOLLON_CH' }, { name: 'Ada' }, 'https://mymusic.coach');
     expect(pilot.html).toContain('Apollon Care AG (Switzerland)');
     expect(pilot.html).not.toContain('Bruneau');
-    expect(pilot.html).toContain('Swiss Post label');
+    expect(pilot.html).toContain('prepaid shipping label');
     const llc = await digitisationOrderMail(prisma, 'ORDER_CONFIRMED', order, { name: 'Ada' }, 'https://mymusic.coach');
     expect(llc.html).toContain('Bruneau Music &amp; Media Group LLC (Texas, US)');
   });

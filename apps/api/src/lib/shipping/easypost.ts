@@ -38,7 +38,10 @@ export type EpCustomsInfo = {
   customs_items: EpCustomsItem[];
 };
 
-export type EpRate = { id: string; carrier: string; service: string; rate: string; currency: string; delivery_days: number | null };
+export type EpRate = { id: string; carrier: string; service: string; rate: string; currency: string; delivery_days: number | null; carrier_account_id?: string | null };
+// Customs paperwork EasyPost generates with an international label
+// (commercial_invoice, cn22/cn23...).
+export type EpForm = { id?: string; form_type: string; form_url: string };
 export type EpMessage = { carrier?: string; type?: string; message: string };
 export type EpShipment = {
   id: string;
@@ -50,6 +53,7 @@ export type EpShipment = {
   postage_label: { label_url: string; label_pdf_url?: string | null } | null;
   tracker: { id: string; public_url: string } | null;
   insurance: string | null;
+  forms?: EpForm[];
   from_address?: { verifications?: EpVerifications };
   to_address?: { verifications?: EpVerifications };
 };
@@ -91,7 +95,9 @@ export class EasyPostClient {
 
   // verifyFrom / verifyTo: ask EasyPost to check the address is deliverable
   // (the result comes back in from_address/to_address.verifications).
-  createShipment(input: { from: EpAddress; to: EpAddress; parcel: EpParcel; customs?: EpCustomsInfo | null; reference?: string; carrierAccounts?: string[]; verifyFrom?: boolean; verifyTo?: boolean }) {
+  // options: extra shipment options of a route (incoterm, duty payment...);
+  // labels are always PDF.
+  createShipment(input: { from: EpAddress; to: EpAddress; parcel: EpParcel; customs?: EpCustomsInfo | null; reference?: string; carrierAccounts?: string[]; verifyFrom?: boolean; verifyTo?: boolean; options?: Record<string, unknown> }) {
     return this.call<EpShipment>('POST', '/shipments', {
       shipment: {
         from_address: input.verifyFrom ? { ...input.from, verify: ['delivery'] } : input.from,
@@ -100,7 +106,7 @@ export class EasyPostClient {
         customs_info: input.customs ?? undefined,
         reference: input.reference,
         carrier_accounts: input.carrierAccounts?.length ? input.carrierAccounts : undefined,
-        options: { label_format: 'PDF', label_size: '4x6' },
+        options: { label_size: '4x6', ...(input.options ?? {}), label_format: 'PDF' },
       },
     });
   }

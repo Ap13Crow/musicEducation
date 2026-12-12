@@ -1,7 +1,7 @@
 import { DIGITISATION_COUNTRIES, type PricingRules, type Quote } from './digitisationPricing.js';
 
-// Digitisation orders (slice 3): addresses, pickup dates, the checkout total
-// (service quote + shipping + insurance) and the order statuses. Pure and
+// Digitisation orders (slice 3): addresses, the checkout total (service
+// quote + shipping + import charges + insurance) and the order statuses. Pure and
 // unit-tested; resolvers/digitisationOrders.ts does the database work.
 
 export class OrderInputError extends Error {}
@@ -17,9 +17,9 @@ export type OrderStatus = (typeof ORDER_STATUSES)[number];
 
 export const STATUS_LABELS: Record<OrderStatus, string> = {
   PENDING_PAYMENT: 'Waiting for payment',
-  PAID: 'Paid - booking the pickup',
+  PAID: 'Paid - preparing your shipping label',
   PICKUP_BOOKED: 'Pickup booked',
-  LABEL_READY: 'Label ready - drop your parcel at a post office',
+  LABEL_READY: 'Label ready - drop your parcel off',
   IN_TRANSIT: 'On the way to our studio',
   RECEIVED: 'Arrived at our studio',
   IN_PROGRESS: 'Being digitised',
@@ -33,10 +33,10 @@ export const STATUS_LABELS: Record<OrderStatus, string> = {
 };
 
 // The main path, for the progress bar on the order page.
-export const ORDER_STEPS: OrderStatus[] = ['PAID', 'PICKUP_BOOKED', 'IN_TRANSIT', 'RECEIVED', 'IN_PROGRESS', 'FILES_READY', 'COMPLETED'];
+export const ORDER_STEPS: OrderStatus[] = ['PAID', 'LABEL_READY', 'IN_TRANSIT', 'RECEIVED', 'IN_PROGRESS', 'FILES_READY', 'COMPLETED'];
 
-// The customer may cancel until the courier is booked: unpaid orders are
-// simply cancelled, paid ones fully refunded.
+// The customer may cancel until the shipping label is issued: unpaid orders
+// are simply cancelled, paid ones fully refunded.
 export function customerCanCancel(status: string): boolean {
   return status === 'PENDING_PAYMENT' || status === 'PAID';
 }
@@ -78,7 +78,7 @@ function field(value: unknown, label: string, max: number, required: boolean): s
   return cleaned;
 }
 
-// Couriers need a full address and a phone number for the pickup.
+// Carriers need a full address and a phone number on the label.
 export function validateAddress(input: any, label: string): PostalAddress {
   const country = String(input?.country ?? '').toUpperCase();
   if (!SERVED.has(country)) throw new OrderInputError(`${label}: we collect and deliver only in the US, France, Germany, the UK and Switzerland.`);
@@ -102,35 +102,14 @@ export function validateAddress(input: any, label: string): PostalAddress {
   return address;
 }
 
-// ── Pickup dates ────────────────────────────────────────────────────────────
-const isoWeekday = (date: Date) => ((date.getUTCDay() + 6) % 7) + 1; // 1 = Monday
-const ymd = (date: Date) => date.toISOString().slice(0, 10);
-
-// The next `count` days a courier can come: on the lab's pickup days, at
-// least `leadDays` working days (Mon-Fri) after today.
-export function pickupDates(lab: { pickupDays: number[]; pickupLeadDays: number }, now = new Date(), count = 10): string[] {
-  const day = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()));
-  let lead = Math.max(0, lab.pickupLeadDays);
-  while (lead > 0) {
-    day.setUTCDate(day.getUTCDate() + 1);
-    if (isoWeekday(day) <= 5) lead--;
-  }
-  // Never today: the courier needs the label first.
-  if (lab.pickupLeadDays === 0) day.setUTCDate(day.getUTCDate() + 1);
-  const result: string[] = [];
-  for (let guard = 0; result.length < count && guard < 60; guard++) {
-    if (lab.pickupDays.includes(isoWeekday(day))) result.push(ymd(day));
-    day.setUTCDate(day.getUTCDate() + 1);
-  }
-  return result;
-}
-
 // ── Checkout total ──────────────────────────────────────────────────────────
-// Shipping is the courier rate the customer chose (live EasyPost rates,
-// slice 4, already converted and buffered). Until they have entered an
-// address, the summary shows a flat estimate per leg instead: domestic
-// when the customer and the lab are in the same country, otherwise
-// international express. An order needs the live rates.
+// Shipping is the quoted transport of each leg on its route (lib/
+// digitisationDropOff.ts, already converted and buffered): the prepaid
+// label to the lab and, when the originals come back, the return. Until
+// the customer has entered an address, the summary shows a flat estimate
+// per leg instead. Estimated import charges (duties, taxes, brokerage) of
+// cross-border legs are separate lines, never part of the transport price.
+// An order needs the quotes.
 export const SHIPPING_ESTIMATE_CENTS: Record<string, { domestic: number; international: number }> = {
   USD: { domestic: 1900, international: 6900 },
   EUR: { domestic: 1500, international: 5900 },
@@ -159,10 +138,10 @@ export function checkoutTotals(
     declaredValueCents: number;
     insured: boolean;
     rules: PricingRules;
-    // Chosen live rates, in the order currency (buffer included).
-    // dropOff: the customer drops the parcel at a post office with a
-    // prepaid label (Swiss pilot) instead of a courier pickup.
-    shipping?: { inbound: { amountCents: number; label: string } | null; ret: { amountCents: number; label: string } | null; dropOff?: boolean };
+    // Quoted transport, in the order currency (buffer included).
+    shipping?: { inbound: { amountCents: number; label: string } | null; ret: { amountCents: number; label: string } | null };
+    // Estimated import charges collected at checkout, in the order currency.
+    importCharges?: Array<{ leg: 'INBOUND' | 'RETURN'; amountCents: number }>;
   },
 ): CheckoutTotals {
   const rates = SHIPPING_ESTIMATE_CENTS[quote.currency];
@@ -179,15 +158,25 @@ export function checkoutTotals(
   const shippingEstimated = !live?.inbound || (wantReturn && !live?.ret);
   const extraLines: CheckoutLine[] = [
     {
-      sku: 'SHIPPING_PICKUP',
-      label: live?.dropOff && live.inbound ? `Shipping to our studio (${live.inbound.label})` : live?.inbound ? `Courier pickup to our studio (${live.inbound.label})` : 'Courier pickup to our studio',
+      sku: 'SHIPPING_INBOUND',
+      label: live?.inbound ? `Prepaid label to our studio (${live.inbound.label}), you drop the parcel off` : 'Prepaid label to our studio (estimate)',
       quantity: 1,
       unitCents: inbound,
       totalCents: inbound,
     },
   ];
   if (wantReturn) {
-    extraLines.push({ sku: 'SHIPPING_RETURN', label: live?.ret ? `Return of your originals (${live.ret.label})` : 'Return of your originals', quantity: 1, unitCents: back, totalCents: back });
+    extraLines.push({ sku: 'SHIPPING_RETURN', label: live?.ret ? `Return of your originals (${live.ret.label})` : 'Return of your originals (estimate)', quantity: 1, unitCents: back, totalCents: back });
+  }
+  for (const charge of options.importCharges ?? []) {
+    if (!(charge.amountCents > 0) || (charge.leg === 'RETURN' && !wantReturn)) continue;
+    extraLines.push({
+      sku: charge.leg === 'INBOUND' ? 'IMPORT_CHARGES' : 'IMPORT_CHARGES_RETURN',
+      label: charge.leg === 'INBOUND' ? 'Estimated import charges at our studio (duties, taxes, customs clearance)' : 'Estimated import charges on the return (duties, taxes, customs clearance)',
+      quantity: 1,
+      unitCents: charge.amountCents,
+      totalCents: charge.amountCents,
+    });
   }
   if (options.insured) {
     const legs = options.originals === 'RETURN' ? 2 : 1;

@@ -18,26 +18,27 @@ const ORDER_FIELDS = `
   insured declaredValueCents shippingEstimated canCancel canPay createdAt paidAt customerNotes
   lines { sku label quantity totalCents }
   events { id type message createdAt }
-  shipments { id direction label status statusLabel trackingCode trackingUrl labelUrl pickupConfirmation lastError createdAt }
+  shipments { id direction label status statusLabel trackingCode trackingUrl labelUrl forms dropOff pickupConfirmation lastError createdAt }
   shippingError shippingAttempts
 `;
 const GET_ORDER = gql`query DigitisationOrder($number: String!) { digitisationOrder(number: $number) { ${ORDER_FIELDS} } }`;
 const RECONCILE = gql`mutation ReconcileDigitisationPayment($sessionId: String!) { reconcileDigitisationPayment(sessionId: $sessionId) { ${ORDER_FIELDS} } }`;
 const CANCEL = gql`mutation CancelDigitisationOrder($number: String!, $reason: String) { cancelDigitisationOrder(number: $number, reason: $reason) { ${ORDER_FIELDS} } }`;
-const RETRY_SHIPPING = gql`mutation RetryDigitisationShipping($number: String!) { retryDigitisationShipping(number: $number) { ${ORDER_FIELDS} } }`;
-const RETURN_LABEL = gql`mutation BuyDigitisationReturnLabel($number: String!) { buyDigitisationReturnLabel(number: $number) { ${ORDER_FIELDS} } }`;
+const RETRY_SHIPPING = gql`mutation RetryDigitisationShipping($number: String!, $approvedCostCents: Int) { retryDigitisationShipping(number: $number, approvedCostCents: $approvedCostCents) { ${ORDER_FIELDS} } }`;
+const RETURN_LABEL = gql`mutation BuyDigitisationReturnLabel($number: String!, $approvedCostCents: Int) { buyDigitisationReturnLabel(number: $number, approvedCostCents: $approvedCostCents) { ${ORDER_FIELDS} } }`;
 const PAY = gql`mutation PayDigitisationOrder($number: String!) { payDigitisationOrder(number: $number) { number checkoutUrl } }`;
 
 const STEPS = [
   { status: 'PAID', label: 'Paid' },
-  { status: 'PICKUP_BOOKED', label: 'Pickup booked' },
+  { status: 'LABEL_READY', label: 'Label ready' },
   { status: 'IN_TRANSIT', label: 'On the way' },
   { status: 'RECEIVED', label: 'Arrived' },
   { status: 'IN_PROGRESS', label: 'Digitising' },
   { status: 'FILES_READY', label: 'Ready to listen' },
   { status: 'COMPLETED', label: 'Completed' },
 ];
-const ORDER_RANK = ['PENDING_PAYMENT', 'PAID', 'PICKUP_BOOKED', 'IN_TRANSIT', 'RECEIVED', 'IN_PROGRESS', 'QUALITY_CHECK', 'FILES_READY', 'RETURN_SHIPPED', 'COMPLETED'];
+// Orders from before drop-off shipping have PICKUP_BOOKED in that place.
+const ORDER_RANK = ['PENDING_PAYMENT', 'PAID', 'LABEL_READY', 'IN_TRANSIT', 'RECEIVED', 'IN_PROGRESS', 'QUALITY_CHECK', 'FILES_READY', 'RETURN_SHIPPED', 'COMPLETED'];
 const ORIGINALS = { RETURN: 'Sent back to you', DONATE: 'Passed on for reuse', DISPOSE: 'Recycled' } as Record<string, string>;
 
 function Address({ value }: { value: any }) {
@@ -94,7 +95,7 @@ export default function DigitisationOrderPage() {
   if (error) return <main className="mx-auto box-content max-w-3xl px-6 py-16 text-gray-600">This order can&rsquo;t be found.</main>;
   if (!order) return <main className="mx-auto box-content max-w-3xl px-6 py-16 text-gray-500">{loading ? 'Loading…' : ''}</main>;
 
-  const rank = ORDER_RANK.indexOf(order.status);
+  const rank = ORDER_RANK.indexOf(order.status === 'PICKUP_BOOKED' ? 'LABEL_READY' : order.status);
   const closed = ['CANCELLED', 'REFUNDED'].includes(order.status);
   const payment = search.get('payment');
 
@@ -203,10 +204,10 @@ export default function DigitisationOrderPage() {
           <aside className="space-y-6">
             {order.shipments.length > 0 && (
               <section className="card space-y-4 p-5" data-testid="order-shipments">
-                <h3 className="flex items-center gap-2 text-sm font-semibold text-ink"><Truck className="h-4 w-4 text-primary-600" /> Courier</h3>
+                <h3 className="flex items-center gap-2 text-sm font-semibold text-ink"><Truck className="h-4 w-4 text-primary-600" /> Shipping</h3>
                 {order.shipments.map((shipment: any) => (
                   <div key={shipment.id} className="space-y-1 text-sm">
-                    <p className="font-medium text-gray-800">{shipment.direction === 'INBOUND' ? 'Pickup to our studio' : 'Return of your originals'}</p>
+                    <p className="font-medium text-gray-800">{shipment.direction === 'INBOUND' ? (order.pickupDate ? 'Pickup to our studio' : 'Your parcel to our studio') : 'Return of your originals'}</p>
                     <p className="text-gray-700">{shipment.label} · <span className={shipment.status === 'EXCEPTION' || shipment.status === 'RETURNED' ? 'text-red-700' : ''}>{shipment.statusLabel}</span></p>
                     {shipment.pickupConfirmation && <p className="text-xs text-muted">Pickup confirmation {shipment.pickupConfirmation}</p>}
                     {shipment.trackingCode && (
@@ -220,8 +221,20 @@ export default function DigitisationOrderPage() {
                         <Printer className="h-4 w-4" /> Print shipping label
                       </a>
                     )}
+                    {(shipment.forms ?? []).map((form: any) => (
+                      <a key={form.url} href={form.url} target="_blank" rel="noreferrer" className="btn-secondary mt-1 inline-flex items-center gap-2">
+                        <Printer className="h-4 w-4" /> Print {String(form.type).replace(/_/g, ' ')} (customs)
+                      </a>
+                    ))}
                     {shipment.direction === 'INBOUND' && ['LABEL_PURCHASED', 'PICKUP_BOOKED'].includes(shipment.status) && (
-                      <p className="text-xs text-muted">Stick the label on the outside of the box. The courier brings no label.</p>
+                      <p className="text-xs text-muted">
+                        {order.pickupDate
+                          ? 'Stick the label on the outside of the box. The courier brings no label.'
+                          : `Stick the label on the outside of the box${(shipment.forms ?? []).length ? ' and put the customs papers in a pouch on it' : ''}, then hand the parcel in at a ${shipment.dropOff?.carrierName ?? 'carrier'} drop-off point.`}
+                        {shipment.dropOff?.url && !order.pickupDate && (
+                          <> <a href={shipment.dropOff.url} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-0.5 text-primary-700 hover:underline">Find a drop-off point <ExternalLink className="h-3 w-3" /></a></>
+                        )}
+                      </p>
                     )}
                   </div>
                 ))}
@@ -231,12 +244,28 @@ export default function DigitisationOrderPage() {
               <section className="card space-y-3 border-amber-200 p-5" data-testid="admin-shipping">
                 <h3 className="text-sm font-semibold text-ink">Admin: shipping</h3>
                 {order.shippingError && (
-                  <p className="rounded-lg bg-red-50 px-3 py-2 text-xs text-red-800">Booking failed {order.shippingAttempts}× - {order.shippingError}</p>
+                  <p className="rounded-lg bg-red-50 px-3 py-2 text-xs text-red-800">Label failed {order.shippingAttempts}× - {order.shippingError}</p>
                 )}
                 {['PAID', 'ON_HOLD'].includes(order.status) && order.paidAt && (
-                  <button type="button" disabled={retrying} onClick={() => adminAction(() => retryShipping({ variables: { number: order.number } }), 'Booking ran - see the courier card and the timeline.')} className="btn-secondary w-full">
-                    {retrying ? 'Booking…' : 'Book label and pickup again'}
-                  </button>
+                  <>
+                    <button type="button" disabled={retrying} onClick={() => adminAction(() => retryShipping({ variables: { number: order.number } }), 'Label job ran - see the shipping card and the timeline.')} className="btn-secondary w-full">
+                      {retrying ? 'Working…' : order.pickupDate ? 'Book label and pickup again' : 'Issue label again'}
+                    </button>
+                    {!order.pickupDate && (
+                      <button
+                        type="button"
+                        disabled={retrying}
+                        onClick={() => {
+                          const value = window.prompt('The carrier now charges more than quoted. Accept up to which amount, in the carrier currency (e.g. 12.90)? The lab pays the difference; the customer is not charged.');
+                          const cents = Math.round(Number(String(value ?? '').replace(',', '.')) * 100);
+                          if (cents > 0) adminAction(() => retryShipping({ variables: { number: order.number, approvedCostCents: cents } }), 'Label job ran with the approved cost.');
+                        }}
+                        className="btn-secondary w-full"
+                      >
+                        Accept a higher carrier price…
+                      </button>
+                    )}
+                  </>
                 )}
                 {order.originalsChoice === 'RETURN' && ['RECEIVED', 'IN_PROGRESS', 'QUALITY_CHECK', 'FILES_READY'].includes(order.status) && !order.shipments.some((s: any) => s.direction === 'RETURN' && s.status !== 'CANCELLED') && (
                   <button
@@ -258,12 +287,12 @@ export default function DigitisationOrderPage() {
                     {order.status === 'PENDING_PAYMENT' ? 'Cancel order' : 'Cancel and refund'}
                   </button>
                 )}
-                {order.canCancel && order.status !== 'PENDING_PAYMENT' && <p className="text-xs text-muted">Possible until the courier is booked.</p>}
+                {order.canCancel && order.status !== 'PENDING_PAYMENT' && <p className="text-xs text-muted">Possible until your shipping label is issued.</p>}
               </section>
             )}
             <section className="card space-y-4 p-5">
               <div>
-                <h3 className="mb-1 text-sm font-semibold text-ink">Pickup on {formatPickupDate(order.pickupDate)}</h3>
+                <h3 className="mb-1 text-sm font-semibold text-ink">{order.pickupDate ? `Pickup on ${formatPickupDate(order.pickupDate)}` : 'Sent from'}</h3>
                 <Address value={order.pickupAddress} />
               </div>
               <div>
@@ -278,12 +307,12 @@ export default function DigitisationOrderPage() {
             <section className="card space-y-2 p-5" data-testid="order-help">
               <h3 className="text-sm font-semibold text-ink">A problem with this order?</h3>
               <ul className="space-y-1 text-sm">
-                {[['DELIVERY', 'Pickup or delivery'], ['QUALITY', 'Quality of a recording'], ['ORIGINALS', 'My originals'], ['BILLING', 'Payment or refund']].map(([type, label]) => (
+                {[['DELIVERY', 'Shipping or delivery'], ['QUALITY', 'Quality of a recording'], ['ORIGINALS', 'My originals'], ['BILLING', 'Payment or refund']].map(([type, label]) => (
                   <li key={type}><Link href={`/support/new?order=${order.number}&type=${type}`} className="text-primary-700 hover:underline">{label}</Link></li>
                 ))}
               </ul>
             </section>
-            {!closed && rank >= 1 && rank <= ORDER_RANK.indexOf('PICKUP_BOOKED') && (
+            {!closed && rank >= 1 && rank <= ORDER_RANK.indexOf('LABEL_READY') && (
               <section className="card space-y-2 p-5">
                 <h3 className="text-sm font-semibold text-ink">Packing slip</h3>
                 <p className="text-sm text-muted">Print it and put it in the box, on top of your recordings.</p>
@@ -298,7 +327,7 @@ export default function DigitisationOrderPage() {
       <section className="hidden p-10 text-black print:block">
         <p className="text-sm">mymusic.coach - digitisation service</p>
         <h1 className="mt-2 text-4xl font-bold">{order.number}</h1>
-        <p className="mt-2">{order.pickupAddress?.name} · {order.itemCount} item{order.itemCount === 1 ? '' : 's'} · pickup {formatPickupDate(order.pickupDate)}</p>
+        <p className="mt-2">{order.pickupAddress?.name} · {order.itemCount} item{order.itemCount === 1 ? '' : 's'}{order.pickupDate ? ` · pickup ${formatPickupDate(order.pickupDate)}` : ''}</p>
         <table className="mt-6 w-full text-left">
           <thead><tr><th className="border-b py-1">Item</th><th className="border-b py-1 text-right">Quantity</th></tr></thead>
           <tbody>

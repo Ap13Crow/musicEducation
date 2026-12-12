@@ -7,12 +7,10 @@
 --                                           refuses any later change.
 --   DigitisationOrder.merchantAccountRef - the Stripe account (acct_...) that
 --                                           takes the payment; immutable too.
---   DigitisationOrder.deliveryMethod     - COURIER_PICKUP (EasyPost, as
---                                           before) or SWISS_POST_DROPOFF.
---   DigitisationShipment.provider        - EASYPOST or SWISS_POST; Swiss Post
---                                           labels have no EasyPost id.
---   DigitisationShipment.labelSha256     - a label PDF an admin attached
---                                           (Library store, served signed).
+--   DigitisationOrder.deliveryMethod     - COURIER_PICKUP (orders from
+--                                           before) or DROP_OFF (067).
+--   DigitisationShipment.provider        - EASYPOST (or a direct carrier
+--                                           adapter later).
 --   LibraryItem.digitisationOrderId      - the private recordings of an order.
 -- Idempotent: safe to run on every deploy.
 
@@ -29,7 +27,7 @@ EXCEPTION WHEN duplicate_object THEN NULL;
 END $$;
 DO $$
 BEGIN
-  ALTER TABLE "DigitisationOrder" ADD CONSTRAINT "DigitisationOrder_deliveryMethod_check" CHECK ("deliveryMethod" IN ('COURIER_PICKUP', 'SWISS_POST_DROPOFF'));
+  ALTER TABLE "DigitisationOrder" ADD CONSTRAINT "DigitisationOrder_deliveryMethod_check" CHECK ("deliveryMethod" IN ('COURIER_PICKUP', 'DROP_OFF'));
 EXCEPTION WHEN duplicate_object THEN NULL;
 END $$;
 -- A pilot order always names the Stripe account that takes its money.
@@ -56,10 +54,6 @@ CREATE TRIGGER "DigitisationOrder_merchant_fixed" BEFORE UPDATE ON "Digitisation
 
 ALTER TABLE "DigitisationShipment" ADD COLUMN IF NOT EXISTS "provider" TEXT NOT NULL DEFAULT 'EASYPOST';
 ALTER TABLE "DigitisationShipment" ALTER COLUMN "easypostShipmentId" DROP NOT NULL;
-ALTER TABLE "DigitisationShipment" ADD COLUMN IF NOT EXISTS "labelSha256" TEXT;
--- One live label per direction and order (a cancelled one may be replaced).
-CREATE UNIQUE INDEX IF NOT EXISTS "DigitisationShipment_live_direction_key"
-  ON "DigitisationShipment"("orderId", "direction") WHERE "status" <> 'CANCELLED' AND "provider" = 'SWISS_POST';
 
 ALTER TABLE "LibraryItem" ADD COLUMN IF NOT EXISTS "digitisationOrderId" TEXT;
 DO $$

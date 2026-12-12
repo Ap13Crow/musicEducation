@@ -136,7 +136,7 @@ describe('digitisation shipping', () => {
     });
     expect(live.shippingEstimated).toBe(false);
     expect(live.extraLines.map((line) => [line.sku, line.totalCents, line.label])).toEqual([
-      ['SHIPPING_PICKUP', 1173, 'Courier pickup to our studio (USPS Ground Advantage)'],
+      ['SHIPPING_INBOUND', 1173, 'Prepaid label to our studio (USPS Ground Advantage), you drop the parcel off'],
       ['SHIPPING_RETURN', 1915, 'Return of your originals (FedEx Ground)'],
     ]);
     expect(live.totalCents).toBe(quote.totalCents + 1173 + 1915);

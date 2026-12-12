@@ -28,6 +28,7 @@ import { digitisationResolvers } from './digitisation.js';
 import { digitisationAdminResolvers } from './digitisationAdmin.js';
 import { digitisationOrderResolvers } from './digitisationOrders.js';
 import { digitisationLabResolvers } from './digitisationLab.js';
+import { digitisationRouteResolvers } from './digitisationRoutes.js';
 import { supportResolvers } from './support.js';
 import { DateTimeResolver, JSONResolver } from 'graphql-scalars';
 
@@ -74,5 +75,6 @@ export const resolvers = mergeResolvers([
   digitisationAdminResolvers,
   digitisationOrderResolvers,
   digitisationLabResolvers,
+  digitisationRouteResolvers,
   supportResolvers,
 ]);

@@ -10,21 +10,18 @@ import {
   merchantAccountId,
   merchantSecretKey,
   merchantWebhookSecret,
-  pilotShipping,
   verifyMerchantAccount,
 } from '../lib/digitisationMerchants.js';
-import { ShippingInputError, type Leg } from '../lib/digitisationShipping.js';
 import { queueCustomerMail } from '../lib/digitisationShippingService.js';
-import { applySwissPostScan, attachSwissPostLabel, swissPostProvider } from '../lib/swissPostPilot.js';
+import { routeBlockers } from '../lib/digitisationRoutes.js';
 import { ingestUploadedTracks } from '../lib/libraryRecordings.js';
-import { deleteStoredUpload, libraryMediaStoreConfigured, readStoredUpload } from '../lib/libraryMediaStore.js';
-import { isOwnedUploadUrl, localKeyFromUrl } from '../lib/storage.js';
+import { deleteStoredUpload, libraryMediaStoreConfigured } from '../lib/libraryMediaStore.js';
 import { libraryShareUrl } from '../lib/libraryLinks.js';
 import { loadOrder, presentOrder } from './digitisationOrders.js';
 import { logger } from '../utils/logger.js';
 
 // The lab side of a digitisation order (admin only), plus the Swiss pilot's
-// launch switch and Swiss Post labels (docs/plans/digitisation-service.md):
+// launch switch (docs/plans/digitisation-service.md):
 //   receive the parcel -> start -> attach the transfers (private Library
 //   items owned by the customer) -> quality check -> files ready ->
 //   return label (RETURN) or donation/disposal (DONATE / DISPOSE).
@@ -36,7 +33,6 @@ const badInput = (message: string): never => {
   throw new GraphQLError(message, { extensions: { code: 'BAD_USER_INPUT' } });
 };
 
-const MAX_LABEL_BYTES = 5 * 1024 * 1024;
 // The lab's working steps after the parcel has arrived.
 const LAB_STEPS: Record<string, string[]> = {
   IN_PROGRESS: ['RECEIVED'],
@@ -72,16 +68,22 @@ async function pilotStatus(prisma: Prisma) {
   }
   const lab = await prisma.digitisationLab.findUnique({ where: { code: 'CH' } });
   if (!lab?.enabled) problems.push('The CH lab is closed (Admin > Digitisation > Labs).');
-  const shipping = await pilotShipping(prisma);
+  // Swiss shipping: the CH -> CH routes must be live-checked and on
+  // (Admin > Digitisation > Shipping routes); checkout refuses otherwise.
+  const routes = await prisma.digitisationRoute.findMany({ where: { market: 'CH' } });
+  const inbound = routes.find((route: any) => route.direction === 'INBOUND');
+  const routeProblems = inbound ? routeBlockers(inbound as any, lab as any) : ['No CH inbound route exists.'];
+  if (!inbound?.enabled) problems.push(`The CH -> CH shipping route is off${routeProblems.length ? `: ${routeProblems.join(' ')}` : '.'}`);
   return {
     enabled: await chPilotEnabled(prisma),
     stripeConfigured: Boolean(key && merchantAccountId('APOLLON_CH')),
     stripeMode: key ? (keyIsLive(key) ? 'LIVE' : 'TEST') : null,
     accountVerified,
     webhookConfigured: Boolean(merchantWebhookSecret('APOLLON_CH')),
-    swissPostApiConnected: swissPostProvider.configured(),
+    shippingRouteEnabled: Boolean(inbound?.enabled),
+    returnRouteEnabled: Boolean(routes.find((route: any) => route.direction === 'RETURN')?.enabled),
+    // There is no courier pickup any more.
     pickupEnabled: false,
-    shipping,
     problems,
   };
 }
@@ -110,46 +112,6 @@ export const digitisationLabResolvers = {
         await auditAdminChange(prisma, user!.id, { area: 'digitisation.settings', action: enabled ? 'ch-pilot-on' : 'ch-pilot-off', target: CH_PILOT_SETTING, before: before?.value ?? null, after: value });
       }
       return pilotStatus(prisma);
-    },
-
-    // Swiss pilot: attach a Swiss Post label (PDF from requestUploadUrl
-    // purpose SHIPPING_LABEL, optional) and its tracking number.
-    async attachDigitisationLabel(_: unknown, { number, input }: any, { prisma, user }: GraphQLContext) {
-      requireRole(user, 'ADMIN');
-      const order = await loadOrder(prisma, number, user!);
-      const direction = String(input?.direction ?? '') as Leg;
-      if (direction !== 'INBOUND' && direction !== 'RETURN') badInput('Direction must be INBOUND or RETURN.');
-      let labelPdf: Buffer | null = null;
-      let uploadKey: string | null = null;
-      if (input?.labelFileUrl) {
-        uploadKey = localKeyFromUrl(String(input.labelFileUrl));
-        if (!uploadKey || !isOwnedUploadUrl(String(input.labelFileUrl), 'SHIPPING_LABEL', user!.id)) badInput('The label must come from requestUploadUrl(purpose: SHIPPING_LABEL).');
-        if (!libraryMediaStoreConfigured()) badInput('File storage is not configured.');
-        labelPdf = (await readStoredUpload(uploadKey!, MAX_LABEL_BYTES).catch(() => badInput('The label was not uploaded completely - please upload it again.'))).bytes;
-      }
-      try {
-        await attachSwissPostLabel(prisma, order, { direction, trackingCode: input?.trackingCode, service: input?.service ?? null, labelPdf, actorId: user!.id });
-      } catch (error) {
-        if (error instanceof ShippingInputError) badInput(error.message);
-        throw error;
-      }
-      if (uploadKey) await deleteStoredUpload(uploadKey).catch((error) => logger.warn({ error }, 'Uploaded label copy not removed'));
-      return reload(prisma, number, user!);
-    },
-
-    // Swiss pilot: a tracking scan entered by the lab while the Swiss Post
-    // API is not connected (drop-off seen, delivered, problem...).
-    async recordDigitisationShipmentScan(_: unknown, { shipmentId, status, message, location }: any, { prisma, user }: GraphQLContext) {
-      requireRole(user, 'ADMIN');
-      const shipment = await prisma.digitisationShipment.findUnique({ where: { id: String(shipmentId) }, include: { order: true } });
-      if (!shipment) badInput('Shipment not found.');
-      try {
-        await applySwissPostScan(prisma, shipment!.id, { status: String(status), message: String(message ?? status).trim() || String(status), at: new Date().toISOString(), location: location ?? null }, user!.id);
-      } catch (error) {
-        if (error instanceof ShippingInputError) badInput(error.message);
-        throw error;
-      }
-      return reload(prisma, shipment!.order.number, user!);
     },
 
     // Check-in at the lab: how many items arrived, and their condition.
