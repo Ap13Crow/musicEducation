@@ -10,11 +10,11 @@ import { GraphQLError } from 'graphql';
 //               placed before the Swiss pilot, and every non-Swiss order.
 //               Uses the shared STRIPE_SECRET_KEY / STRIPE_WEBHOOK_SECRET.
 //  - APOLLON_CH Apollon Care AG (Switzerland), seller and lab operator of
-//               new Swiss (CH, CHF) orders while the pilot switch is on.
-//               Prepared - in Stripe TEST mode only, for admin test orders -
-//               as seller for the other pilot origins (DE, FR, GB, US), all
-//               shipped to its Swiss lab. Uses its own, separate Stripe
-//               account (STRIPE_APOLLON_CH_*), never the shared key.
+//               new orders from the pilot markets (Switzerland, plus DE, FR,
+//               GB, US once listed), all shipped to its Swiss lab. Admin
+//               test orders only until a market is explicitly activated for
+//               live orders. Uses its own, separate Stripe account
+//               (STRIPE_APOLLON_CH_*), never the shared key.
 //
 // The merchant is written onto the order when it is created and a
 // database trigger (066-digitisation-ch-pilot.sql) refuses to change it,
@@ -99,55 +99,75 @@ export async function chPilotEnabled(prisma: SettingsDb): Promise<boolean> {
   return row?.value === 'true';
 }
 
-// The other pilot origins Apollon can sell to - all ship to its Swiss lab.
-// AdminSetting "digitisation.chPilot.testMarkets" (JSON list) prepares them
-// under Apollon, but only while Apollon's Stripe key is a TEST key and only
-// for admin test orders. In live mode they stay with the LLC until going
-// live there is separately authorised (legal review of the terms for those
-// consumers): add them to APOLLON_LIVE_MARKETS then.
-export const APOLLON_TEST_MARKETS = ['DE', 'FR', 'GB', 'US'] as const;
-export const APOLLON_LIVE_MARKETS: readonly string[] = [PILOT_COUNTRY];
-export const CH_PILOT_TEST_MARKETS_SETTING = 'digitisation.chPilot.testMarkets';
+// ── Who sells, and whether the order can be taken ───────────────────────────
+// The seller depends on settings only, never on which Stripe key is
+// installed:
+//  - Switzerland, and every other pilot origin listed in AdminSetting
+//    "digitisation.chPilot.markets" (DE, FR, GB, US), is sold by Apollon.
+//    Such a market never falls back to the LLC; removing it from the list
+//    is the explicit way back.
+//  - Every other country: the LLC, exactly as before the pilot.
+// Whether an Apollon order can be taken right now:
+//  - LIVE (public): the pilot is on, the market was explicitly activated
+//    (setDigitisationApollonLive, AdminSetting "digitisation.chPilot.
+//    liveMarkets") and Apollon's live key is installed;
+//  - TEST: the pilot is on, Apollon's key is a TEST key, and the buyer is
+//    an admin (Stripe test payments, nothing is charged);
+//  - otherwise the checkout is closed for that market - for everybody.
+export const PILOT_MARKETS = ['CH', 'DE', 'FR', 'GB', 'US'] as const;
+export const CH_PILOT_MARKETS_SETTING = 'digitisation.chPilot.markets';
+export const CH_PILOT_LIVE_SETTING = 'digitisation.chPilot.liveMarkets';
+export type SellerMode = 'LIVE' | 'TEST';
 
-export async function apollonTestMarkets(prisma: SettingsDb): Promise<string[]> {
-  const row = await prisma.adminSetting.findUnique({ where: { key: CH_PILOT_TEST_MARKETS_SETTING } });
+async function marketList(prisma: SettingsDb, key: string): Promise<string[]> {
+  const row = await prisma.adminSetting.findUnique({ where: { key } });
   try {
     const list = JSON.parse(row?.value ?? '[]');
-    return Array.isArray(list) ? list.filter((code) => APOLLON_TEST_MARKETS.includes(code)) : [];
+    return Array.isArray(list) ? list.filter((code) => PILOT_MARKETS.includes(code)) : [];
   } catch {
     return [];
   }
 }
 
+// The pilot markets: Switzerland always, plus the listed origins.
+export async function apollonPilotMarkets(prisma: SettingsDb): Promise<string[]> {
+  return [PILOT_COUNTRY, ...(await marketList(prisma, CH_PILOT_MARKETS_SETTING)).filter((code) => code !== PILOT_COUNTRY)];
+}
+
+// The markets explicitly activated for live (public) Apollon orders.
+export async function apollonLiveMarkets(prisma: SettingsDb): Promise<string[]> {
+  return marketList(prisma, CH_PILOT_LIVE_SETTING);
+}
+
 export type SellerRouting = {
   pilotEnabled: boolean;
-  // Prepared non-Swiss markets (test mode), Apollon's key mode (null = no key),
-  // whether the buyer is an admin, and the market's own currency.
-  testMarkets?: string[];
-  apollonKeyLive?: boolean | null;
-  isAdmin?: boolean;
+  pilotMarkets: string[];
+  liveMarkets: string[];
+  // Mode of Apollon's installed key (null = no key): decides only whether
+  // an order can be taken, never who sells it.
+  apollonKeyLive: boolean | null;
+  isAdmin: boolean;
   marketCurrency?: string;
+  marketName?: string;
 };
 
-// The seller of a new order. Switzerland is Apollon-only: with the pilot
-// off, Swiss orders are not taken at all (they never fall back to the LLC).
-// The other pilot origins go to Apollon only as prepared admin test orders
-// (pilot on, market listed, Apollon key in TEST mode, in the market's
-// currency); otherwise they keep the LLC, exactly as before the pilot.
-export function merchantForNewOrder(country: string, currency: string, routing: SellerRouting | boolean): { merchant: Merchant | null; problem: string | null } {
-  const ctx: SellerRouting = typeof routing === 'boolean' ? { pilotEnabled: routing } : routing;
-  const pilotEnabled = ctx.pilotEnabled;
-  if (country !== PILOT_COUNTRY) {
-    const apollon =
-      pilotEnabled &&
-      (APOLLON_LIVE_MARKETS.includes(country) || (ctx.apollonKeyLive === false && ctx.isAdmin === true && (ctx.testMarkets ?? []).includes(country)));
-    if (!apollon) return { merchant: MERCHANTS.LLC, problem: null };
-    if (ctx.marketCurrency && currency !== ctx.marketCurrency) return { merchant: null, problem: `Orders from ${country} are paid in ${ctx.marketCurrency}.` };
-    return { merchant: MERCHANTS.APOLLON_CH, problem: null };
+export function merchantForNewOrder(country: string, currency: string, ctx: SellerRouting): { merchant: Merchant | null; problem: string | null; mode: SellerMode | null } {
+  if (country !== PILOT_COUNTRY && !ctx.pilotMarkets.includes(country)) return { merchant: MERCHANTS.LLC, problem: null, mode: null };
+  const closed = (problem: string) => ({ merchant: null, problem, mode: null });
+  const notOpen = country === PILOT_COUNTRY ? 'Orders from Switzerland are not open yet.' : `Orders from ${ctx.marketName ?? country} are not open yet.`;
+  if (!ctx.pilotEnabled) return closed(notOpen);
+  if (ctx.marketCurrency && currency !== ctx.marketCurrency) {
+    return closed(country === PILOT_COUNTRY ? 'Swiss orders are paid in CHF.' : `Orders from ${ctx.marketName ?? country} are paid in ${ctx.marketCurrency}.`);
   }
-  if (!pilotEnabled) return { merchant: null, problem: 'Orders from Switzerland are not open yet.' };
-  if (currency !== PILOT_CURRENCY) return { merchant: null, problem: 'Swiss orders are paid in CHF.' };
-  return { merchant: MERCHANTS.APOLLON_CH, problem: null };
+  if (ctx.apollonKeyLive === true && ctx.liveMarkets.includes(country)) return { merchant: MERCHANTS.APOLLON_CH, problem: null, mode: 'LIVE' };
+  if (ctx.apollonKeyLive === false && ctx.isAdmin) return { merchant: MERCHANTS.APOLLON_CH, problem: null, mode: 'TEST' };
+  return closed(notOpen);
+}
+
+// The mode of Apollon's installed key, null without one.
+export function apollonKeyMode(env: NodeJS.ProcessEnv = process.env): SellerMode | null {
+  const key = merchantSecretKey('APOLLON_CH', env);
+  return key ? (keyIsLive(key) ? 'LIVE' : 'TEST') : null;
 }
 
 // ── Stripe per merchant ─────────────────────────────────────────────────────

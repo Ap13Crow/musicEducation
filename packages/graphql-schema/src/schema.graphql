@@ -2721,6 +2721,8 @@ type DigitisationSeller {
   policyId: ID
   policyVersion: Int
   policyTitle: String
+  # Apollon orders: LIVE (activated market) or TEST (admin test order, Stripe test payment)
+  mode: String
 }
 
 type DigitisationCheckout {
@@ -2847,9 +2849,10 @@ type DigitisationChPilotStatus {
   returnRouteEnabled: Boolean!
   # There is no courier pickup.
   pickupEnabled: Boolean!
-  # Other pilot origins Apollon sells to as admin test orders (Stripe TEST
-  # key only), and the markets it may sell to in live mode (CH).
-  testMarkets: [String!]!
+  # Markets sold by Apollon (CH plus the listed pilot origins) and those
+  # explicitly activated for live, public orders. The others take admin
+  # test orders only (Stripe TEST key) and are closed to the public.
+  markets: [String!]!
   liveMarkets: [String!]!
   problems: [String!]!
 }
@@ -2882,7 +2885,8 @@ type DigitisationRouteCheck {
   adjustmentCents: Int
   customsCharges: JSON
   missingCustoms: [String!]
-  lines: JSON
+  # INVOICE: the carrier and broker documents reconciled together
+  documents: JSON
   # CUSTOMS_RETURN / CUSTOMS_NO_RETURN: the clearance of a test parcel
   customsCase: String
   entryRef: String
@@ -2895,6 +2899,8 @@ type DigitisationRouteCheck {
   estimate: JSON
   exemption: String
   conditionsMet: Boolean
+  # The cleared test parcel held wet-cleaned records
+  wetCleaned: Boolean
   evidence: String
   # Why the check did not pass
   reasons: [String!]
@@ -2918,6 +2924,9 @@ type DigitisationRoute {
   dropOff: JSON
   notes: String
   crossBorder: Boolean!
+  # Per customs case: [{ customsCase, open, openForWetCleaned, reason }] -
+  # an option stays closed until its treatment is confirmed by a clearance.
+  customsStatus: JSON!
   checks: [DigitisationRouteCheck!]!
   # Why it cannot be switched on (empty = it can).
   blockers: [String!]!
@@ -3474,8 +3483,10 @@ type Mutation {
   buyDigitisationReturnLabel(number: String!, approvedCostCents: Int): DigitisationOrder!
   # ADMIN, Swiss pilot: launch/rollback switch (on only when configured).
   setDigitisationChPilot(enabled: Boolean!): DigitisationChPilotStatus!
-  # ADMIN: prepare Apollon as seller for DE, FR, GB, US (Stripe TEST key only, admin test orders)
-  setDigitisationApollonTestMarkets(markets: [String!]!): DigitisationChPilotStatus!
+  # ADMIN: pilot origins sold by Apollon besides CH (DE, FR, GB, US)
+  setDigitisationApollonMarkets(markets: [String!]!): DigitisationChPilotStatus!
+  # ADMIN: explicit live activation of one market (confirm: "LIVE <market>")
+  setDigitisationApollonLive(market: String!, live: Boolean!, confirm: String): DigitisationChPilotStatus!
   # ADMIN, shipping routes: configure (switches the route off and clears
   # its checks when account/service/currency change), record a live check,
   # and the per-route launch/rollback switch.

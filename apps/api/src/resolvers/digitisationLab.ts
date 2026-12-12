@@ -5,10 +5,12 @@ import type { GraphQLContext } from '../types.js';
 import { auditAdminChange } from '../lib/adminAudit.js';
 import {
   CH_PILOT_SETTING,
-  CH_PILOT_TEST_MARKETS_SETTING,
-  APOLLON_LIVE_MARKETS,
-  APOLLON_TEST_MARKETS,
-  apollonTestMarkets,
+  CH_PILOT_MARKETS_SETTING,
+  CH_PILOT_LIVE_SETTING,
+  PILOT_COUNTRY,
+  PILOT_MARKETS,
+  apollonLiveMarkets,
+  apollonPilotMarkets,
   chPilotEnabled,
   keyIsLive,
   merchantAccountId,
@@ -88,11 +90,20 @@ async function pilotStatus(prisma: Prisma) {
     returnRouteEnabled: Boolean(routes.find((route: any) => route.direction === 'RETURN')?.enabled),
     // There is no courier pickup any more.
     pickupEnabled: false,
-    // Other pilot origins prepared under Apollon (TEST mode, admin orders).
-    testMarkets: await apollonTestMarkets(prisma),
-    liveMarkets: [...APOLLON_LIVE_MARKETS],
+    // Markets sold by Apollon, and those explicitly activated for live
+    // (public) orders. All others take admin test orders only.
+    markets: await apollonPilotMarkets(prisma),
+    liveMarkets: await apollonLiveMarkets(prisma),
     problems,
   };
+}
+
+async function saveLiveMarkets(prisma: any, userId: string, before: string[], after: string[]) {
+  const value = JSON.stringify(after);
+  await prisma.adminSetting.upsert({ where: { key: CH_PILOT_LIVE_SETTING }, create: { key: CH_PILOT_LIVE_SETTING, value }, update: { value } });
+  if (JSON.stringify(before) !== value) {
+    await auditAdminChange(prisma, userId, { area: 'digitisation.settings', action: 'ch-pilot-live-markets', target: CH_PILOT_LIVE_SETTING, before: JSON.stringify(before), after: value });
+  }
 }
 
 export const digitisationLabResolvers = {
@@ -121,22 +132,50 @@ export const digitisationLabResolvers = {
       return pilotStatus(prisma);
     },
 
-    // Prepare Apollon as seller for other pilot origins: only with Apollon's
-    // Stripe TEST key, only for admin test orders. Clearing the list (or
-    // the pilot switch) is the rollback.
-    async setDigitisationApollonTestMarkets(_: unknown, { markets }: { markets: string[] }, { prisma, user }: GraphQLContext) {
+    // The pilot origins besides Switzerland that Apollon sells (DE, FR, GB,
+    // US). A listed market is Apollon's whatever key is installed: until it
+    // is activated for live orders, it takes admin test orders only and is
+    // closed to the public - it never falls back to the LLC. Removing a
+    // market (which also withdraws its live activation) returns new orders
+    // to the LLC; existing orders keep their seller.
+    async setDigitisationApollonMarkets(_: unknown, { markets }: { markets: string[] }, { prisma, user }: GraphQLContext) {
       requireRole(user, 'ADMIN');
-      const list = [...new Set((markets ?? []).map((code) => String(code).toUpperCase()))];
-      const unknown = list.filter((code) => !APOLLON_TEST_MARKETS.includes(code as any));
-      if (unknown.length) badInput(`Not a pilot origin outside Switzerland: ${unknown.join(', ')}.`);
-      const key = merchantSecretKey('APOLLON_CH');
-      if (list.length && (!key || keyIsLive(key))) badInput("Other markets can only be prepared with Apollon's Stripe TEST key.");
-      const before = await prisma.adminSetting.findUnique({ where: { key: CH_PILOT_TEST_MARKETS_SETTING } });
+      const list = [...new Set((markets ?? []).map((code) => String(code).toUpperCase()))].filter((code) => code !== PILOT_COUNTRY);
+      const unknown = list.filter((code) => !PILOT_MARKETS.includes(code as any));
+      if (unknown.length) badInput(`Not a pilot origin: ${unknown.join(', ')}.`);
+      const before = await prisma.adminSetting.findUnique({ where: { key: CH_PILOT_MARKETS_SETTING } });
       const value = JSON.stringify(list.sort());
-      await prisma.adminSetting.upsert({ where: { key: CH_PILOT_TEST_MARKETS_SETTING }, create: { key: CH_PILOT_TEST_MARKETS_SETTING, value }, update: { value } });
+      await prisma.adminSetting.upsert({ where: { key: CH_PILOT_MARKETS_SETTING }, create: { key: CH_PILOT_MARKETS_SETTING, value }, update: { value } });
+      const live = await apollonLiveMarkets(prisma);
+      const keptLive = live.filter((code) => code === PILOT_COUNTRY || list.includes(code));
+      if (keptLive.length !== live.length) await saveLiveMarkets(prisma, user!.id, live, keptLive);
       if ((before?.value ?? '[]') !== value) {
-        await auditAdminChange(prisma, user!.id, { area: 'digitisation.settings', action: 'ch-pilot-test-markets', target: CH_PILOT_TEST_MARKETS_SETTING, before: before?.value ?? null, after: value });
+        await auditAdminChange(prisma, user!.id, { area: 'digitisation.settings', action: 'ch-pilot-markets', target: CH_PILOT_MARKETS_SETTING, before: before?.value ?? null, after: value });
       }
+      return pilotStatus(prisma);
+    },
+
+    // Explicit activation of live (public) Apollon orders in one market -
+    // the only way live orders open. Needs the pilot on, the market in the
+    // pilot, Apollon's LIVE key verified against its account, and the typed
+    // confirmation "LIVE <market>". Withdrawing always works: the market
+    // closes to the public at once (it does not go to the LLC).
+    async setDigitisationApollonLive(_: unknown, { market, live, confirm }: { market: string; live: boolean; confirm?: string | null }, { prisma, user }: GraphQLContext) {
+      requireRole(user, 'ADMIN');
+      const code = String(market ?? '').toUpperCase();
+      if (!PILOT_MARKETS.includes(code as any)) badInput(`Not a pilot origin: ${code}.`);
+      const current = await apollonLiveMarkets(prisma);
+      if (live) {
+        if (confirm !== `LIVE ${code}`) badInput(`Type "LIVE ${code}" to confirm live orders sold by Apollon Care AG in ${code}.`);
+        if (!(await chPilotEnabled(prisma))) badInput('Switch the pilot on first.');
+        if (!(await apollonPilotMarkets(prisma)).includes(code)) badInput(`${code} is not a pilot market.`);
+        const key = merchantSecretKey('APOLLON_CH');
+        if (!key || !keyIsLive(key)) badInput("Live orders need Apollon's live Stripe key.");
+        const status = await pilotStatus(prisma);
+        if (!status.accountVerified) badInput(`Apollon's Stripe account is not verified: ${status.problems.join(' ')}`);
+      }
+      const next = live ? [...new Set([...current, code])].sort() : current.filter((entry) => entry !== code);
+      await saveLiveMarkets(prisma, user!.id, current, next);
       return pilotStatus(prisma);
     },
 

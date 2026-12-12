@@ -20,37 +20,41 @@ import { digitisationOrderMail } from '../lib/digitisationMail';
 // Swiss pilot (docs/plans/digitisation-service.md, "Swiss pilot"): pure parts.
 
 describe('Swiss pilot: who sells the order', () => {
-  it('routes Swiss CHF orders to Apollon Care AG only while the pilot is on', () => {
-    expect(merchantForNewOrder('CH', 'CHF', true).merchant?.code).toBe('APOLLON_CH');
-    // Off: no Swiss orders at all - never a fallback to the LLC.
-    expect(merchantForNewOrder('CH', 'CHF', false)).toEqual({ merchant: null, problem: 'Orders from Switzerland are not open yet.' });
-    expect(merchantForNewOrder('CH', 'EUR', true).merchant).toBeNull();
-  });
+  const ctx = (extra: Record<string, unknown> = {}) => ({ pilotEnabled: true, pilotMarkets: ['CH'], liveMarkets: [] as string[], apollonKeyLive: false as boolean | null, isAdmin: false, marketCurrency: 'CHF', marketName: 'Switzerland', ...extra });
 
-  it('keeps every other country with the LLC, pilot on or off', () => {
-    for (const country of ['US', 'FR', 'DE', 'GB']) {
-      expect(merchantForNewOrder(country, 'USD', true).merchant?.code).toBe('LLC');
-      expect(merchantForNewOrder(country, 'USD', false).merchant?.code).toBe('LLC');
+  it('sells Swiss orders as Apollon: admin test orders on the TEST key, live only after explicit activation', () => {
+    expect(merchantForNewOrder('CH', 'CHF', ctx({ isAdmin: true }))).toEqual({ merchant: MERCHANTS.APOLLON_CH, problem: null, mode: 'TEST' });
+    // The public: closed until Switzerland is activated, whatever key is installed.
+    for (const apollonKeyLive of [false, true, null]) {
+      expect(merchantForNewOrder('CH', 'CHF', ctx({ apollonKeyLive }))).toEqual({ merchant: null, problem: 'Orders from Switzerland are not open yet.', mode: null });
     }
+    // Activated but with a TEST key: still closed to the public (no real payment possible).
+    expect(merchantForNewOrder('CH', 'CHF', ctx({ liveMarkets: ['CH'] })).merchant).toBeNull();
+    expect(merchantForNewOrder('CH', 'CHF', ctx({ liveMarkets: ['CH'], apollonKeyLive: true }))).toEqual({ merchant: MERCHANTS.APOLLON_CH, problem: null, mode: 'LIVE' });
+    // Admins get no live order before activation either.
+    expect(merchantForNewOrder('CH', 'CHF', ctx({ isAdmin: true, apollonKeyLive: true })).merchant).toBeNull();
+    // Off: no Swiss orders at all - never a fallback to the LLC.
+    expect(merchantForNewOrder('CH', 'CHF', ctx({ pilotEnabled: false, isAdmin: true }))).toEqual({ merchant: null, problem: 'Orders from Switzerland are not open yet.', mode: null });
+    expect(merchantForNewOrder('CH', 'EUR', ctx({ isAdmin: true })).problem).toBe('Swiss orders are paid in CHF.');
   });
 
-  it('prepares Apollon as seller for DE, FR, GB and US only as admin test orders in TEST mode', () => {
-    const prepared = { pilotEnabled: true, testMarkets: ['DE', 'FR', 'GB', 'US'], apollonKeyLive: false, isAdmin: true };
+  it('lets settings, never the key, decide who sells DE, FR, GB and US', () => {
     const currency: Record<string, string> = { DE: 'EUR', FR: 'EUR', GB: 'GBP', US: 'USD' };
     for (const country of ['DE', 'FR', 'GB', 'US']) {
-      const ctx = { ...prepared, marketCurrency: currency[country] };
-      expect(merchantForNewOrder(country, currency[country], ctx).merchant?.code).toBe('APOLLON_CH');
-      // Customers, a live key, a missing key, the pilot off or the market not listed: the LLC, as before.
-      expect(merchantForNewOrder(country, currency[country], { ...ctx, isAdmin: false }).merchant?.code).toBe('LLC');
-      expect(merchantForNewOrder(country, currency[country], { ...ctx, apollonKeyLive: true }).merchant?.code).toBe('LLC');
-      expect(merchantForNewOrder(country, currency[country], { ...ctx, apollonKeyLive: null }).merchant?.code).toBe('LLC');
-      expect(merchantForNewOrder(country, currency[country], { ...ctx, pilotEnabled: false }).merchant?.code).toBe('LLC');
-      expect(merchantForNewOrder(country, currency[country], { ...ctx, testMarkets: [] }).merchant?.code).toBe('LLC');
-      // Paid in the market's currency.
-      expect(merchantForNewOrder(country, 'CHF', ctx).problem).toBe(`Orders from ${country} are paid in ${currency[country]}.`);
+      const market = (extra: Record<string, unknown> = {}) => ctx({ pilotMarkets: ['CH', country], marketCurrency: currency[country], marketName: country, ...extra });
+      // Not listed: the LLC, pilot on or off, whatever key.
+      for (const apollonKeyLive of [false, true, null]) {
+        expect(merchantForNewOrder(country, currency[country], ctx({ apollonKeyLive, marketCurrency: currency[country] })).merchant?.code).toBe('LLC');
+        expect(merchantForNewOrder(country, currency[country], ctx({ pilotEnabled: false, apollonKeyLive })).merchant?.code).toBe('LLC');
+      }
+      // Listed: Apollon's - admin test orders on the TEST key, otherwise closed. Never the LLC.
+      expect(merchantForNewOrder(country, currency[country], market({ isAdmin: true }))).toMatchObject({ mode: 'TEST', merchant: { code: 'APOLLON_CH' } });
+      for (const extra of [{}, { apollonKeyLive: true }, { apollonKeyLive: null }, { isAdmin: true, apollonKeyLive: true }, { pilotEnabled: false, isAdmin: true }]) {
+        expect(merchantForNewOrder(country, currency[country], market(extra))).toEqual({ merchant: null, problem: `Orders from ${country} are not open yet.`, mode: null });
+      }
+      expect(merchantForNewOrder(country, currency[country], market({ liveMarkets: [country], apollonKeyLive: true }))).toMatchObject({ mode: 'LIVE', merchant: { code: 'APOLLON_CH' } });
+      expect(merchantForNewOrder(country, 'CHF', market({ isAdmin: true })).problem).toBe(`Orders from ${country} are paid in ${currency[country]}.`);
     }
-    // Switzerland is unchanged.
-    expect(merchantForNewOrder('CH', 'CHF', { ...prepared, isAdmin: false }).merchant?.code).toBe('APOLLON_CH');
   });
 
   it('treats orders and sessions from before the pilot as LLC', () => {

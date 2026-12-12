@@ -13,11 +13,11 @@ import { gql, useMutation, useQuery } from '@apollo/client';
 
 const ROUTE_FIELDS = `
   id market direction labCode enabled provider carrierAccountIds carrier service rateCurrency providerOptions
-  customs dropOff notes crossBorder blockers updatedAt
+  customs customsStatus dropOff notes crossBorder blockers updatedAt
   checks {
     name required recorded passed mode at amountCents portalAmountCents currency trackingCode location firstScanAt quotedCents note reasons
-    invoiceRef carrierCents adjustmentCents customsCharges missingCustoms
-    customsCase entryRef procedure payer declaredValueCents dutyCents taxCents brokerageCents exemption conditionsMet
+    invoiceRef carrierCents adjustmentCents customsCharges missingCustoms documents
+    customsCase entryRef procedure payer declaredValueCents dutyCents taxCents brokerageCents exemption conditionsMet wetCleaned
   }
 `;
 const GET_ROUTES = gql`query DigitisationRoutes { digitisationRoutes { ${ROUTE_FIELDS} } }`;
@@ -41,9 +41,9 @@ const CHECK_HELP: Record<string, string> = {
   RATE: 'Price the account returned (live key) vs. the carrier portal for the same parcel, in the expected currency.',
   LABEL: 'A live label was bought and prints correctly (tracking number).',
   DROPOFF: 'A drop-off point accepted that label: the first carrier scan.',
-  INVOICE: 'The carrier invoice for that label, line by line: carrier charges vs. the quote; duty, import tax and brokerage listed apart. Leave a charge empty only if the invoice does not state it - across a border that fails the check (a missing charge is not zero).',
-  CUSTOMS_RETURN: 'A test parcel cleared under the "originals returned" treatment: same procedure and payer, every charge stated, within the estimate, conditions of any exemption evidenced.',
-  CUSTOMS_NO_RETURN: 'A test parcel cleared under the "no return" (definitive import) treatment.',
+  INVOICE: 'The final documents of that label, reconciled together: the carrier invoice (charges vs. the quote) and, if customs is billed separately, the broker invoice. Duty, import tax and brokerage are listed apart. Leave a charge empty only if no document states it - across a border that fails the check (a missing charge is not zero); a charge billed by both is flagged.',
+  CUSTOMS_RETURN: 'A test parcel cleared under the "originals returned" treatment: same procedure and payer, every charge stated, within the estimate, conditions of any exemption evidenced. Opens the "return my originals" option; tick wet-cleaned records only if the parcel held them.',
+  CUSTOMS_NO_RETURN: 'A test parcel cleared under the "no return" (definitive import) treatment. Opens donation and recycling.',
 };
 
 // Invoice lines: carrier charges (vs. the quote) and customs charges (apart).
@@ -132,7 +132,7 @@ function RouteEditor({ route, onDone }: { route: any; onDone(): void }) {
       {route.crossBorder && (
         <div className="grid gap-3 sm:grid-cols-2">
           {field('customsReturn', 'Customs - originals returned (JSON)', '{"procedure":"...","payer":"CUSTOMER_AT_CHECKOUT","dutyPercent":0,"taxPercent":8.1,"brokerageCents":1500,"currency":"CHF","exemption":null,"conditions":null}')}
-          {route.direction === 'INBOUND' && field('customsNoReturn', 'Customs - no return, definitive import (JSON)', 'Same fields. Duty, tax and brokerage must all be stated; no duty and no tax needs "exemption" and "conditions".')}
+          {route.direction === 'INBOUND' && field('customsNoReturn', 'Customs - no return, definitive import (JSON)', 'Same fields. Duty, tax and brokerage must all be stated; no duty and no tax needs "exemption" and "conditions". "wetCleaned": true only once confirmed for wet-cleaned records.')}
         </div>
       )}
       {field('notes', 'Notes')}
@@ -161,8 +161,10 @@ function CheckForm({ route, check, onDone }: { route: any; check: string; onDone
     if (check === 'LABEL') Object.assign(payload, { trackingCode: values.trackingCode, printable });
     if (check === 'DROPOFF') Object.assign(payload, { trackingCode: values.trackingCode, location: values.location, accepted, firstScanAt: values.firstScanAt ? new Date(values.firstScanAt).toISOString() : null });
     if (check === 'INVOICE') {
-      const lines = INVOICE_LINES.filter(([key]) => (values[key] ?? '').trim() !== '').map(([key, kind]) => ({ kind, amountCents: cents(values[key]) }));
-      Object.assign(payload, { invoiceRef: values.invoiceRef, quotedCents: cents(values.quoted ?? ''), currency: values.currency, lines });
+      const stated = (rows: Array<[string, string, string]>, prefix = '') => rows.filter(([key]) => (values[prefix + key] ?? '').trim() !== '').map(([key, kind]) => ({ kind, amountCents: cents(values[prefix + key]) }));
+      const documents = [{ issuer: 'CARRIER', ref: values.invoiceRef, currency: values.currency, lines: stated(INVOICE_LINES) }];
+      if ((values.brokerRef ?? '').trim()) documents.push({ issuer: 'BROKER', ref: values.brokerRef, currency: values.brokerCurrency, lines: stated(INVOICE_LINES.filter(([, kind]) => ['DUTY', 'IMPORT_TAX', 'BROKERAGE'].includes(kind)), 'broker_') });
+      Object.assign(payload, { quotedCents: cents(values.quoted ?? ''), documents });
     }
     if (check.startsWith('CUSTOMS_')) {
       const optional = (key: string) => ((values[key] ?? '').trim() === '' ? null : cents(values[key]));
@@ -177,6 +179,7 @@ function CheckForm({ route, check, onDone }: { route: any; check: string; onDone
         brokerageCents: optional('brokerage'),
         evidence: values.evidence,
         conditionsMet: accepted,
+        wetCleaned: printable,
       });
     }
     try {
@@ -205,7 +208,10 @@ function CheckForm({ route, check, onDone }: { route: any; check: string; onDone
             {input('invoiceRef', 'Invoice number')}
             {input('quoted', 'Quoted', { placeholder: '10.50' })}
             {input('currency', 'Currency')}
-            {INVOICE_LINES.map(([key, , label]) => input(key, label, { placeholder: 'not stated' }))}
+            {INVOICE_LINES.map(([key, , label]) => input(key, `Carrier: ${label}`, { placeholder: 'not stated' }))}
+            {input('brokerRef', 'Broker invoice no. (if billed separately)')}
+            {input('brokerCurrency', 'Broker currency')}
+            {INVOICE_LINES.filter(([, kind]) => ['DUTY', 'IMPORT_TAX', 'BROKERAGE'].includes(kind)).map(([key, , label]) => input(`broker_${key}`, `Broker: ${label}`, { placeholder: 'not stated' }))}
           </>
         )}
         {check.startsWith('CUSTOMS_') && (
@@ -220,6 +226,7 @@ function CheckForm({ route, check, onDone }: { route: any; check: string; onDone
             {input('brokerage', 'Brokerage', { placeholder: 'not stated' })}
             {input('evidence', 'Evidence (documents)')}
             <label className="flex items-center gap-2 text-xs"><input type="checkbox" checked={accepted} onChange={(event) => setAccepted(event.target.checked)} /> Conditions of the exemption met and evidenced</label>
+            <label className="flex items-center gap-2 text-xs"><input type="checkbox" checked={printable} onChange={(event) => setPrintable(event.target.checked)} /> The parcel held wet-cleaned records</label>
           </>
         )}
       </div>
@@ -295,6 +302,13 @@ export function RoutesSection() {
               ))}
             </ul>
             {checking && checking.id === route.id && <CheckForm route={route} check={checking.check} onDone={() => { setChecking(null); refetch(); }} />}
+            {route.customsStatus.length > 0 && (
+              <p className="mt-2 text-xs text-muted">
+                {route.customsStatus
+                  .map((c: any) => `${c.customsCase === 'RETURN' ? 'Return originals' : 'Donate / recycle'}: ${c.open ? (c.customsCase === 'RETURN' ? (c.openForWetCleaned ? 'open' : 'open, not for wet-cleaned records') : 'open') : 'closed (not confirmed)'}`)
+                  .join(' · ')}
+              </p>
+            )}
             {!route.enabled && route.blockers.length > 0 && (
               <ul className="mt-2 list-inside list-disc text-xs text-amber-900">
                 {route.blockers.map((blocker: string) => <li key={blocker}>{blocker}</li>)}

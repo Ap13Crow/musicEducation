@@ -28,7 +28,7 @@ const GET_CHECKOUT = gql`
   query DigitisationCheckout($input: DigitisationCheckoutInput!) {
     digitisationCheckout(input: $input) {
       available problems currency itemCount serviceCents totalCents shippingEstimated adminTrial customsDeclaration
-      seller { legalName sellerLine }
+      seller { legalName sellerLine mode }
       importCharges { leg amountCents payer charged customsCase procedure dutyCents taxCents brokerageCents }
       lines { sku label quantity totalCents }
       extraLines { sku label quantity totalCents }
@@ -406,6 +406,7 @@ export default function DigitiseCheckoutPage() {
                         Not included: estimated duty and import tax of about {formatMoney(charge.dutyCents + charge.taxCents, currency)} and customs clearance of about {formatMoney(charge.brokerageCents, currency)} {charge.leg === 'RETURN' ? 'when your originals come back' : 'on arrival'}, paid to the carrier on delivery. The actual amounts are set by customs.
                       </p>
                     ))}
+                  {checkout.seller?.mode === 'TEST' && <p className="rounded-lg bg-sky-50 px-3 py-2 text-xs text-sky-900">Test order: paid with a Stripe test payment - nothing is charged. Live orders open per country only after explicit activation.</p>}
                   {checkout.adminTrial && <p className="rounded-lg bg-sky-50 px-3 py-2 text-xs text-sky-900">Admin test: this shipping route is not live yet (EasyPost test key).</p>}
                   {checkout.problems.map((problem: string) => <p key={problem} className="rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-900">{problem}</p>)}
                 </>

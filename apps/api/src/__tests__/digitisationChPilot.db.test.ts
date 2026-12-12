@@ -143,7 +143,7 @@ function fakeStripe(name: string, accountId: string) {
         create: async (params: any) => {
           const id = `cs_test_${name}_${++sequence}`;
           const amount = params.line_items.reduce((sum: number, line: any) => sum + line.price_data.unit_amount * line.quantity, 0);
-          const session = { id, object: 'checkout.session', url: `https://checkout.stripe.test/${id}`, metadata: params.metadata, amount_total: amount, currency: params.line_items[0].price_data.currency, payment_status: 'unpaid', payment_intent: null, livemode: false };
+          const session = { id, object: 'checkout.session', url: `https://checkout.stripe.test/${id}`, metadata: params.metadata, amount_total: amount, currency: params.line_items[0].price_data.currency, payment_status: 'unpaid', payment_intent: null, livemode: name === 'apollon' && /^(sk|rk)_live_/.test(process.env.STRIPE_APOLLON_CH_SECRET_KEY ?? '') };
           sessions.set(id, session);
           calls.sessions.push(params);
           return session;
@@ -393,6 +393,31 @@ suite('Swiss pilot and drop-off shipping (database)', () => {
     const status = await LM.setDigitisationChPilot(null, { enabled: true }, ctx('admin'));
     expect(status).toMatchObject({ enabled: true, accountVerified: true, stripeMode: 'TEST', webhookConfigured: true, pickupEnabled: false, shippingRouteEnabled: true, returnRouteEnabled: true });
     expect(await prisma.adminAuditLog.count({ where: { target: CH_PILOT_SETTING } })).toBe(1);
+  });
+
+  // ── Live orders only after explicit activation ────────────────────────────
+  it('keeps Swiss checkout to admin test orders until Switzerland is explicitly activated for live orders', async () => {
+    // TEST key: admins place Stripe test orders; the public is closed - never sent to the LLC.
+    const asCustomer = await Q.digitisationCheckout(null, { input: chInput() }, ctx('customer'));
+    expect(asCustomer).toMatchObject({ available: false, seller: null });
+    expect(asCustomer.problems).toContain('Orders from Switzerland are not open yet.');
+    const asAdmin = await Q.digitisationCheckout(null, { input: chInput() }, ctx('admin'));
+    expect(asAdmin.seller).toMatchObject({ code: 'APOLLON_CH', mode: 'TEST' });
+    await expect(LM.setDigitisationApollonLive(null, { market: 'CH', live: true, confirm: 'LIVE CH' }, ctx('admin'))).rejects.toThrow("Apollon's live Stripe key");
+
+    // Live key installed: still closed - for admins too - until activation. The key alone opens nothing.
+    process.env.STRIPE_APOLLON_CH_SECRET_KEY = 'sk_live_apollon';
+    clearMerchantAccountCache();
+    for (const who of ['customer', 'admin']) {
+      const checkout = await Q.digitisationCheckout(null, { input: chInput() }, ctx(who));
+      expect(checkout).toMatchObject({ available: false, seller: null });
+    }
+    await expect(LM.setDigitisationApollonLive(null, { market: 'CH', live: true }, ctx('admin'))).rejects.toThrow('Type "LIVE CH"');
+    await expect(LM.setDigitisationApollonLive(null, { market: 'CH', live: true, confirm: 'LIVE CH' }, ctx('customer'))).rejects.toThrow();
+    const status = await LM.setDigitisationApollonLive(null, { market: 'CH', live: true, confirm: 'LIVE CH' }, ctx('admin'));
+    expect(status).toMatchObject({ stripeMode: 'LIVE', markets: ['CH'], liveMarkets: ['CH'] });
+    expect(await prisma.adminAuditLog.count({ where: { action: 'ch-pilot-live-markets' } })).toBe(1);
+    expect((await Q.digitisationCheckout(null, { input: chInput() }, ctx('customer'))).seller).toMatchObject({ code: 'APOLLON_CH', mode: 'LIVE' });
   });
 
   // ── Quote before charging ─────────────────────────────────────────────────
@@ -835,20 +860,28 @@ suite('Swiss pilot and drop-off shipping (database)', () => {
     importCharges: '{"dutyPercent":0,"taxPercent":8.1,"brokerageCents":1500,"currency":"CHF"}',
     dropOff: { carrierName: 'UPS', url: 'https://www.ups.com/dropoff/?loc=en_US&postal={postalCode}' },
   };
-  it('keeps US -> CH closed until the customs treatment of both cases is set and verified', async () => {
+  it('keeps US -> CH closed without a customs treatment, and each customs option closed until confirmed', async () => {
     await RM.updateDigitisationRoute(null, { market: 'US', direction: 'INBOUND', input: { ...upsUs, customs: null } }, ctx('admin'));
     const bare = (await RQ.digitisationRoutes(null, {}, ctx('admin'))).find((r: any) => r.market === 'US' && r.direction === 'INBOUND');
     expect(bare).toMatchObject({ labCode: 'CH', crossBorder: true, enabled: false });
-    expect(bare.blockers).toEqual(expect.arrayContaining([expect.stringContaining('Cross-border (originals returned): the customs treatment'), expect.stringContaining('Cross-border (no return): the customs treatment')]));
+    expect(bare.blockers).toContain('Cross-border: no customs treatment is set for either case (originals returned, no return).');
     // Even with rate, label, drop-off and invoice passed.
-    await expect(passChecks('US', 'INBOUND', 6400, 'CHF')).rejects.toThrow('customs treatment');
-    // Only the returned case set: the no-return case still blocks, and its clearance is not run.
+    await expect(passChecks('US', 'INBOUND', 6400, 'CHF')).rejects.toThrow('no customs treatment');
+    // Only the returned case set and cleared: the route opens for that option alone.
     await RM.updateDigitisationRoute(null, { market: 'US', direction: 'INBOUND', input: { ...upsUs, customs: JSON.stringify({ RETURN: chImport().RETURN }) } }, ctx('admin'));
-    await expect(passChecks('US', 'INBOUND', 6400, 'CHF')).rejects.toThrow(/\(no return\).*CUSTOMS_NO_RETURN check has not been run/);
+    expect((await passChecks('US', 'INBOUND', 6400, 'CHF')).enabled).toBe(true);
+    const donate = await Q.digitisationCheckout(null, { input: { country: 'US', lines: [{ sku: 'CASSETTE', quantity: 1 }], originals: 'DONATE', declaredValueCents: 10000, insured: false } }, ctx('customer'));
+    expect(donate.problems).toContain('Donating or recycling the originals is not available for parcels from United States yet - choose to get them back, or contact us.');
+    // The no-return treatment set but its clearance not run: still closed.
+    await RM.updateDigitisationRoute(null, { market: 'US', direction: 'INBOUND', input: upsUs }, ctx('admin'));
+    const route = (await RQ.digitisationRoutes(null, {}, ctx('admin'))).find((r: any) => r.market === 'US' && r.direction === 'INBOUND');
+    expect(route.enabled).toBe(false);
+    expect(route.customsStatus).toEqual([
+      { customsCase: 'RETURN', open: false, openForWetCleaned: false, reason: 'NOT_CONFIRMED' },
+      { customsCase: 'NO_RETURN', open: false, openForWetCleaned: false, reason: 'NOT_CONFIRMED' },
+    ]);
     // Charges not stated are refused, not taken as zero.
     await expect(RM.updateDigitisationRoute(null, { market: 'US', direction: 'INBOUND', input: { ...upsUs, customs: JSON.stringify({ NO_RETURN: { ...chImport().NO_RETURN, brokerageCents: null } }) } }, ctx('admin'))).rejects.toThrow('a missing charge is not zero');
-    const checkout = await Q.digitisationCheckout(null, { input: { country: 'US', lines: [{ sku: 'VINYL_LP', quantity: 1 }], originals: 'DONATE', declaredValueCents: 10000, insured: false } }, ctx('customer'));
-    expect(checkout.available).toBe(false);
   });
 
   it('ships US -> CH with customs paperwork, sold and refunded by the LLC on the shared account', async () => {
@@ -911,7 +944,7 @@ suite('Swiss pilot and drop-off shipping (database)', () => {
     expect(apollon.calls.refunds.length).toBe(apollonRefunds);
   });
 
-  it('offers the optional CH -> US return only with the US re-entry verified, never assumed duty-free', async () => {
+  it('offers the optional CH -> US return only with the US re-entry verified, never assumed duty-free, and not for wet-cleaned records until confirmed', async () => {
     // No duty and no tax without naming the exemption and its conditions: refused.
     const { exemption, conditions, ...bareFree } = usReentry;
     expect(exemption).toBe('HTSUS 9801.00.10');
@@ -927,7 +960,13 @@ suite('Swiss pilot and drop-off shipping (database)', () => {
     expect(route.checks.find((c: any) => c.name === 'CUSTOMS_RETURN')).toMatchObject({ passed: false, reasons: [expect.stringContaining('exceed the estimate')] });
     await expect(RM.setDigitisationRouteEnabled(null, { market: 'US', direction: 'RETURN', enabled: true }, ctx('admin'))).rejects.toThrow('CUSTOMS_RETURN check did not pass');
     await passChecks('US', 'RETURN', 6400, 'CHF');
-    const input = { country: 'US', lines: [{ sku: 'VINYL_LP', quantity: 1 }], originals: 'RETURN', pickupAddress: usAddress, declaredValueCents: 10000, insured: false, acceptedPolicyIds: [policies.DIGITISATION_TERMS, policies.USAGE_STORAGE_POLICY] };
+    // Vinyl is wet-cleaned: neither the Swiss temporary import nor the US re-entry is confirmed for it.
+    const vinyl = { country: 'US', lines: [{ sku: 'VINYL_LP', quantity: 1 }], originals: 'RETURN', pickupAddress: usAddress, declaredValueCents: 10000, insured: false, acceptedPolicyIds: [policies.DIGITISATION_TERMS, policies.USAGE_STORAGE_POLICY] };
+    const closed = await Q.digitisationCheckout(null, { input: vinyl }, ctx('customer'));
+    expect(closed.problems).toContain('We cannot send wet-cleaned records back to United States yet: their customs treatment is not confirmed. Choose donation or recycling, or order the vinyl separately.');
+    expect((await Q.digitisationCheckout(null, { input: { ...vinyl, originals: 'DONATE' } }, ctx('customer'))).problems).toEqual([]);
+    // Cassettes are not cleaned: the confirmed treatments apply.
+    const input = { ...vinyl, lines: [{ sku: 'CASSETTE', quantity: 1 }] };
     const { options, ids } = await quote(input);
     expect(options.problems).toEqual([]);
     const back = ep.calls.created.filter((entry) => entry.from.zip === '8005' && entry.to.zip === '10001').pop();
@@ -942,6 +981,25 @@ suite('Swiss pilot and drop-off shipping (database)', () => {
       // US brokerage on re-entry is shown, paid on delivery - not zero.
       ['RETURN', 'RETURN', 'CUSTOMER_ON_DELIVERY', false, 0, 0, 2500],
     ]);
+
+    // Wet-cleaned records open only once a treatment covers them and a clearance with such records confirms it.
+    for (const [direction, treatment] of [['INBOUND', { ...chImport(), RETURN: { ...chImport().RETURN, wetCleaned: true } }], ['RETURN', { RETURN: { ...usReentry, wetCleaned: true } }]] as const) {
+      await RM.updateDigitisationRoute(null, { market: 'US', direction, input: { ...upsUs, ...(direction === 'RETURN' ? { dropOff: null } : {}), customs: JSON.stringify(treatment) } }, ctx('admin'));
+      await passChecks('US', direction, 6400, 'CHF');
+    }
+    // Cleared without wet-cleaned records in the parcel: still closed for vinyl.
+    expect((await Q.digitisationCheckout(null, { input: vinyl }, ctx('customer'))).problems).toContain('We cannot send wet-cleaned records back to United States yet: their customs treatment is not confirmed. Choose donation or recycling, or order the vinyl separately.');
+    for (const direction of ['INBOUND', 'RETURN']) {
+      const route = (await RQ.digitisationRoutes(null, {}, ctx('admin'))).find((r: any) => r.market === 'US' && r.direction === direction);
+      const t = route.customs.RETURN;
+      await RM.recordDigitisationRouteCheck(null, {
+        market: 'US',
+        direction,
+        check: 'CUSTOMS_RETURN',
+        input: { mode: 'LIVE', entryRef: `ENTRY-US-${direction}-VINYL`, evidence: 'Parcel with wet-cleaned LPs; broker confirmation (fixture)', procedure: t.procedure, payer: t.payer, currency: t.currency, declaredValueCents: 10000, dutyCents: Math.round(100 * t.dutyPercent), taxCents: Math.round(100 * t.taxPercent), brokerageCents: t.brokerageCents, conditionsMet: true, wetCleaned: true },
+      }, ctx('admin'));
+    }
+    expect((await Q.digitisationCheckout(null, { input: vinyl }, ctx('customer'))).problems).toEqual([]);
   });
 
   // ── Apollon as seller for every pilot origin, prepared in TEST mode ───────
@@ -962,33 +1020,35 @@ suite('Swiss pilot and drop-off shipping (database)', () => {
     acceptedPolicyIds: [policies.CH_PILOT_TERMS, policies.USAGE_STORAGE_POLICY],
   });
 
-  it('prepares Apollon for DE, FR, GB and US only with its Stripe TEST key, and only for admin test orders', async () => {
+  it('lists DE, FR, GB and US as pilot markets: admin test orders on the TEST key, closed to the public - never the LLC', async () => {
     const existing = await prisma.digitisationOrder.findMany({ where: { country: { not: 'CH' } }, select: { number: true, merchant: true, merchantAccountRef: true } });
     expect(existing.length).toBeGreaterThan(0);
     expect(existing.every((row) => row.merchant === 'LLC' && row.merchantAccountRef === null)).toBe(true);
 
     await LM.setDigitisationChPilot(null, { enabled: true }, ctx('admin'));
-    await expect(LM.setDigitisationApollonTestMarkets(null, { markets: ['IT'] }, ctx('customer'))).rejects.toThrow();
-    await expect(LM.setDigitisationApollonTestMarkets(null, { markets: ['IT'] }, ctx('admin'))).rejects.toThrow('Not a pilot origin');
-    const key = process.env.STRIPE_APOLLON_CH_SECRET_KEY;
-    process.env.STRIPE_APOLLON_CH_SECRET_KEY = 'sk_live_apollon';
-    try {
-      await expect(LM.setDigitisationApollonTestMarkets(null, { markets: ['DE'] }, ctx('admin'))).rejects.toThrow('TEST key');
-    } finally {
-      process.env.STRIPE_APOLLON_CH_SECRET_KEY = key;
+    await expect(LM.setDigitisationApollonMarkets(null, { markets: ['IT'] }, ctx('customer'))).rejects.toThrow();
+    await expect(LM.setDigitisationApollonMarkets(null, { markets: ['IT'] }, ctx('admin'))).rejects.toThrow('Not a pilot origin');
+    // Listing works whatever key is installed: the key does not decide the seller.
+    const listed = await LM.setDigitisationApollonMarkets(null, { markets: ['US', 'DE', 'FR', 'GB'] }, ctx('admin'));
+    expect(listed).toMatchObject({ enabled: true, stripeMode: 'LIVE', markets: ['CH', 'DE', 'FR', 'GB', 'US'], liveMarkets: ['CH'] });
+    expect(await prisma.adminAuditLog.count({ where: { action: 'ch-pilot-markets' } })).toBe(1);
+    // Live key, not activated: closed for everybody - no LLC fallback.
+    for (const who of ['customer', 'admin']) {
+      const checkout = await Q.digitisationCheckout(null, { input: apollonInput('DE') }, ctx(who));
+      expect(checkout).toMatchObject({ available: false, seller: null });
+      expect(checkout.problems).toContain('Orders from Germany are not open yet.');
     }
-    const status = await LM.setDigitisationApollonTestMarkets(null, { markets: ['US', 'DE', 'FR', 'GB'] }, ctx('admin'));
-    expect(status).toMatchObject({ enabled: true, stripeMode: 'TEST', testMarkets: ['DE', 'FR', 'GB', 'US'], liveMarkets: ['CH'] });
-    expect(await prisma.adminAuditLog.count({ where: { action: 'ch-pilot-test-markets' } })).toBe(1);
 
+    // Admin test orders: Apollon's TEST key.
+    process.env.STRIPE_APOLLON_CH_SECRET_KEY = 'sk_test_apollon';
+    clearMerchantAccountCache();
     // FR and GB get a configured route for admin trials; it stays off.
     for (const market of ['FR', 'GB']) {
       await RM.updateDigitisationRoute(null, { market, direction: 'INBOUND', input: { ...upsImport, dropOff: { carrierName: 'UPS', url: `https://www.ups.com/dropoff/?country=${market}&postal={postalCode}` } } }, ctx('admin'));
     }
-    // Customers from those markets keep the LLC; existing orders keep their seller.
     for (const market of ['DE', 'US']) {
       const checkout = await Q.digitisationCheckout(null, { input: apollonInput(market) }, ctx('customer'));
-      expect(checkout.seller.code).toBe('LLC');
+      expect(checkout).toMatchObject({ available: false, seller: null });
     }
     for (const row of existing) expect((await order(row.number)).merchant).toBe('LLC');
   });
@@ -1001,7 +1061,7 @@ suite('Swiss pilot and drop-off shipping (database)', () => {
       const checkout = await Q.digitisationCheckout(null, { input: { ...input, ...ids } }, ctx('admin'));
       expect(checkout.available).toBe(true);
       expect(checkout.currency).toBe(marketCurrency[market]);
-      expect(checkout.seller).toMatchObject({ code: 'APOLLON_CH', legalName: 'Apollon Care AG', policyKind: 'CH_PILOT_TERMS', sellerLine: 'sold and digitised by Apollon Care AG (Switzerland)' });
+      expect(checkout.seller).toMatchObject({ code: 'APOLLON_CH', legalName: 'Apollon Care AG', policyKind: 'CH_PILOT_TERMS', sellerLine: 'sold and digitised by Apollon Care AG (Switzerland)', mode: 'TEST' });
       expect(checkout.policies.map((doc: any) => doc.kind)).toEqual(expect.arrayContaining(['CH_PILOT_TERMS', 'USAGE_STORAGE_POLICY']));
       expect(checkout.policies.map((doc: any) => doc.kind)).not.toContain('DIGITISATION_TERMS');
       expect(checkout.importCharges).toEqual([expect.objectContaining({ customsCase: 'NO_RETURN', procedure: 'Definitive import, DAP' })]);
@@ -1038,24 +1098,41 @@ suite('Swiss pilot and drop-off shipping (database)', () => {
     });
   }
 
-  it('never takes payment for a prepared market once the key is live, and rolls back by clearing the list', async () => {
+  it('never pays a test order with the live key, opens a market only by explicit activation, and keeps sellers and refunds on rollback', async () => {
     const input = apollonInput('DE');
-    const started = await M.createDigitisationOrder(null, { input: { ...input, ...(await quote(input, 'admin')).ids } }, ctx('admin'));
-    expect((await order(started.number)).merchant).toBe('APOLLON_CH');
-    const key = process.env.STRIPE_APOLLON_CH_SECRET_KEY;
+    const testOrder = await M.createDigitisationOrder(null, { input: { ...input, ...(await quote(input, 'admin')).ids } }, ctx('admin'));
+    expect((await order(testOrder.number)).quote).toMatchObject({ sellerMode: 'TEST' });
+
     process.env.STRIPE_APOLLON_CH_SECRET_KEY = 'sk_live_apollon';
-    try {
-      await expect(M.payDigitisationOrder(null, { number: started.number }, ctx('admin'))).rejects.toThrow('cannot be paid in live mode');
-      // Live key: new orders from those markets go to the LLC again.
-      expect((await Q.digitisationCheckout(null, { input }, ctx('admin'))).seller.code).toBe('LLC');
-    } finally {
-      process.env.STRIPE_APOLLON_CH_SECRET_KEY = key;
-    }
-    const status = await LM.setDigitisationApollonTestMarkets(null, { markets: [] }, ctx('admin'));
-    expect(status.testMarkets).toEqual([]);
-    expect((await Q.digitisationCheckout(null, { input }, ctx('admin'))).seller.code).toBe('LLC');
-    // The order keeps its seller.
-    expect((await order(started.number)).merchant).toBe('APOLLON_CH');
+    clearMerchantAccountCache();
+    await expect(M.payDigitisationOrder(null, { number: testOrder.number }, ctx('admin'))).rejects.toThrow('placed as a test order and cannot be paid in live mode');
+    // Live key, DE not activated: closed, still not the LLC.
+    expect((await Q.digitisationCheckout(null, { input }, ctx('admin'))).seller).toBeNull();
+    await expect(LM.setDigitisationApollonLive(null, { market: 'DE', live: true, confirm: 'LIVE CH' }, ctx('admin'))).rejects.toThrow('Type "LIVE DE"');
+    await LM.setDigitisationApollonLive(null, { market: 'DE', live: true, confirm: 'LIVE DE' }, ctx('admin'));
+    // Activated: public live orders, sold by Apollon.
+    const live = await Q.digitisationCheckout(null, { input }, ctx('customer'));
+    expect(live.seller).toMatchObject({ code: 'APOLLON_CH', mode: 'LIVE' });
+    const liveOrder = await M.createDigitisationOrder(null, { input: { ...input, ...(await quote(input)).ids } }, ctx('customer'));
+    expect(apollon.sessions.get(sessionOf(apollon, liveOrder.number)).livemode).toBe(true);
+
+    // Activation withdrawn: closed at once; a payment still arriving is refunded on Apollon's account.
+    const withdrawn = await LM.setDigitisationApollonLive(null, { market: 'DE', live: false }, ctx('admin'));
+    expect(withdrawn.liveMarkets).toEqual(['CH']);
+    expect((await Q.digitisationCheckout(null, { input }, ctx('customer'))).seller).toBeNull();
+    const llcRefunds = llc.calls.refunds.length;
+    await pay(apollon, liveOrder.number, SECRETS.apollon);
+    expect((await order(liveOrder.number)).status).toBe('REFUNDED');
+    expect(apollon.calls.refunds.pop()).toMatchObject({ params: { payment_intent: `pi_${sessionOf(apollon, liveOrder.number)}` } });
+    expect(llc.calls.refunds.length).toBe(llcRefunds);
+
+    // Removing the markets is the explicit way back to the LLC for new orders; orders keep their seller.
+    await LM.setDigitisationApollonLive(null, { market: 'DE', live: true, confirm: 'LIVE DE' }, ctx('admin'));
+    const status = await LM.setDigitisationApollonMarkets(null, { markets: [] }, ctx('admin'));
+    expect(status).toMatchObject({ markets: ['CH'], liveMarkets: ['CH'] });
+    expect((await Q.digitisationCheckout(null, { input: { ...input, acceptedPolicyIds: [] } }, ctx('customer'))).seller.code).toBe('LLC');
+    expect((await order(testOrder.number)).merchant).toBe('APOLLON_CH');
+    expect((await order(liveOrder.number)).merchant).toBe('APOLLON_CH');
   });
 
   it('leaves orders placed before drop-off shipping to the courier flow', async () => {

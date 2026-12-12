@@ -33,7 +33,7 @@ import {
   runDropOffLabels,
   type RouteLab,
 } from '../lib/digitisationDropOff.js';
-import { CUSTOMS_CASE_LABELS, customsCaseFor, importChargesEstimate, isCrossBorder, type CustomsCase, type Route } from '../lib/digitisationRoutes.js';
+import { customsCaseFor, customsCaseStatus, hasWetCleaned, importChargesEstimate, isCrossBorder, type CustomsCase, type Route } from '../lib/digitisationRoutes.js';
 import { activeMode } from '../lib/logisticsCredentials.js';
 import { convertCents, fxTable } from '../lib/fxRates.js';
 import { DIGITISATION_COUNTRIES } from '../lib/digitisationPricing.js';
@@ -47,8 +47,9 @@ import {
   keyIsLive,
   merchantAccountId,
   merchantForNewOrder,
-  apollonTestMarkets,
-  PILOT_COUNTRY,
+  apollonKeyMode,
+  apollonLiveMarkets,
+  apollonPilotMarkets,
   merchantOf,
   merchantSecretKey,
   merchantStripeProvider,
@@ -122,16 +123,20 @@ async function prepareCheckout(prisma: Prisma, input: any, user: GraphQLContext[
     if (error instanceof QuoteError) return badInput(error.message);
     throw error;
   }
-  // Who sells this order. Swiss orders go to Apollon Care AG while the
-  // pilot switch is on and are refused while it is off - for admins too,
-  // so a switched-off pilot can never take a payment.
-  const apollonKey = merchantSecretKey('APOLLON_CH');
+  // Who sells this order (settings only: pilot markets go to Apollon Care
+  // AG, never back to the LLC) and whether it can be taken now: live
+  // orders only in explicitly activated markets, otherwise admin test
+  // orders on Apollon's TEST key; closed for everybody else.
+  const keyMode = apollonKeyMode();
+  const market = DIGITISATION_COUNTRIES.find((entry) => entry.code === quote.country);
   const routing = merchantForNewOrder(quote.country, quote.currency, {
     pilotEnabled: await chPilotEnabled(prisma),
-    testMarkets: await apollonTestMarkets(prisma),
-    apollonKeyLive: apollonKey ? keyIsLive(apollonKey) : null,
+    pilotMarkets: await apollonPilotMarkets(prisma),
+    liveMarkets: await apollonLiveMarkets(prisma),
+    apollonKeyLive: keyMode == null ? null : keyMode === 'LIVE',
     isAdmin,
-    marketCurrency: DIGITISATION_COUNTRIES.find((entry) => entry.code === quote.country)?.currency,
+    marketCurrency: market?.currency,
+    marketName: market?.name,
   });
   const merchant = routing.merchant ?? MERCHANTS.APOLLON_CH;
   const pilot = merchant.code === 'APOLLON_CH';
@@ -197,14 +202,30 @@ async function prepareCheckout(prisma: Prisma, input: any, user: GraphQLContext[
   // the returned originals. No treatment means unknown charges, not zero.
   type ImportCharge = NonNullable<ReturnType<typeof importChargesEstimate>> & { leg: 'INBOUND' | 'RETURN' };
   const importCharges: ImportCharge[] = [];
+  // Each customs case is an option of its own: closed until its treatment
+  // was confirmed by a real clearance - returning originals does not by
+  // itself qualify them for temporary importation (or duty-free re-entry),
+  // and wet-cleaned records need a treatment confirmed for them.
+  const wetCleaned = hasWetCleaned(quote.lines);
   if (lab) {
     const fx = await fxTable();
     for (const [leg, route, customsCase] of [['INBOUND', inboundRoute, inboundCase], ['RETURN', returnRoute, 'RETURN']] as const) {
       if (!route || !isCrossBorder(route, lab)) continue;
-      if (addresses && declaredValueCents <= 0) problems.push('Enter the value of your recordings: it goes on the customs declaration.');
+      const status = customsCaseStatus(route, customsCase as CustomsCase, { wetCleaned, trial: adminTrial });
+      if (!status.open) {
+        const message =
+          customsCase === 'NO_RETURN'
+            ? `Donating or recycling the originals is not available for parcels from ${country} yet - choose to get them back, or contact us.`
+            : status.reason === 'WET_CLEANED'
+              ? `We cannot send wet-cleaned records back to ${country} yet: their customs treatment is not confirmed. Choose donation or recycling, or order the vinyl separately.`
+              : `Returning originals to ${country} is not available yet: the customs treatment is not confirmed. Choose donation or recycling, or contact us.`;
+        if (!problems.includes(message)) problems.push(message);
+        continue;
+      }
+      const valueNeeded = 'Enter the value of your recordings: it goes on the customs declaration.';
+      if (addresses && declaredValueCents <= 0 && !problems.includes(valueNeeded)) problems.push(valueNeeded);
       const estimate = importChargesEstimate(route, customsCase as CustomsCase, Math.max(0, declaredValueCents), (cents, from) => convertCents(cents, from, quote.currency, fx));
       if (estimate) importCharges.push({ leg, ...estimate });
-      else problems.push(`Import charges (${CUSTOMS_CASE_LABELS[customsCase as CustomsCase]}) are not set up for your country yet, so we cannot quote them.`);
     }
   }
 
@@ -247,6 +268,8 @@ async function prepareCheckout(prisma: Prisma, input: any, user: GraphQLContext[
     pilot,
     // false: nobody sells to this country right now (Swiss pilot off).
     routed: Boolean(routing.merchant),
+    // LIVE or TEST for an Apollon order (null for the LLC).
+    sellerMode: routing.mode,
     bufferPercent: list.rules.shippingBufferPercent,
     priceVersionId: list.version.id,
     policies,
@@ -264,7 +287,7 @@ export function presentOrder(order: any, viewer: { id: string; role: string }) {
   const recordings = (order.libraryItems ?? []).filter((item: any) => !item.hiddenAt && item.uploadedById === order.userId);
   const owner = order.userId === viewer.id;
   return {
-    seller: sellerInfo(merchant, accepted, order.deliveryMethod ?? 'COURIER_PICKUP'),
+    seller: { ...sellerInfo(merchant, accepted, order.deliveryMethod ?? 'COURIER_PICKUP'), mode: order.quote?.sellerMode ?? null },
     deliveryMethod: order.deliveryMethod ?? 'COURIER_PICKUP',
     recordings: recordings.map((item: any) => ({ id: item.id, title: item.title })),
     // Signed for the owner (and admins): the route needs no sign-in.
@@ -411,10 +434,13 @@ async function createStripeSession(prisma: Prisma, order: any, email: string | n
     // Launch switch: a switched-off pilot takes no payment, not even for an
     // order created while it was on.
     if (!(await chPilotEnabled(prisma))) badInput('Orders from Switzerland are paused at the moment - nothing was charged.');
-    // Apollon sells outside Switzerland only in test mode for now: a key
-    // switched to live never takes such a payment.
-    const apollonKey = merchantSecretKey('APOLLON_CH');
-    if (order.country !== PILOT_COUNTRY && (!apollonKey || keyIsLive(apollonKey))) badInput('This test order cannot be paid in live mode - nothing was charged.');
+    // A test order is never paid with a live key (nor a live order with a
+    // test key), and live orders only while their market is activated.
+    const mode = apollonKeyMode();
+    const soldIn = order.quote?.sellerMode ?? null;
+    if (!mode) badInput('Payment is not available at the moment - nothing was charged.');
+    if (soldIn && soldIn !== mode) badInput(`This order was placed as a ${soldIn === 'TEST' ? 'test' : 'live'} order and cannot be paid in ${mode === 'TEST' ? 'test' : 'live'} mode - nothing was charged.`);
+    if (mode === 'LIVE' && !(await apollonLiveMarkets(prisma)).includes(order.country)) badInput('Orders from this country are paused at the moment - nothing was charged.');
     const account = await verifyMerchantAccount('APOLLON_CH');
     if (account !== order.merchantAccountRef) badInput('This order belongs to another payment account - please contact support.');
   }
@@ -499,7 +525,11 @@ export async function applyPaidDigitisationCheckout(
 
   // Launch switch off: a pilot payment that still arrives (a session opened
   // just before the switch) is given back in full, never kept.
-  const pilotClosed = merchant.code === 'APOLLON_CH' && order.status === 'PENDING_PAYMENT' && !(await chPilotEnabled(prisma));
+  // So is a live payment for a market whose live activation was withdrawn.
+  const pilotClosed =
+    merchant.code === 'APOLLON_CH' &&
+    order.status === 'PENDING_PAYMENT' &&
+    (!(await chPilotEnabled(prisma)) || ((order.quote as any)?.sellerMode === 'LIVE' && !(await apollonLiveMarkets(prisma)).includes(order.country)));
 
   if (order.status === 'CANCELLED' || pilotClosed) {
     // Paid after the customer cancelled (an old payment tab), or while the
@@ -610,7 +640,7 @@ export const digitisationOrderResolvers = {
       return {
         available: prepared.problems.length === 0,
         problems: prepared.problems,
-        seller: prepared.routed ? sellerInfo(prepared.merchant, prepared.policies) : null,
+        seller: prepared.routed ? { ...sellerInfo(prepared.merchant, prepared.policies), mode: prepared.sellerMode } : null,
         priceVersionId: prepared.priceVersionId,
         currency: prepared.totals.currency,
         itemCount: prepared.quote.itemCount,
@@ -783,6 +813,8 @@ export const digitisationOrderResolvers = {
             priceVersionId: prepared.priceVersionId,
             quote: {
               ...prepared.quote,
+              // The mode the order was sold in: it is only ever paid in that mode.
+              sellerMode: prepared.sellerMode,
               serviceCents: prepared.totals.serviceCents,
               shippingEstimated: prepared.totals.shippingEstimated,
               shipping: {

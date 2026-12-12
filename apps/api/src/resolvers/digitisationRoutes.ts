@@ -8,7 +8,10 @@ import {
   RouteInputError,
   evaluateCheck,
   isCrossBorder,
+  customsCaseStatus,
+  customsCases,
   requiredChecks,
+  routeCheckNames,
   routeBlockers,
   routeChecks,
   validateRouteInput,
@@ -57,7 +60,16 @@ async function presentRoute(prisma: Prisma, route: Route) {
     ...route,
     crossBorder,
     requiredChecks: required,
-    checks: CHECKS.filter((name) => required.includes(name)).map((name) => ({ name, required: true, ...(checks[name] ?? {}), recorded: Boolean(checks[name]) })),
+    checks: routeCheckNames(route, crossBorder).map((name) => ({ name, required: required.includes(name), ...(checks[name] ?? {}), recorded: Boolean(checks[name]) })),
+    // Per customs case: open for orders (without / with wet-cleaned records)?
+    customsStatus: crossBorder
+      ? customsCases(route).map((customsCase) => ({
+          customsCase,
+          open: customsCaseStatus(route, customsCase, { wetCleaned: false }).open,
+          openForWetCleaned: customsCaseStatus(route, customsCase, { wetCleaned: true }).open,
+          reason: customsCaseStatus(route, customsCase, { wetCleaned: true }).reason,
+        }))
+      : [],
     blockers: routeBlockers(route, lab as any),
   };
 }

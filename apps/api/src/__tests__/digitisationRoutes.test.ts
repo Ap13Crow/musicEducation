@@ -1,7 +1,10 @@
 import {
   RouteInputError,
   customsCaseFor,
+  customsCaseStatus,
   dropOffLink,
+  hasWetCleaned,
+  routeCheckNames,
   evaluateCheck,
   importChargesEstimate,
   requiredChecks,
@@ -74,7 +77,9 @@ describe('shipping routes: go-live gate', () => {
     const r = route();
     expect(requiredChecks(r, false)).toEqual(['RATE', 'LABEL', 'DROPOFF', 'INVOICE']);
     expect(requiredChecks({ direction: 'RETURN' }, false)).toEqual(['RATE', 'LABEL', 'INVOICE']);
-    expect(requiredChecks(r, true)).toEqual(['RATE', 'LABEL', 'DROPOFF', 'INVOICE', 'CUSTOMS_RETURN', 'CUSTOMS_NO_RETURN']);
+    // Inbound customs cases open their own options; a return route needs its clearance.
+    expect(requiredChecks(r, true)).toEqual(['RATE', 'LABEL', 'DROPOFF', 'INVOICE']);
+    expect(routeCheckNames(r, true)).toEqual(['RATE', 'LABEL', 'DROPOFF', 'INVOICE', 'CUSTOMS_RETURN', 'CUSTOMS_NO_RETURN']);
     expect(requiredChecks({ direction: 'RETURN' }, true)).toEqual(['RATE', 'LABEL', 'INVOICE', 'CUSTOMS_RETURN']);
     const { INVOICE, ...withoutInvoice } = passedChecks(r);
     expect(INVOICE.passed).toBe(true);
@@ -107,23 +112,47 @@ describe('shipping routes: go-live gate', () => {
     expect(evaluateCheck(r, 'LABEL', live({ trackingCode: 'X', printable: false }), opts()).passed).toBe(false);
   });
 
-  it('needs the customs treatment of both cases on cross-border routes', () => {
+  it('opens each customs option only once its treatment is confirmed by a clearance', () => {
     const de = route({ id: 'route-de-in', market: 'DE', carrierAccountIds: ['ca_ups_ch'], carrier: 'UPS', service: 'Standard' });
-    expect(routeBlockers({ ...de, checks: passedChecks(de) }, lab)).toEqual([
-      'Cross-border (originals returned): the customs treatment - procedure, payer, duty, tax and brokerage - is not set.',
-      'Cross-border (no return): the customs treatment - procedure, payer, duty, tax and brokerage - is not set.',
-      'The CUSTOMS_RETURN check has not been run.',
-      'The CUSTOMS_NO_RETURN check has not been run.',
-    ]);
+    expect(routeBlockers({ ...de, checks: passedChecks(de) }, lab)).toEqual(['Cross-border: no customs treatment is set for either case (originals returned, no return).']);
     const configured = { ...de, customs: deCustoms };
-    expect(routeBlockers({ ...configured, checks: passedChecks(configured, true) }, lab)).toEqual([]);
-    // Verified separately: the no-return clearance does not stand in for the returned one.
+    // Treatments set but no clearance: returning originals is not assumed to qualify for temporary import.
+    expect(routeBlockers({ ...configured, checks: passedChecks(de) }, lab)).toEqual(['Cross-border: no customs case is confirmed yet (CUSTOMS_RETURN or CUSTOMS_NO_RETURN).']);
+    expect(customsCaseStatus({ ...configured, checks: passedChecks(de) }, 'RETURN', { wetCleaned: false })).toEqual({ open: false, reason: 'NOT_CONFIRMED' });
+    // Only the no-return clearance: the route opens, the return option stays closed.
     const { CUSTOMS_RETURN, ...onlyNoReturn } = passedChecks(configured, true);
     expect(CUSTOMS_RETURN.passed).toBe(true);
-    expect(routeBlockers({ ...configured, checks: onlyNoReturn }, lab)).toEqual(['The CUSTOMS_RETURN check has not been run.']);
-    // A return route only carries the returned originals.
+    const opened = { ...configured, checks: onlyNoReturn };
+    expect(routeBlockers(opened, lab)).toEqual([]);
+    expect(customsCaseStatus(opened, 'NO_RETURN', { wetCleaned: false }).open).toBe(true);
+    expect(customsCaseStatus(opened, 'RETURN', { wetCleaned: false })).toEqual({ open: false, reason: 'NOT_CONFIRMED' });
+    // A test-mode clearance confirms nothing; admin trials on the TEST key may try the option.
+    const testOnly = { ...configured, checks: { ...onlyNoReturn, CUSTOMS_RETURN: evaluateCheck(configured, 'CUSTOMS_RETURN', { ...cleared(), mode: 'TEST' }, opts(true)) } };
+    expect(customsCaseStatus(testOnly, 'RETURN', { wetCleaned: false }).open).toBe(false);
+    expect(customsCaseStatus(testOnly, 'RETURN', { wetCleaned: false, trial: true }).open).toBe(true);
+    // A return route only carries the returned originals, and needs that clearance to open.
     const back = { ...configured, id: 'route-de-ret', direction: 'RETURN', dropOff: null };
     expect(() => evaluateCheck(back, 'CUSTOMS_NO_RETURN', cleared(), opts(true))).toThrow('has no "no return" case');
+    const { CUSTOMS_RETURN: _cleared, ...backWithout } = passedChecks(back, true);
+    expect(routeBlockers({ ...back, checks: backWithout }, lab)).toEqual(['The CUSTOMS_RETURN check has not been run.']);
+  });
+
+  it('keeps wet-cleaned records out of the return option until a treatment and a clearance cover them', () => {
+    expect(hasWetCleaned([{ sku: 'CASSETTE', quantity: 2 }])).toBe(false);
+    expect(hasWetCleaned([{ sku: 'VINYL_LP', quantity: 1 }])).toBe(true);
+    expect(hasWetCleaned([{ sku: 'VINYL_SINGLE', quantity: 1 }])).toBe(true);
+    const de = route({ market: 'DE', customs: deCustoms });
+    const checks = passedChecks(de, true);
+    expect(customsCaseStatus({ ...de, checks }, 'RETURN', { wetCleaned: false }).open).toBe(true);
+    expect(customsCaseStatus({ ...de, checks }, 'RETURN', { wetCleaned: true })).toEqual({ open: false, reason: 'WET_CLEANED' });
+    // Kept originals are not re-exported: cleaning does not matter for that case.
+    expect(customsCaseStatus({ ...de, checks }, 'NO_RETURN', { wetCleaned: true }).open).toBe(true);
+    const covering = { ...de, customs: validateCustoms({ RETURN: { ...temporary, wetCleaned: true }, NO_RETURN: definitive }) };
+    // The treatment covers them, but the clearance had no cleaned records: still closed.
+    const plain = passedChecks(covering, true);
+    expect(customsCaseStatus({ ...covering, checks: plain }, 'RETURN', { wetCleaned: true }).open).toBe(false);
+    const withVinyl = { ...plain, CUSTOMS_RETURN: evaluateCheck(covering, 'CUSTOMS_RETURN', cleared({ wetCleaned: true }), opts(true)) };
+    expect(customsCaseStatus({ ...covering, checks: withVinyl }, 'RETURN', { wetCleaned: true }).open).toBe(true);
   });
 
   it('refuses checks that do not reconcile the invoice and customs', () => {
@@ -136,10 +165,24 @@ describe('shipping routes: go-live gate', () => {
     expect(() => evaluateCheck(r, 'INVOICE', invoice({ lines: [{ kind: 'FUEL', amountCents: 70 }] }), opts())).toThrow('no transport charge');
     // Cross-border: customs lines apart from transport, and each stated - a missing one is not zero.
     const missing = evaluateCheck(de, 'INVOICE', invoice({ lines: [{ kind: 'TRANSPORT', amountCents: 1050 }, { kind: 'IMPORT_TAX', amountCents: 1620 }] }), opts(true));
-    expect(missing).toMatchObject({ passed: false, carrierCents: 1050, missingCustoms: ['DUTY', 'BROKERAGE'], customsCharges: { DUTY: null, IMPORT_TAX: 1620, BROKERAGE: null } });
+    expect(missing).toMatchObject({ passed: false, carrierCents: 1050, missingCustoms: ['DUTY', 'BROKERAGE'], customsCharges: { DUTY: null, IMPORT_TAX: [{ issuer: 'CARRIER', ref: 'INV-1', currency: 'CHF', amountCents: 1620 }], BROKERAGE: null } });
     expect(missing.reasons).toEqual([expect.stringContaining('a missing charge is not zero')]);
     const stated = evaluateCheck(de, 'INVOICE', invoice({ lines: [{ kind: 'TRANSPORT', amountCents: 1050 }, { kind: 'DUTY', amountCents: 0 }, { kind: 'IMPORT_TAX', amountCents: 1620 }, { kind: 'BROKERAGE', amountCents: 1500 }] }), opts(true));
-    expect(stated).toMatchObject({ passed: true, carrierCents: 1050, customsCharges: { DUTY: 0, IMPORT_TAX: 1620, BROKERAGE: 1500 } });
+    expect(stated).toMatchObject({ passed: true, carrierCents: 1050, missingCustoms: [] });
+    // Carrier and broker billing separately: reconciled together.
+    const carrierDoc = { issuer: 'CARRIER', ref: 'UPS-77', currency: 'CHF', lines: [{ kind: 'TRANSPORT', amountCents: 980 }, { kind: 'FUEL', amountCents: 70 }] };
+    const brokerDoc = { issuer: 'BROKER', ref: 'BRK-12', currency: 'CHF', lines: [{ kind: 'DUTY', amountCents: 0 }, { kind: 'IMPORT_TAX', amountCents: 1620 }, { kind: 'BROKERAGE', amountCents: 1500 }] };
+    const together = evaluateCheck(de, 'INVOICE', live({ quotedCents: 1050, documents: [carrierDoc, brokerDoc] }), opts(true));
+    expect(together).toMatchObject({ passed: true, invoiceRef: 'UPS-77', carrierCents: 1050, customsCharges: { BROKERAGE: [{ issuer: 'BROKER', ref: 'BRK-12', currency: 'CHF', amountCents: 1500 }] } });
+    // Only the carrier's invoice: the broker's charges are missing, not zero.
+    expect(evaluateCheck(de, 'INVOICE', live({ quotedCents: 1050, documents: [carrierDoc] }), opts(true))).toMatchObject({ passed: false, missingCustoms: ['DUTY', 'IMPORT_TAX', 'BROKERAGE'] });
+    // The same charge billed by both: flagged.
+    const twice = evaluateCheck(de, 'INVOICE', live({ quotedCents: 1050, documents: [{ ...carrierDoc, lines: [...carrierDoc.lines, { kind: 'BROKERAGE', amountCents: 1500 }] }, brokerDoc] }), opts(true));
+    expect(twice.passed).toBe(false);
+    expect(twice.reasons).toEqual([expect.stringContaining('BROKERAGE is billed by both the carrier and the broker')]);
+    // A broker does not bill transport; and the carrier's invoice is required.
+    expect(() => evaluateCheck(de, 'INVOICE', live({ quotedCents: 1050, documents: [carrierDoc, { ...brokerDoc, lines: [{ kind: 'TRANSPORT', amountCents: 10 }] }] }), opts(true))).toThrow('not a broker charge');
+    expect(() => evaluateCheck(de, 'INVOICE', live({ quotedCents: 1050, documents: [brokerDoc] }), opts(true))).toThrow('Add the carrier invoice');
     // Customs clearance: same procedure and payer, every charge stated, within the estimate, conditions evidenced.
     expect(evaluateCheck(de, 'CUSTOMS_RETURN', cleared(), opts(true)).passed).toBe(true);
     expect(evaluateCheck(de, 'CUSTOMS_RETURN', cleared({ procedure: definitive.procedure }), opts(true)).passed).toBe(false);
@@ -220,7 +263,7 @@ describe('shipping routes: charges, drop-off and quote identity', () => {
 
   it('validates the admin input of a route, customs charges stated explicitly', () => {
     const clean = validateRouteInput({ carrierAccountIds: [' ca_1 ', ''], carrier: 'UPS', service: 'Standard', rateCurrency: 'chf', providerOptions: '{"incoterm":"DAP"}', customs: JSON.stringify({ NO_RETURN: definitive }), dropOff: { carrierName: 'UPS', url: 'https://www.ups.com/dropoff?loc={postalCode}' } });
-    expect(clean).toMatchObject({ carrierAccountIds: ['ca_1'], rateCurrency: 'CHF', providerOptions: { incoterm: 'DAP' }, customs: { NO_RETURN: { taxPercent: 8.1, exemption: null } } });
+    expect(clean).toMatchObject({ carrierAccountIds: ['ca_1'], rateCurrency: 'CHF', providerOptions: { incoterm: 'DAP' }, customs: { NO_RETURN: { taxPercent: 8.1, exemption: null, wetCleaned: false } } });
     expect(() => validateRouteInput({ provider: 'DHL' })).toThrow('Unknown provider');
     expect(() => validateRouteInput({ customs: { RETURN: { ...definitive, payer: 'NOBODY' } } })).toThrow('who pays');
     expect(() => validateRouteInput({ customs: { RETURN: { ...definitive, dutyPercent: undefined } } })).toThrow('a missing charge is not zero');
