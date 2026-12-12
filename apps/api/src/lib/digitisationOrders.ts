@@ -10,7 +10,7 @@ export const ORIGINALS_CHOICES = ['RETURN', 'DONATE', 'DISPOSE'] as const;
 export type OriginalsChoice = (typeof ORIGINALS_CHOICES)[number];
 
 export const ORDER_STATUSES = [
-  'PENDING_PAYMENT', 'PAID', 'PICKUP_BOOKED', 'IN_TRANSIT', 'RECEIVED', 'IN_PROGRESS', 'QUALITY_CHECK',
+  'PENDING_PAYMENT', 'PAID', 'PICKUP_BOOKED', 'LABEL_READY', 'IN_TRANSIT', 'RECEIVED', 'IN_PROGRESS', 'QUALITY_CHECK',
   'FILES_READY', 'RETURN_SHIPPED', 'COMPLETED', 'ON_HOLD', 'CANCELLED', 'REFUNDED',
 ] as const;
 export type OrderStatus = (typeof ORDER_STATUSES)[number];
@@ -19,6 +19,7 @@ export const STATUS_LABELS: Record<OrderStatus, string> = {
   PENDING_PAYMENT: 'Waiting for payment',
   PAID: 'Paid - booking the pickup',
   PICKUP_BOOKED: 'Pickup booked',
+  LABEL_READY: 'Label ready - drop your parcel at a post office',
   IN_TRANSIT: 'On the way to our studio',
   RECEIVED: 'Arrived at our studio',
   IN_PROGRESS: 'Being digitised',
@@ -159,7 +160,9 @@ export function checkoutTotals(
     insured: boolean;
     rules: PricingRules;
     // Chosen live rates, in the order currency (buffer included).
-    shipping?: { inbound: { amountCents: number; label: string } | null; ret: { amountCents: number; label: string } | null };
+    // dropOff: the customer drops the parcel at a post office with a
+    // prepaid label (Swiss pilot) instead of a courier pickup.
+    shipping?: { inbound: { amountCents: number; label: string } | null; ret: { amountCents: number; label: string } | null; dropOff?: boolean };
   },
 ): CheckoutTotals {
   const rates = SHIPPING_ESTIMATE_CENTS[quote.currency];
@@ -175,7 +178,13 @@ export function checkoutTotals(
   const back = live?.ret?.amountCents ?? leg;
   const shippingEstimated = !live?.inbound || (wantReturn && !live?.ret);
   const extraLines: CheckoutLine[] = [
-    { sku: 'SHIPPING_PICKUP', label: live?.inbound ? `Courier pickup to our studio (${live.inbound.label})` : 'Courier pickup to our studio', quantity: 1, unitCents: inbound, totalCents: inbound },
+    {
+      sku: 'SHIPPING_PICKUP',
+      label: live?.dropOff && live.inbound ? `Shipping to our studio (${live.inbound.label})` : live?.inbound ? `Courier pickup to our studio (${live.inbound.label})` : 'Courier pickup to our studio',
+      quantity: 1,
+      unitCents: inbound,
+      totalCents: inbound,
+    },
   ];
   if (wantReturn) {
     extraLines.push({ sku: 'SHIPPING_RETURN', label: live?.ret ? `Return of your originals (${live.ret.label})` : 'Return of your originals', quantity: 1, unitCents: back, totalCents: back });

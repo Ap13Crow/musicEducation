@@ -111,6 +111,27 @@ spec:
                   name: application-integrations
                   key: STRIPE_WEBHOOK_SECRET
                   optional: true
+            # Digitisation Swiss pilot: Apollon Care AG's own Stripe account
+            # (/webhooks/stripe-apollon-ch). Absent, Swiss orders stay closed
+            # whatever the launch switch says.
+            - name: STRIPE_APOLLON_CH_SECRET_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: application-integrations
+                  key: STRIPE_APOLLON_CH_SECRET_KEY
+                  optional: true
+            - name: STRIPE_APOLLON_CH_WEBHOOK_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: application-integrations
+                  key: STRIPE_APOLLON_CH_WEBHOOK_SECRET
+                  optional: true
+            - name: STRIPE_APOLLON_CH_ACCOUNT_ID
+              valueFrom:
+                secretKeyRef:
+                  name: application-integrations
+                  key: STRIPE_APOLLON_CH_ACCOUNT_ID
+                  optional: true
             # Separate signing secret for the v2 thin-event Connect
             # requirements webhook (/webhooks/stripe-v2) - absent, that
             # route stays disabled but checkout/payouts still work off the

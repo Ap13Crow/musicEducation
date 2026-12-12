@@ -56,6 +56,8 @@ enum UploadPurpose {
   POLICY_DOCUMENT
   # Signed-in: a photo or PDF for a support ticket message.
   SUPPORT_ATTACHMENT
+  # ADMIN: a Swiss Post label PDF for a Swiss pilot order (attachDigitisationLabel).
+  SHIPPING_LABEL
 }
 
 type UploadTarget {
@@ -2690,8 +2692,29 @@ type DigitisationCheckoutPolicy {
   required: Boolean!
 }
 
+# Who sells an order: mymusic.coach is always the storefront; the legal
+# seller is Bruneau Music & Media Group LLC (code LLC) or, for Swiss pilot
+# orders, Apollon Care AG (code APOLLON_CH). policy* = the seller's terms
+# (current version at checkout; the accepted version on an order).
+type DigitisationSeller {
+  code: String!
+  storefront: String!
+  legalName: String!
+  country: String!
+  sellerLine: String!
+  # COURIER_PICKUP or SWISS_POST_DROPOFF
+  deliveryMethod: String!
+  policyKind: String!
+  policyId: ID
+  policyVersion: Int
+  policyTitle: String
+}
+
 type DigitisationCheckout {
   available: Boolean!
+  # Null when the order cannot be placed for this country (e.g. Swiss
+  # orders while the pilot is switched off).
+  seller: DigitisationSeller
   problems: [String!]!
   priceVersionId: ID!
   currency: String!
@@ -2727,11 +2750,23 @@ type DigitisationOrderCustomer {
   name: String
 }
 
+type DigitisationOrderRecording {
+  id: ID!
+  title: String!
+}
+
 type DigitisationOrder {
   id: ID!
   number: String!
   status: String!
   statusLabel: String!
+  seller: DigitisationSeller!
+  # COURIER_PICKUP or SWISS_POST_DROPOFF
+  deliveryMethod: String!
+  # The private Library items made for this order.
+  recordings: [DigitisationOrderRecording!]!
+  # Signed ZIP download of all recordings (owner and admins, once ready).
+  zipUrl: String
   labCode: String!
   country: String!
   currency: String!
@@ -2761,6 +2796,48 @@ type DigitisationOrder {
   events: [DigitisationOrderEvent!]!
   # Admins only.
   customer: DigitisationOrderCustomer
+}
+
+# ── Swiss pilot and lab workflow ────────────────────────────────────────────
+type DigitisationPilotShipping {
+  inboundCents: Int!
+  returnCents: Int!
+  inboundService: String!
+  returnService: String!
+}
+
+type DigitisationChPilotStatus {
+  # The launch (and rollback) switch: AdminSetting digitisation.chPilot.enabled
+  enabled: Boolean!
+  stripeConfigured: Boolean!
+  # TEST or LIVE (from the key), null when not configured
+  stripeMode: String
+  accountVerified: Boolean!
+  webhookConfigured: Boolean!
+  swissPostApiConnected: Boolean!
+  # Courier pickup stays off in the pilot.
+  pickupEnabled: Boolean!
+  shipping: DigitisationPilotShipping!
+  problems: [String!]!
+}
+
+input DigitisationLabelInput {
+  # INBOUND (prepaid label to the lab) or RETURN (originals back)
+  direction: String!
+  # Swiss Post number: 18 digits or an international number ending in CH
+  trackingCode: String!
+  service: String
+  # From requestUploadUrl(purpose: SHIPPING_LABEL); optional
+  labelFileUrl: String
+}
+
+input DigitisationRecordingInput {
+  title: String!
+  composer: String
+  performers: String
+  date: String
+  # LIBRARY_RECORDING uploads of the admin
+  tracks: [LibraryRecordingTrackInput!]!
 }
 
 # ── Support tickets (slice 5c) ──────────────────────────────────────────────
@@ -3119,6 +3196,8 @@ type Query {
   myDigitisationOrders: [DigitisationOrder!]!
   digitisationOrder(number: String!): DigitisationOrder!
   adminDigitisationOrders(status: String, limit: Int): [DigitisationOrder!]!
+  # ADMIN: Swiss pilot configuration and launch switch state.
+  digitisationChPilotStatus: DigitisationChPilotStatus!
   # Support (slice 5c). supportTicket is open to its owner, admins and
   # guests with the key from our e-mail.
   supportTicketTypes: [SupportTicketType!]!
@@ -3261,6 +3340,19 @@ type Mutation {
   retryDigitisationShipping(number: String!): DigitisationOrder!
   # ADMIN: buy the return label for the originals (status RETURN_SHIPPED).
   buyDigitisationReturnLabel(number: String!): DigitisationOrder!
+  # ADMIN, Swiss pilot: launch/rollback switch (on only when configured).
+  setDigitisationChPilot(enabled: Boolean!): DigitisationChPilotStatus!
+  # ADMIN, Swiss pilot: attach a Swiss Post label + tracking number.
+  attachDigitisationLabel(number: String!, input: DigitisationLabelInput!): DigitisationOrder!
+  # ADMIN, Swiss pilot: a tracking scan (IN_TRANSIT, OUT_FOR_DELIVERY,
+  # DELIVERED, EXCEPTION, RETURNED) while the Swiss Post API is not connected.
+  recordDigitisationShipmentScan(shipmentId: ID!, status: String!, message: String, location: String): DigitisationOrder!
+  # ADMIN, lab workflow (any order).
+  receiveDigitisationParcel(number: String!, itemCount: Int!, note: String): DigitisationOrder!
+  advanceDigitisationOrder(number: String!, status: String!): DigitisationOrder!
+  addDigitisationRecording(number: String!, input: DigitisationRecordingInput!): DigitisationOrder!
+  # DONATE / DISPOSE orders: originals passed on, order complete.
+  completeDigitisationOrder(number: String!, note: String): DigitisationOrder!
   # Anyone; guests give their e-mail and get a key for the ticket link.
   createSupportTicket(input: CreateSupportTicketInput!): SupportTicketCreated!
   replySupportTicket(number: String!, key: String, body: String!, attachments: [SupportAttachmentInput!]): SupportTicket!

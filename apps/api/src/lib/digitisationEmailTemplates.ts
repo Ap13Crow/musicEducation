@@ -25,6 +25,20 @@ export const EMAIL_TEMPLATES = [
     intro: 'Hello {{name}}, {{carrier}} will collect your parcel on {{pickupDate}}. Please print your shipping label and our packing slip from your order page: put the slip in the box and stick the label on the outside. Tracking: {{trackingUrl}}',
   },
   {
+    kind: 'PILOT_ORDER_CONFIRMED',
+    label: 'Swiss order confirmed (Apollon Care AG, after payment)',
+    placeholders: [...COMMON, 'total'],
+    subject: 'Your digitisation order {{orderNumber}} is confirmed',
+    intro: 'Hello {{name}}, thank you for trusting us with your recordings. We have received your payment of {{total}}. Your prepaid Swiss Post label follows in a separate e-mail.',
+  },
+  {
+    kind: 'LABEL_READY',
+    label: 'Swiss Post label ready (drop-off)',
+    placeholders: [...COMMON, 'carrier', 'trackingUrl'],
+    subject: 'Your prepaid Swiss Post label - order {{orderNumber}}',
+    intro: 'Hello {{name}}, your prepaid {{carrier}} label is ready. Print it and our packing slip from your order page, put the slip in the box, stick the label on the outside and hand the parcel in at any Swiss post office or parcel point. Tracking: {{trackingUrl}}',
+  },
+  {
     kind: 'PARCEL_RECEIVED',
     label: 'Parcel received at the lab',
     placeholders: [...COMMON, 'itemCount'],

@@ -289,8 +289,11 @@ export const SHIPMENT_STATUS_LABELS: Record<string, string> = {
 // The order status a tracker update moves the order to, or null.
 export function orderStatusAfterTracking(direction: Leg, shipmentStatus: string, orderStatus: string): string | null {
   if (direction === 'INBOUND') {
-    if ((shipmentStatus === 'IN_TRANSIT' || shipmentStatus === 'OUT_FOR_DELIVERY') && orderStatus === 'PICKUP_BOOKED') return 'IN_TRANSIT';
-    if (shipmentStatus === 'DELIVERED' && (orderStatus === 'PICKUP_BOOKED' || orderStatus === 'IN_TRANSIT')) return 'RECEIVED';
+    // LABEL_READY: a Swiss pilot order whose prepaid label the customer has
+    // not handed in yet (no pickup is ever booked for those).
+    const awaiting = orderStatus === 'PICKUP_BOOKED' || orderStatus === 'LABEL_READY';
+    if ((shipmentStatus === 'IN_TRANSIT' || shipmentStatus === 'OUT_FOR_DELIVERY') && awaiting) return 'IN_TRANSIT';
+    if (shipmentStatus === 'DELIVERED' && (awaiting || orderStatus === 'IN_TRANSIT')) return 'RECEIVED';
     return null;
   }
   if (shipmentStatus === 'DELIVERED' && orderStatus === 'RETURN_SHIPPED') return 'COMPLETED';

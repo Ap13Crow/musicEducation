@@ -269,7 +269,7 @@ export function rateSnapshot(row: any) {
 }
 
 // ── Support tickets for problems ───────────────────────────────────────────
-async function openSystemTicket(tx: any, order: any, subject: string, body: string) {
+export async function openSystemTicket(tx: any, order: any, subject: string, body: string) {
   const now = new Date();
   const [{ nextval }] = await tx.$queryRaw`SELECT nextval('"SupportTicket_number_seq"')::int AS nextval`;
   const ticket = await tx.supportTicket.create({
@@ -293,7 +293,7 @@ async function openSystemTicket(tx: any, order: any, subject: string, body: stri
   return ticket;
 }
 
-async function queueCustomerMail(tx: any, kind: 'PICKUP_BOOKED' | 'RETURN_SHIPPED', order: any, values: Record<string, string>) {
+export async function queueCustomerMail(tx: any, kind: 'PICKUP_BOOKED' | 'RETURN_SHIPPED' | 'LABEL_READY' | 'PARCEL_RECEIVED' | 'FILES_READY' | 'ORIGINALS_DONATED', order: any, values: Record<string, string>) {
   const user = order.user ?? (await tx.user.findUnique({ where: { id: order.userId }, select: { email: true, profile: { select: { displayName: true, notificationEmail: true } } } }));
   const recipients = recipientAddresses(user?.email ?? null, user?.profile?.notificationEmail);
   if (!recipients.length) return;
@@ -399,7 +399,7 @@ const ORDER_INCLUDE = { lines: true, user: { select: { email: true, profile: { s
 export async function runShippingBookings(prisma: Db, now = new Date()): Promise<{ booked: number; failed: number; onHold: number }> {
   const result = { booked: 0, failed: 0, onHold: 0 };
   const due = await prisma.digitisationOrder.findMany({
-    where: { status: 'PAID', shippingAttempts: { lt: MAX_SHIPPING_ATTEMPTS }, OR: [{ shippingRetryAt: null }, { shippingRetryAt: { lte: now } }] },
+    where: { status: 'PAID', deliveryMethod: 'COURIER_PICKUP', shippingAttempts: { lt: MAX_SHIPPING_ATTEMPTS }, OR: [{ shippingRetryAt: null }, { shippingRetryAt: { lte: now } }] },
     include: ORDER_INCLUDE,
     orderBy: { paidAt: 'asc' },
     take: 10,
@@ -485,6 +485,7 @@ export function scheduleShippingBookings(prisma: Db): void {
 export const RETURN_READY_STATUSES = ['RECEIVED', 'IN_PROGRESS', 'QUALITY_CHECK', 'FILES_READY'];
 
 export async function buyReturnLabel(prisma: Db, order: any, lab: any, actorId: string): Promise<any> {
+  if ((order.deliveryMethod ?? 'COURIER_PICKUP') !== 'COURIER_PICKUP') throw new ShippingInputError('Swiss pilot orders get a Swiss Post return label (attach it on the order).');
   if (order.originalsChoice !== 'RETURN') throw new ShippingInputError('The customer chose not to get the originals back.');
   if (!RETURN_READY_STATUSES.includes(order.status)) throw new ShippingInputError('The originals can be sent back once the parcel has arrived at the lab.');
   const existing = await prisma.digitisationShipment.findFirst({ where: { orderId: order.id, direction: 'RETURN', status: { not: 'CANCELLED' } } });
@@ -576,8 +577,10 @@ export async function handleEasyPostWebhook(prisma: Db, rawBody: Buffer, signatu
   const tracker = event?.result;
   if (!String(event?.description ?? '').startsWith('tracker.') || tracker?.object !== 'Tracker') return 'ignored';
 
+  // EasyPost shipments only: Swiss pilot labels are tracked separately
+  // (lib/swissPostPilot.ts).
   const shipment = await prisma.digitisationShipment.findFirst({
-    where: { OR: [tracker.shipment_id ? { easypostShipmentId: tracker.shipment_id } : undefined, tracker.tracking_code ? { trackingCode: tracker.tracking_code } : undefined].filter(Boolean) },
+    where: { provider: 'EASYPOST', OR: [tracker.shipment_id ? { easypostShipmentId: tracker.shipment_id } : undefined, tracker.tracking_code ? { trackingCode: tracker.tracking_code } : undefined].filter(Boolean) },
     include: { order: true },
   });
   if (!shipment) return 'ignored';

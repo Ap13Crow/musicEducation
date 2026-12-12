@@ -1,7 +1,7 @@
 # Library: "Digitise your records" service (cassettes, CDs, vinyl → digital)
 
 ## Context
-The user wants the Library pillar of mymusic.coach to sell a mail-in archiving service. Customers send cassettes, CDs and vinyl (and 78s); the brand's own lab digitises them, today in Switzerland and soon also in the US. The seller is **mymusic.coach, a brand of Bruneau Music & Media Group LLC (Texas, US)**.
+The user wants the Library pillar of mymusic.coach to sell a mail-in archiving service. Customers send cassettes, CDs and vinyl (and 78s); the brand's own lab digitises them, today in Switzerland and soon also in the US. The seller is **mymusic.coach, a brand of Bruneau Music & Media Group LLC (Texas, US)** — except new Swiss orders during the **Swiss pilot** (next section), which **Apollon Care AG** sells and digitises, with mymusic.coach as the storefront.
 
 How it works:
 - Anyone, signed in or not, can configure an order in a small web-shop configurator.
@@ -19,6 +19,100 @@ How it works:
 - Pricing: **premium craft** positioning.
 - Delivery: private Library folder **plus** a ZIP download (FLAC/WAV + MP3), an optional **USB stick** and optional **audio CD copies**.
 - Storage: **free for the life of the account**.
+
+## Swiss pilot (Apollon Care AG) — decided 2026-12-12
+
+**Scope.** Only **new Swiss orders (country CH, currency CHF)**. For those, **Apollon Care AG** is the contracting seller and lab operator, and mymusic.coach remains the storefront. Nothing else changes:
+- The Texas LLC keeps every other order, product and payment flow, including every order that exists today.
+- France, Germany, the UK and the US are out of scope. They keep the LLC and the EasyPost courier flow as before.
+
+### Seller per order (merchant)
+- `DigitisationOrder.merchant` is either `LLC` (the default; every existing order is backfilled by 066) or `APOLLON_CH`.
+- `merchantAccountRef` holds Apollon's Stripe account id (`acct_…`). It is required for `APOLLON_CH`, enforced by a check constraint.
+- `deliveryMethod` is `COURIER_PICKUP` or `SWISS_POST_DROPOFF`.
+- All three are written when the order is created. A database trigger refuses any later change, so checkout, webhook, reconcile and every refund of an order always use the account that took its money.
+- Definitions live in `apps/api/src/lib/digitisationMerchants.ts`: legal name, Stripe env names, terms kind, required documents and delivery method.
+- **Routing** (`merchantForNewOrder`):
+  - CH + CHF with the pilot on → `APOLLON_CH`.
+  - CH with the pilot off → refused ("Orders from Switzerland are not open yet"), admins included. Swiss orders never fall back to the LLC.
+  - Every other country → `LLC`, unchanged.
+- **Terms.**
+  - A new policy kind `CH_PILOT_TERMS` holds Apollon Care AG's contract terms.
+  - Swiss orders must accept `CH_PILOT_TERMS` and `USAGE_STORAGE_POLICY`. They are not shown the LLC's `DIGITISATION_TERMS`, `PRICE_POLICY` or `CUSTOMS_NOTICE`.
+  - LLC orders never see `CH_PILOT_TERMS`.
+- **What the UI gets.** `digitisationCheckout.seller` and `DigitisationOrder.seller` carry: storefront, legal name, country, seller line, delivery method, and the seller's terms (kind, id and version: current at checkout, accepted on an order). The customer e-mails name the seller in the footer.
+
+### Launch switch (and rollback)
+- The switch is AdminSetting **`digitisation.chPilot.enabled`**. It is off unless set to `"true"`.
+- Admins set it with `setDigitisationChPilot(enabled)`. Every change is audited.
+- **Turning it on** is refused unless Apollon's Stripe key is set and differs from the shared key, and `accounts.retrieveCurrent()` returns `STRIPE_APOLLON_CH_ACCOUNT_ID`.
+- **Rollback** is `setDigitisationChPilot(enabled: false)`, or `updateAdminSetting(key: "digitisation.chPilot.enabled", value: "false")`. No deploy is needed. From that moment:
+  - no Swiss checkout and no new Stripe session ("Pay now" is refused too);
+  - pilot sessions expire after 30 minutes (Stripe's minimum), so the payment window closes quickly;
+  - a payment that still arrives for a pending pilot order is **refunded in full** on Apollon's account, and the order becomes REFUNDED;
+  - existing Swiss orders keep their seller. Their lab work, cancellations and refunds continue on Apollon's account.
+- `digitisationChPilotStatus` (admin) shows the switch, the Stripe configuration, the key mode, account verification, the webhook, the Swiss Post API and `pickupEnabled: false`.
+
+### Payments (Apollon's separate Stripe account)
+- The shared `STRIPE_SECRET_KEY` and `STRIPE_WEBHOOK_SECRET` are untouched. The pilot uses its own `STRIPE_APOLLON_CH_*` values, and a pilot key equal to the shared key counts as "not configured".
+- **Checkout session.** It is created on Apollon's account with `metadata.merchant = APOLLON_CH`, plus `type`, `refId`, `orderNumber` and `userId`.
+- **Webhook.** Apollon's events go to **`/api/webhooks/stripe-apollon-ch`** (web proxy → API `/webhooks/stripe-apollon-ch`) and are signed with Apollon's endpoint secret.
+- **Checks before anything is recorded** (`checkDigitisationSession`):
+  - the endpoint's merchant equals the order's merchant equals `metadata.merchant`;
+  - `refId`, `orderNumber` and `userId` match the order;
+  - the order's `merchantAccountRef` equals the configured account;
+  - the event is not from a Connect account (`event.account`);
+  - the key mode (test/live) matches `session.livemode`.
+- **Refusals.** A Swiss session arriving on the LLC endpoint (`/webhooks/stripe`) is refused, and so is an LLC session on the Apollon endpoint. Refusals are logged as errors.
+- **Amount and currency.** A mismatch puts the order ON_HOLD (as before).
+- **Duplicates.** The Payment row is unique on `(provider, providerRef)`, and the status moves only out of PENDING_PAYMENT. A replayed event or a success-page reconcile changes nothing.
+- **Reconcile** (`reconcileDigitisationPayment`) asks the account of the order the session was created for.
+- **Refunds** always use the order's merchant: customer cancellation, a late payment after cancellation, a payment during a closed pilot, and support refunds.
+
+### Shipping in the pilot (Swiss Post, `apps/api/src/lib/swissPostPilot.ts`)
+- **Inbound.** The customer receives a **prepaid, tracked Swiss Post label** and drops the parcel at a post office.
+  - The order goes PAID → **LABEL_READY**, with a "label ready" e-mail.
+  - It is **never** PICKUP_BOOKED: pickup stays off until such a service is confirmed by the carrier.
+- **Return.** A tracked Swiss Post parcel, **only when the customer chose RETURN**. A return label is refused for DONATE and DISPOSE, and those orders end with `completeDigitisationOrder`.
+- **Prices.** Pilot orders use fixed Swiss Post prices from AdminSetting `digitisation.chPilot.shipping`, as JSON `{ inboundCents, returnCents, inboundService, returnService }`. Until it is set, the placeholders are CHF 12.00 each way, PostPac Priority.
+- **Labels during the pilot (no API keys):**
+  - An admin attaches the label with `attachDigitisationLabel(number, { direction, trackingCode, service, labelFileUrl })`. The PDF comes from upload purpose `SHIPPING_LABEL`; the order page serves it through a signed link.
+  - The tracking number is validated: 18 digits, or an S10 number ending in CH.
+  - Scans (in transit, delivered, exception) are entered with `recordDigitisationShipmentScan`. They move the order IN_TRANSIT → RECEIVED and RETURN_SHIPPED → COMPLETED; an exception opens a support ticket.
+- **Swiss Post API.** `swissPostProvider` is the seam for it (label creation after payment, tracking poll every 30 minutes). It reports "not configured" until a client is written against Swiss Post's API with Apollon's credentials.
+- **EasyPost is unchanged outside the pilot.** The booking job, the return-label purchase, retry and the EasyPost webhook ignore or refuse `SWISS_POST_DROPOFF` orders and `SWISS_POST` shipments.
+
+### Lab workflow (slice 5, minimal server side, admin, any order)
+- `receiveDigitisationParcel(number, itemCount, note)` checks the parcel in: the item count (a difference is told to the customer), an internal condition note, status RECEIVED and the "parcel received" e-mail.
+- `advanceDigitisationOrder(number, IN_PROGRESS | QUALITY_CHECK | FILES_READY)`: the files cannot be marked ready before a recording is attached. FILES_READY sends the "recordings ready" e-mail.
+- `addDigitisationRecording(number, { title, composer, performers, date, tracks })`:
+  - The lab uploads with purpose `LIBRARY_RECORDING`, using the ingest shared with teacher uploads (`ingestUploadedTracks`).
+  - Each transfer becomes a **PRIVATE** Library item owned by the customer, with `LibraryItem.digitisationOrderId` set and no public rights grant.
+  - Playback uses slice 1's signed media links: owner and admins only.
+- **ZIP.** `DigitisationOrder.zipUrl` is a signed 6-hour link that only the owner (and admins) receive, from FILES_READY onwards. It streams every file of the order's private items as one stored ZIP64 archive (`lib/zipStream.ts`, no new dependency).
+  - Web proxy: `/api/digitisation/*`, which also makes the published policy PDF links work; they returned the Next.js 404 before.
+  - Not built yet: rebuilding as FLAC/WAV + MP3 sets, and a 30-day ZIP object.
+
+### Settings Apollon Care AG must supply (none are in the repository)
+| Setting | Where | What |
+|---|---|---|
+| `STRIPE_APOLLON_CH_SECRET_KEY` | Secret `application-integrations` | Apollon's own Stripe secret or restricted key. Use test (`sk_test_`/`rk_test_`) first, then live. Restricted-key permissions needed: Checkout Sessions write, Refunds write, Account read. |
+| `STRIPE_APOLLON_CH_ACCOUNT_ID` | same | Apollon's Stripe account id (`acct_…`); the key must belong to it. |
+| `STRIPE_APOLLON_CH_WEBHOOK_SECRET` | same | Signing secret of an endpoint in **Apollon's** Stripe account: URL `https://mymusic.coach/api/webhooks/stripe-apollon-ch`, event `checkout.session.completed`. |
+| Stripe account settings | Apollon's Stripe dashboard | CHF enabled; statement descriptor and public business name (e.g. "Apollon Care AG / mymusic.coach"); Swiss VAT number if applicable. |
+| `digitisation.chPilot.shipping` | AdminSetting (JSON) | Swiss Post contract prices (rappen) and product names for inbound and return, e.g. `{"inboundCents":1050,"returnCents":1050,"inboundService":"PostPac Priority","returnService":"PostPac Priority Signature"}`. |
+| CH lab | Admin > Digitisation > Labs | `enabled`; Apollon Care AG legal name, lab street, postal code, city, phone and e-mail (receiving address on the labels). |
+| `CH_PILOT_TERMS` | Admin > Digitisation > Documents | Apollon Care AG's contract terms (seller, liability, withdrawal, storage, originals), after legal review. Publish it and check `USAGE_STORAGE_POLICY`. |
+| Swiss Post (later) | — | Customer number / franking licence for prepaid labels, and Swiss Post Digital Commerce API (barcode/label and tracking) credentials. These are needed to replace the manual label step. Pickup ("Abholung") only once Swiss Post confirms the service; it stays off until then. |
+
+### Tested (no live secrets, charges, labels or bookings)
+- `apps/api/src/__tests__/digitisationChPilot.test.ts` (pure): routing, keys, session checks, Swiss Post numbers, drop-off totals, signed links, ZIP structure and CRC, e-mail footer.
+- `apps/api/src/__tests__/digitisationChPilot.db.test.ts`: against PostgreSQL with every migration, Stripe and Swiss Post as fakes, and webhooks carrying real Stripe signatures. It runs only with `TEST_DATABASE_URL`.
+- Recipe:
+  1. Start `postgres:17.10-alpine3.23`.
+  2. Apply `deploy/database/identity/*.sql` in kustomization order.
+  3. Run the API builder image with `openssl` installed and `TEST_DATABASE_URL` set, then `npx jest digitisationChPilot`.
+
 
 ## What exists and will be reused
 - **Library items:** `LibraryItem` with `source: UPLOAD` and `uploadedById`; content-addressed Garage store `storeLibraryObject` (`apps/api/src/lib/libraryMediaStore.ts`).
@@ -264,6 +358,7 @@ New admin area `/admin/digitisation`, a sub-navigation inside the admin page wit
 - Admin moderation list: approve sets PUBLIC (runs `relinkLibraryWorksSoon`); reject sends a reason. Email to the customer either way.
 
 ### Slice 7: Ops and legal (partly needs the user)
+- **Swiss pilot:** see "Swiss pilot (Apollon Care AG)" above. Legal review of `CH_PILOT_TERMS`, and of which documents the LLC and Apollon each publish, is needed before the switch goes on in live mode.
 - **Storage:**
   - Estimate: about 1 GB per LP or tape master, plus derivatives.
   - `lvextend /data` into the 554 G of free space and raise the Garage capacity (`deploy/platform/library-storage/configmap.yaml`, today 350G) and its layout.
