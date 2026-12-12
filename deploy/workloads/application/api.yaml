@@ -132,6 +132,34 @@ spec:
                   name: application-integrations
                   key: STRIPE_APOLLON_CH_ACCOUNT_ID
                   optional: true
+            # Apollon's keys and webhook secrets per Stripe mode, kept besides
+            # the active ones: an order is refunded (and its late payment
+            # verified) in the mode it was sold in - keep the TEST pair after
+            # installing the live key until every test order is settled.
+            - name: STRIPE_APOLLON_CH_TEST_SECRET_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: application-integrations
+                  key: STRIPE_APOLLON_CH_TEST_SECRET_KEY
+                  optional: true
+            - name: STRIPE_APOLLON_CH_TEST_WEBHOOK_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: application-integrations
+                  key: STRIPE_APOLLON_CH_TEST_WEBHOOK_SECRET
+                  optional: true
+            - name: STRIPE_APOLLON_CH_LIVE_SECRET_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: application-integrations
+                  key: STRIPE_APOLLON_CH_LIVE_SECRET_KEY
+                  optional: true
+            - name: STRIPE_APOLLON_CH_LIVE_WEBHOOK_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: application-integrations
+                  key: STRIPE_APOLLON_CH_LIVE_WEBHOOK_SECRET
+                  optional: true
             # Separate signing secret for the v2 thin-event Connect
             # requirements webhook (/webhooks/stripe-v2) - absent, that
             # route stays disabled but checkout/payouts still work off the

@@ -78,6 +78,15 @@ export type CustomsTreatment = {
 
 // Media the lab wet-cleans before transfer (lib/digitisationPricing.ts).
 export const WET_CLEANED_SKUS = ['VINYL_LP', 'VINYL_SINGLE'];
+// New goods made by the lab (USB stick, CD copies). Sent across a border
+// they are an export of new goods - their customs treatment and charges
+// are not confirmed, so new pilot orders stay digital-only across borders.
+export const PHYSICAL_COPY_SKUS = ['USB_STICK', 'CD_COPY'] as const;
+
+export function hasPhysicalCopies(lines: Array<{ sku: string; quantity?: number }>): boolean {
+  return lines.some((line) => (PHYSICAL_COPY_SKUS as readonly string[]).includes(line.sku) && (line.quantity ?? 1) > 0);
+}
+
 export function hasWetCleaned(lines: Array<{ sku: string; quantity?: number }>): boolean {
   return lines.some((line) => WET_CLEANED_SKUS.includes(line.sku) && (line.quantity ?? 1) > 0);
 }

@@ -3,6 +3,7 @@ import {
   customsCaseFor,
   customsCaseStatus,
   dropOffLink,
+  hasPhysicalCopies,
   hasWetCleaned,
   routeCheckNames,
   evaluateCheck,
@@ -141,6 +142,9 @@ describe('shipping routes: go-live gate', () => {
     expect(hasWetCleaned([{ sku: 'CASSETTE', quantity: 2 }])).toBe(false);
     expect(hasWetCleaned([{ sku: 'VINYL_LP', quantity: 1 }])).toBe(true);
     expect(hasWetCleaned([{ sku: 'VINYL_SINGLE', quantity: 1 }])).toBe(true);
+    expect(hasPhysicalCopies([{ sku: 'CASSETTE', quantity: 1 }, { sku: 'HANDLING', quantity: 1 }])).toBe(false);
+    expect(hasPhysicalCopies([{ sku: 'USB_STICK', quantity: 1 }])).toBe(true);
+    expect(hasPhysicalCopies([{ sku: 'CD_COPY', quantity: 2 }])).toBe(true);
     const de = route({ market: 'DE', customs: deCustoms });
     const checks = passedChecks(de, true);
     expect(customsCaseStatus({ ...de, checks }, 'RETURN', { wetCleaned: false }).open).toBe(true);

@@ -33,7 +33,7 @@ import {
   runDropOffLabels,
   type RouteLab,
 } from '../lib/digitisationDropOff.js';
-import { customsCaseFor, customsCaseStatus, hasWetCleaned, importChargesEstimate, isCrossBorder, type CustomsCase, type Route } from '../lib/digitisationRoutes.js';
+import { customsCaseFor, customsCaseStatus, hasPhysicalCopies, hasWetCleaned, importChargesEstimate, isCrossBorder, type CustomsCase, type Route } from '../lib/digitisationRoutes.js';
 import { activeMode } from '../lib/logisticsCredentials.js';
 import { convertCents, fxTable } from '../lib/fxRates.js';
 import { DIGITISATION_COUNTRIES } from '../lib/digitisationPricing.js';
@@ -52,7 +52,11 @@ import {
   apollonPilotMarkets,
   merchantOf,
   merchantSecretKey,
+  keyMode as stripeKeyMode,
   merchantStripeProvider,
+  merchantWebhookSecrets,
+  orderSellerMode,
+  stripeForOrder,
   merchantWebhookSecret,
   NEW_ORDER_DELIVERY,
   sellerInfo,
@@ -207,6 +211,11 @@ async function prepareCheckout(prisma: Prisma, input: any, user: GraphQLContext[
   // itself qualify them for temporary importation (or duty-free re-entry),
   // and wet-cleaned records need a treatment confirmed for them.
   const wetCleaned = hasWetCleaned(quote.lines);
+  // Pilot orders across a border are digital-only: no USB stick or CD copy
+  // until their customs treatment and charges are confirmed.
+  if (pilot && lab && quote.country !== lab.country && hasPhysicalCopies(quote.lines)) {
+    problems.push(`USB sticks and CD copies cannot be sent to ${country} yet - your files are delivered as downloads. Remove them to continue.`);
+  }
   if (lab) {
     const fx = await fxTable();
     for (const [leg, route, customsCase] of [['INBOUND', inboundRoute, inboundCase], ['RETURN', returnRoute, 'RETURN']] as const) {
@@ -268,8 +277,8 @@ async function prepareCheckout(prisma: Prisma, input: any, user: GraphQLContext[
     pilot,
     // false: nobody sells to this country right now (Swiss pilot off).
     routed: Boolean(routing.merchant),
-    // LIVE or TEST for an Apollon order (null for the LLC).
-    sellerMode: routing.mode,
+    // The Stripe mode the order is sold in (Apollon: by routing; LLC: its key).
+    sellerMode: routing.mode ?? (merchant.code === 'LLC' && process.env.STRIPE_SECRET_KEY?.trim() ? stripeKeyMode(process.env.STRIPE_SECRET_KEY.trim()) : null),
     bufferPercent: list.rules.shippingBufferPercent,
     priceVersionId: list.version.id,
     policies,
@@ -491,11 +500,13 @@ export async function verifyDigitisationSession(
   if (session.metadata?.type !== 'digitisation' || !orderId) return { ok: false, reason: 'not a digitisation session' };
   const order = await prisma.digitisationOrder.findUnique({ where: { id: orderId }, include: ORDER_INCLUDE });
   if (!order) return { ok: false, reason: `no order ${orderId}` };
+  // The session must be in the mode its order was sold in.
   const key = receivedAs === 'LLC' ? null : merchantSecretKey(receivedAs);
+  const soldIn = orderSellerMode(order);
   const check = checkDigitisationSession(session as any, order as any, receivedAs, {
     accountId: merchantAccountId(receivedAs),
     eventAccount: context.eventAccount ?? null,
-    keyLive: key ? keyIsLive(key) : null,
+    keyLive: receivedAs === 'LLC' ? null : soldIn ? soldIn === 'LIVE' : key ? keyIsLive(key) : null,
   });
   if (!check.ok) return check;
   return { ok: true, order };
@@ -519,7 +530,8 @@ export async function applyPaidDigitisationCheckout(
   }
   const order = verified.order;
   const merchant = merchantOf(order.merchant);
-  const stripe = () => stripeForMerchant(merchant.code);
+  // The account and mode that took this payment.
+  const stripe = () => stripeForOrder(order);
   const paymentIntentId = typeof session.payment_intent === 'string' ? session.payment_intent : session.payment_intent?.id ?? null;
   const amountMatches = session.amount_total === order.totalCents && session.currency?.toUpperCase() === order.currency;
 
@@ -612,9 +624,21 @@ export async function handleDigitisationMerchantWebhook(
   signature: string,
   merchantCode: MerchantCode = 'APOLLON_CH',
 ): Promise<'ok' | 'ignored' | 'rejected'> {
-  const secret = merchantWebhookSecret(merchantCode);
-  if (!secret) throw new Error(`No webhook secret configured for ${merchantCode}.`);
-  const event = stripeForMerchant(merchantCode).webhooks.constructEvent(rawBody, signature, secret);
+  // Active, test and live endpoint secrets: a late test payment is still
+  // verified (and refunded) after the live key is installed.
+  const secrets = merchantWebhookSecrets(merchantCode);
+  if (!secrets.length) throw new Error(`No webhook secret configured for ${merchantCode}.`);
+  let event: Stripe.Event | null = null;
+  let failure: unknown = null;
+  for (const secret of secrets) {
+    try {
+      event = stripeForMerchant(merchantCode).webhooks.constructEvent(rawBody, signature, secret);
+      break;
+    } catch (error) {
+      failure = error;
+    }
+  }
+  if (!event) throw failure;
   if (event.type !== 'checkout.session.completed') return 'ignored';
   const session = event.data.object as Stripe.Checkout.Session;
   if (session.metadata?.type !== 'digitisation') return 'ignored';
@@ -871,9 +895,9 @@ export const digitisationOrderResolvers = {
       if (!/^cs_[A-Za-z0-9_]+$/.test(sessionId)) badInput('Invalid Checkout Session.');
       // Ask the account of the order this session was created for (the
       // order's merchant never changes); unknown sessions default to the LLC.
-      const local = await prisma.checkoutOrder.findFirst({ where: { stripeCheckoutSessionId: sessionId }, select: { digitisationOrder: { select: { merchant: true } } } });
+      const local = await prisma.checkoutOrder.findFirst({ where: { stripeCheckoutSessionId: sessionId }, select: { digitisationOrder: { select: { merchant: true, quote: true } } } });
       const merchantCode = merchantOf(local?.digitisationOrder?.merchant).code;
-      const session = await stripeForMerchant(merchantCode).checkout.sessions.retrieve(sessionId);
+      const session = await stripeForOrder(local?.digitisationOrder ?? {}).checkout.sessions.retrieve(sessionId);
       if (session.metadata?.type !== 'digitisation' || session.metadata?.userId !== user.id || !session.metadata?.refId) {
         throw new GraphQLError('This payment could not be verified.', { extensions: { code: 'FORBIDDEN' } });
       }
@@ -949,7 +973,7 @@ export const digitisationOrderResolvers = {
       if (order.status === 'PENDING_PAYMENT') {
         const checkout = order.checkoutOrderId ? await prisma.checkoutOrder.findUnique({ where: { id: order.checkoutOrderId } }) : null;
         if (checkout?.stripeCheckoutSessionId) {
-          await stripeForMerchant(merchantOf(order.merchant).code).checkout.sessions.expire(checkout.stripeCheckoutSessionId).catch(() => undefined);
+          await stripeForOrder(order).checkout.sessions.expire(checkout.stripeCheckoutSessionId).catch(() => undefined);
         }
         await prisma.$transaction(async (tx: any) => {
           const moved = await tx.digitisationOrder.updateMany({ where: { id: order.id, status: 'PENDING_PAYMENT' }, data: { status: 'CANCELLED', cancelledAt: new Date() } });
@@ -963,8 +987,8 @@ export const digitisationOrderResolvers = {
         if (!checkout?.stripePaymentIntentId) {
           throw new GraphQLError('This payment cannot be refunded automatically - please contact support.', { extensions: { code: 'CONFLICT' } });
         }
-        // Always on the account that took the payment (the order's merchant).
-        await stripeForMerchant(merchantOf(order.merchant).code).refunds.create(
+        // Always on the account and in the mode that took the payment.
+        await stripeForOrder(order).refunds.create(
           { payment_intent: checkout.stripePaymentIntentId },
           { idempotencyKey: `digitisation-refund-${order.id}` },
         );

@@ -5,7 +5,10 @@ import {
   checkDigitisationSession,
   keyIsLive,
   merchantForNewOrder,
+  merchantKeyForMode,
   merchantOf,
+  merchantWebhookSecrets,
+  orderSellerMode,
   merchantSecretKey,
   merchantWebhookSecret,
   sellerInfo,
@@ -55,6 +58,22 @@ describe('Swiss pilot: who sells the order', () => {
       expect(merchantForNewOrder(country, currency[country], market({ liveMarkets: [country], apollonKeyLive: true }))).toMatchObject({ mode: 'LIVE', merchant: { code: 'APOLLON_CH' } });
       expect(merchantForNewOrder(country, 'CHF', market({ isAdmin: true })).problem).toBe(`Orders from ${country} are paid in ${currency[country]}.`);
     }
+  });
+
+  it('picks refund credentials by the seller and Stripe mode of the order, not the installed key', () => {
+    const env = { STRIPE_SECRET_KEY: 'sk_live_llc', STRIPE_TEST_SECRET_KEY: 'sk_test_llc', STRIPE_APOLLON_CH_SECRET_KEY: 'sk_live_apollon', STRIPE_APOLLON_CH_TEST_SECRET_KEY: 'sk_test_apollon' } as any;
+    expect(merchantKeyForMode('APOLLON_CH', 'LIVE', env)).toBe('sk_live_apollon');
+    expect(merchantKeyForMode('APOLLON_CH', 'TEST', env)).toBe('sk_test_apollon');
+    expect(merchantKeyForMode('LLC', 'TEST', env)).toBe('sk_test_llc');
+    // A key in the wrong mode, or one of the LLC's, is never used for Apollon.
+    expect(merchantKeyForMode('APOLLON_CH', 'TEST', { ...env, STRIPE_APOLLON_CH_TEST_SECRET_KEY: 'sk_live_other' })).toBeNull();
+    expect(merchantKeyForMode('APOLLON_CH', 'TEST', { ...env, STRIPE_APOLLON_CH_TEST_SECRET_KEY: 'sk_test_llc' })).toBeNull();
+    expect(merchantKeyForMode('APOLLON_CH', 'TEST', { STRIPE_APOLLON_CH_SECRET_KEY: 'sk_live_apollon' } as any)).toBeNull();
+    // Webhook secrets: active, test and live endpoints - never the LLC's.
+    expect(merchantWebhookSecrets('APOLLON_CH', { STRIPE_WEBHOOK_SECRET: 'whsec_llc', STRIPE_APOLLON_CH_WEBHOOK_SECRET: 'whsec_live', STRIPE_APOLLON_CH_TEST_WEBHOOK_SECRET: 'whsec_test', STRIPE_APOLLON_CH_LIVE_WEBHOOK_SECRET: 'whsec_live' } as any)).toEqual(['whsec_live', 'whsec_test']);
+    expect(merchantWebhookSecrets('APOLLON_CH', { STRIPE_WEBHOOK_SECRET: 'whsec_llc', STRIPE_APOLLON_CH_TEST_WEBHOOK_SECRET: 'whsec_llc' } as any)).toEqual([]);
+    expect(orderSellerMode({ quote: { sellerMode: 'TEST' } })).toBe('TEST');
+    expect(orderSellerMode({ quote: {} })).toBeNull();
   });
 
   it('treats orders and sessions from before the pilot as LLC', () => {

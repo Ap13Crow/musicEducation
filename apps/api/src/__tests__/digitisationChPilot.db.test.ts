@@ -163,6 +163,19 @@ function fakeStripe(name: string, accountId: string) {
   };
 }
 
+// The client for one key: the account's fake, recording the key each refund used.
+function keyed(fake: Fake, key: string) {
+  return {
+    ...fake,
+    refunds: {
+      create: async (params: any, options: any) => {
+        fake.calls.refunds.push({ params, options, key });
+        return { id: `re_${++sequence}` };
+      },
+    },
+  };
+}
+
 suite('Swiss pilot and drop-off shipping (database)', () => {
   let prisma: PrismaClient;
   let llc: Fake;
@@ -299,7 +312,8 @@ suite('Swiss pilot and drop-off shipping (database)', () => {
     llc = fakeStripe('llc', 'acct_llc');
     apollon = fakeStripe('apollon', APOLLON_ACCOUNT);
     stripeProvider.get = () => llc as any;
-    merchantStripeProvider.get = (code: string) => (code === 'LLC' ? (llc as any) : (apollon as any));
+    // The real choice of account and key; only the client is faked.
+    merchantStripeProvider.create = (key: string) => keyed(key.includes('apollon') ? apollon : llc, key) as any;
     easypostProvider.client = () => ep.client as any;
     zipObjectSource.open = async () => {
       const stream = new PassThrough();
@@ -1051,6 +1065,15 @@ suite('Swiss pilot and drop-off shipping (database)', () => {
       expect(checkout).toMatchObject({ available: false, seller: null });
     }
     for (const row of existing) expect((await order(row.number)).merchant).toBe('LLC');
+
+    // Pilot orders across the border are digital-only: no USB stick or CD copy.
+    for (const extra of [{ usbStick: true }, { cdCopies: 2 }]) {
+      const checkout = await Q.digitisationCheckout(null, { input: { ...apollonInput('DE', 'RETURN'), ...extra } }, ctx('admin'));
+      expect(checkout.problems).toContain('USB sticks and CD copies cannot be sent to Germany yet - your files are delivered as downloads. Remove them to continue.');
+    }
+    // Within Switzerland they stay available.
+    const swiss = await Q.digitisationCheckout(null, { input: { ...chInput(), usbStick: true, cdCopies: 1 } }, ctx('admin'));
+    expect(swiss.problems.some((problem: string) => problem.includes('USB sticks'))).toBe(false);
   });
 
   for (const market of ['DE', 'FR', 'GB', 'US']) {
@@ -1133,6 +1156,48 @@ suite('Swiss pilot and drop-off shipping (database)', () => {
     expect((await Q.digitisationCheckout(null, { input: { ...input, acceptedPolicyIds: [] } }, ctx('customer'))).seller.code).toBe('LLC');
     expect((await order(testOrder.number)).merchant).toBe('APOLLON_CH');
     expect((await order(liveOrder.number)).merchant).toBe('APOLLON_CH');
+  });
+
+  it('refunds an Apollon test payment with its test credentials after the live key is installed, late payments included', async () => {
+    process.env.STRIPE_APOLLON_CH_SECRET_KEY = 'sk_test_apollon';
+    clearMerchantAccountCache();
+    await LM.setDigitisationApollonMarkets(null, { markets: ['DE'] }, ctx('admin'));
+    const input = apollonInput('DE');
+    const paidTest = await place(input, 'admin');
+    await pay(apollon, paidTest.number, SECRETS.apollon);
+    expect((await order(paidTest.number)).status).toBe('PAID');
+    // Cancelled before paying; its payment tab is completed later.
+    const lateTest = await place(input, 'admin');
+    await M.cancelDigitisationOrder(null, { number: lateTest.number }, ctx('admin'));
+
+    // Live credentials installed. Without Apollon's test key kept besides
+    // them, the refund is refused - never attempted with the live key.
+    Object.assign(process.env, { STRIPE_APOLLON_CH_SECRET_KEY: 'sk_live_apollon', STRIPE_APOLLON_CH_WEBHOOK_SECRET: 'whsec_apollon_live' });
+    clearMerchantAccountCache();
+    const refundsBefore = apollon.calls.refunds.length;
+    await expect(M.cancelDigitisationOrder(null, { number: paidTest.number }, ctx('admin'))).rejects.toThrow("Apollon Care AG's test Stripe key is not configured");
+    expect((await order(paidTest.number)).status).toBe('PAID');
+    expect(apollon.calls.refunds.length).toBe(refundsBefore);
+    // The LLC's test key is never used for Apollon's orders.
+    process.env.STRIPE_APOLLON_CH_TEST_SECRET_KEY = 'sk_test_llc_shared';
+    await expect(M.cancelDigitisationOrder(null, { number: paidTest.number }, ctx('admin'))).rejects.toThrow("Apollon Care AG's test Stripe key is not configured");
+
+    Object.assign(process.env, { STRIPE_APOLLON_CH_TEST_SECRET_KEY: 'sk_test_apollon', STRIPE_APOLLON_CH_TEST_WEBHOOK_SECRET: SECRETS.apollon });
+    const llcRefunds = llc.calls.refunds.length;
+    expect((await M.cancelDigitisationOrder(null, { number: paidTest.number }, ctx('admin'))).status).toBe('REFUNDED');
+    expect(apollon.calls.refunds.pop()).toMatchObject({ key: 'sk_test_apollon', params: { payment_intent: `pi_${sessionOf(apollon, paidTest.number)}` } });
+    // The late test payment, signed with the test endpoint's secret: verified against the order's mode and refunded in test mode.
+    await pay(apollon, lateTest.number, SECRETS.apollon);
+    expect((await order(lateTest.number)).status).toBe('REFUNDED');
+    expect(apollon.calls.refunds.pop()).toMatchObject({ key: 'sk_test_apollon', params: { payment_intent: `pi_${sessionOf(apollon, lateTest.number)}` }, options: { idempotencyKey: expect.stringContaining('late-refund') } });
+    expect(llc.calls.refunds.length).toBe(llcRefunds);
+    // Both stay Apollon's orders.
+    for (const number of [paidTest.number, lateTest.number]) expect((await order(number)).merchant).toBe('APOLLON_CH');
+
+    Object.assign(process.env, { STRIPE_APOLLON_CH_WEBHOOK_SECRET: SECRETS.apollon });
+    delete process.env.STRIPE_APOLLON_CH_TEST_SECRET_KEY;
+    delete process.env.STRIPE_APOLLON_CH_TEST_WEBHOOK_SECRET;
+    await LM.setDigitisationApollonMarkets(null, { markets: [] }, ctx('admin'));
   });
 
   it('leaves orders placed before drop-off shipping to the courier flow', async () => {

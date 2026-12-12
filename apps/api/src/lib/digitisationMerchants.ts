@@ -34,6 +34,12 @@ export type Merchant = {
   webhookSecretEnv: string;
   // The Stripe account id (acct_...) the key must belong to; null = not checked.
   accountIdEnv: string | null;
+  // Optional keys and webhook secrets per mode, kept besides the active
+  // ones: an order is always refunded (and its webhook verified) in the
+  // mode it was sold in - a test payment stays refundable after the live
+  // key is installed.
+  modeKeyEnv: Record<'TEST' | 'LIVE', string>;
+  modeWebhookSecretEnv: Record<'TEST' | 'LIVE', string>;
   // The contract terms of this seller (a PolicyDocument kind).
   termsKind: string;
   // Documents shown at checkout, and the ones that must be accepted.
@@ -56,6 +62,8 @@ export const MERCHANTS: Record<MerchantCode, Merchant> = {
     secretKeyEnv: 'STRIPE_SECRET_KEY',
     webhookSecretEnv: 'STRIPE_WEBHOOK_SECRET',
     accountIdEnv: null,
+    modeKeyEnv: { TEST: 'STRIPE_TEST_SECRET_KEY', LIVE: 'STRIPE_LIVE_SECRET_KEY' },
+    modeWebhookSecretEnv: { TEST: 'STRIPE_TEST_WEBHOOK_SECRET', LIVE: 'STRIPE_LIVE_WEBHOOK_SECRET' },
     termsKind: 'DIGITISATION_TERMS',
     policyKinds: ['DIGITISATION_TERMS', 'PRICE_POLICY', 'USAGE_STORAGE_POLICY', 'PACKING_GUIDE', 'CUSTOMS_NOTICE', 'ORIGINALS_POLICY'],
     requiredPolicyKinds: ['DIGITISATION_TERMS', 'USAGE_STORAGE_POLICY'],
@@ -68,6 +76,8 @@ export const MERCHANTS: Record<MerchantCode, Merchant> = {
     secretKeyEnv: 'STRIPE_APOLLON_CH_SECRET_KEY',
     webhookSecretEnv: 'STRIPE_APOLLON_CH_WEBHOOK_SECRET',
     accountIdEnv: 'STRIPE_APOLLON_CH_ACCOUNT_ID',
+    modeKeyEnv: { TEST: 'STRIPE_APOLLON_CH_TEST_SECRET_KEY', LIVE: 'STRIPE_APOLLON_CH_LIVE_SECRET_KEY' },
+    modeWebhookSecretEnv: { TEST: 'STRIPE_APOLLON_CH_TEST_WEBHOOK_SECRET', LIVE: 'STRIPE_APOLLON_CH_LIVE_WEBHOOK_SECRET' },
     termsKind: 'CH_PILOT_TERMS',
     policyKinds: ['CH_PILOT_TERMS', 'USAGE_STORAGE_POLICY', 'PACKING_GUIDE', 'ORIGINALS_POLICY'],
     requiredPolicyKinds: ['CH_PILOT_TERMS', 'USAGE_STORAGE_POLICY'],
@@ -200,25 +210,70 @@ export function keyIsLive(key: string): boolean {
   return /^(sk|rk)_live_/.test(key);
 }
 
-// Overridable in tests (no real Stripe calls there). LLC delegates to the
-// existing resolvers/digitisationOrders.ts stripeProvider so its tests and
-// behaviour stay as they were.
+export function keyMode(key: string): SellerMode {
+  return keyIsLive(key) ? 'LIVE' : 'TEST';
+}
+
+// The key of a seller for one Stripe mode: the active key if it is in
+// that mode, else the seller's extra key for that mode. Apollon never gets
+// one of the LLC's keys.
+export function merchantKeyForMode(code: MerchantCode, mode: SellerMode, env: NodeJS.ProcessEnv = process.env): string | null {
+  const active = code === 'LLC' ? env.STRIPE_SECRET_KEY?.trim() || null : merchantSecretKey(code, env);
+  if (active && keyMode(active) === mode) return active;
+  const extra = env[MERCHANTS[code].modeKeyEnv[mode]]?.trim() || null;
+  if (!extra || keyMode(extra) !== mode) return null;
+  if (code !== 'LLC' && [env.STRIPE_SECRET_KEY, env.STRIPE_TEST_SECRET_KEY, env.STRIPE_LIVE_SECRET_KEY].some((llc) => llc?.trim() === extra)) return null;
+  return extra;
+}
+
+// Every webhook secret of a seller (active, test, live): an event is
+// accepted when one of them verifies it; the session is then checked
+// against the mode its order was sold in.
+export function merchantWebhookSecrets(code: MerchantCode, env: NodeJS.ProcessEnv = process.env): string[] {
+  const names = [MERCHANTS[code].webhookSecretEnv, MERCHANTS[code].modeWebhookSecretEnv.TEST, MERCHANTS[code].modeWebhookSecretEnv.LIVE];
+  const llcSecrets = [env.STRIPE_WEBHOOK_SECRET, env.STRIPE_TEST_WEBHOOK_SECRET, env.STRIPE_LIVE_WEBHOOK_SECRET].map((value) => value?.trim()).filter(Boolean);
+  return [...new Set(names.map((name) => env[name]?.trim()).filter((value): value is string => Boolean(value)))].filter((secret) => code === 'LLC' || !llcSecrets.includes(secret));
+}
+
+// The Stripe mode an existing order was sold in (null: before modes were
+// recorded - the active key, as then).
+export function orderSellerMode(order: { quote?: unknown }): SellerMode | null {
+  const mode = (order.quote as any)?.sellerMode;
+  return mode === 'LIVE' || mode === 'TEST' ? mode : null;
+}
+
+// Overridable in tests (no real Stripe calls there): `create` builds a
+// client for a key. The LLC's active key delegates to the existing
+// resolvers/digitisationOrders.ts stripeProvider so its behaviour stays.
 export const merchantStripeProvider = {
   llc: null as null | (() => Stripe),
-  get(code: MerchantCode): Stripe {
+  create: (key: string): Stripe => new Stripe(key),
+  get(code: MerchantCode, mode: SellerMode | null = null): Stripe {
     if (code === 'LLC') {
-      if (this.llc) return this.llc();
-      if (!process.env.STRIPE_SECRET_KEY) unavailable('Online payment is not configured.');
-      return new Stripe(process.env.STRIPE_SECRET_KEY!);
+      const active = process.env.STRIPE_SECRET_KEY?.trim();
+      if (!mode || (active && keyMode(active) === mode)) {
+        if (this.llc) return this.llc();
+        if (!active) unavailable('Online payment is not configured.');
+        return this.create(active!);
+      }
+      const key = merchantKeyForMode('LLC', mode);
+      if (!key) unavailable(`No ${mode.toLowerCase()} Stripe key is configured for this order's payment.`);
+      return this.create(key!);
     }
-    const key = merchantSecretKey(code);
-    if (!key) unavailable('Payment for Swiss orders is not configured.');
-    return new Stripe(key!);
+    const key = mode ? merchantKeyForMode(code, mode) : merchantSecretKey(code);
+    if (!key) unavailable(mode ? `Apollon Care AG's ${mode.toLowerCase()} Stripe key is not configured.` : 'Payment for Swiss orders is not configured.');
+    return this.create(key!);
   },
 };
 
-export function stripeForMerchant(code: MerchantCode): Stripe {
-  return merchantStripeProvider.get(code);
+export function stripeForMerchant(code: MerchantCode, mode: SellerMode | null = null): Stripe {
+  return merchantStripeProvider.get(code, mode);
+}
+
+// The account and mode that took an order's payment: refunds, late-payment
+// refunds, session look-ups and expiry always go there.
+export function stripeForOrder(order: { merchant?: string | null; quote?: unknown }): Stripe {
+  return stripeForMerchant(merchantOf(order.merchant).code, orderSellerMode(order));
 }
 
 // The pilot key must belong to Apollon's own account (STRIPE_APOLLON_CH_
