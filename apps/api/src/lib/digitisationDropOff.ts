@@ -18,7 +18,7 @@ import {
 import type { ParcelPreset } from './digitisationLabs.js';
 import type { PostalAddress } from './digitisationOrders.js';
 import { RETURN_READY_STATUSES, easypostFor, openSystemTicket, queueCustomerMail, type MediaLine } from './digitisationShippingService.js';
-import { dropOffLink, routeCountries, routeQuoteHash, type DropOffInfo, type Route, type RouteDirection } from './digitisationRoutes.js';
+import { dropOffLink, routeCountries, routeQuoteHash, treatmentFor, type CustomsCase, type DropOffInfo, type Route, type RouteDirection } from './digitisationRoutes.js';
 import { getFrontendUrl } from '../resolvers/payments.js';
 import { logger } from '../utils/logger.js';
 
@@ -113,9 +113,16 @@ export type RouteQuoteInput = {
   customer: PostalAddress;
   declaredValueCents: number;
   bufferPercent: number;
+  // Whether the originals come back: the customs treatment (and so the
+  // declaration and the quote) differs. Return legs are always RETURN.
+  customsCase?: CustomsCase;
   // false: only compute the hash of these inputs (order creation check).
   now?: Date;
 };
+
+export function legCustomsCase(route: Pick<Route, 'direction'>, customsCase?: CustomsCase): CustomsCase {
+  return route.direction === 'RETURN' ? 'RETURN' : customsCase ?? 'NO_RETURN';
+}
 
 // The transport of one leg, with everything that determines its price.
 export function routeShipmentInputs(input: Omit<RouteQuoteInput, 'userId' | 'bufferPercent' | 'now'>) {
@@ -135,6 +142,7 @@ export function routeShipmentInputs(input: Omit<RouteQuoteInput, 'userId' | 'buf
     parcel: packed.box,
     declaredValueCents: input.declaredValueCents,
     currency: input.currency,
+    customsCase: legCustomsCase(input.route, input.customsCase),
   });
   return { packed, from, to, hash };
 }
@@ -173,6 +181,8 @@ export async function quoteRoute(prisma: Db, input: RouteQuoteInput, clientOverr
     media: input.media,
     declaredValueUsdCents: declaredUsd,
     signer: inbound ? input.customer.name : lab.legalName || lab.name,
+    customsCase: legCustomsCase(route, input.customsCase),
+    procedure: treatmentFor(route, legCustomsCase(route, input.customsCase))?.procedure ?? null,
   });
   let shipment: EpShipment;
   try {
@@ -509,13 +519,13 @@ export async function issueReturnLabel(prisma: Db, order: any, lab: RouteLab, ac
   if (!row) {
     const customer: PostalAddress = order.returnAddress ?? order.pickupAddress;
     const media: MediaLine[] = (order.quote?.lines ?? []).map((line: any) => ({ sku: line.sku, quantity: line.quantity }));
-    const { packed, from, to } = routeShipmentInputs({ route, lab, currency: order.currency, itemCount: Number(order.quote?.itemCount ?? 1), media, customer, declaredValueCents: order.declaredValueCents });
+    const { packed, from, to } = routeShipmentInputs({ route, lab, currency: order.currency, itemCount: Number(order.quote?.itemCount ?? 1), media, customer, declaredValueCents: order.declaredValueCents, customsCase: 'RETURN' });
     const declaredUsd = convertCents(order.declaredValueCents, order.currency, 'USD', await fxTable());
     const shipment = await client.createShipment({
       from,
       to,
       parcel: packed.parcel,
-      customs: customsFor({ fromCountry: from.country, toCountry: to.country, leg: 'RETURN', media, declaredValueUsdCents: declaredUsd, signer: lab.legalName || lab.name }),
+      customs: customsFor({ fromCountry: from.country, toCountry: to.country, leg: 'RETURN', media, declaredValueUsdCents: declaredUsd, signer: lab.legalName || lab.name, customsCase: 'RETURN', procedure: treatmentFor(route, 'RETURN')?.procedure ?? null }),
       reference: order.number,
       carrierAccounts: route.carrierAccountIds,
       options: (route.providerOptions ?? {}) as Record<string, unknown>,

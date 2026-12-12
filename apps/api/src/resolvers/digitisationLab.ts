@@ -5,6 +5,10 @@ import type { GraphQLContext } from '../types.js';
 import { auditAdminChange } from '../lib/adminAudit.js';
 import {
   CH_PILOT_SETTING,
+  CH_PILOT_TEST_MARKETS_SETTING,
+  APOLLON_LIVE_MARKETS,
+  APOLLON_TEST_MARKETS,
+  apollonTestMarkets,
   chPilotEnabled,
   keyIsLive,
   merchantAccountId,
@@ -84,6 +88,9 @@ async function pilotStatus(prisma: Prisma) {
     returnRouteEnabled: Boolean(routes.find((route: any) => route.direction === 'RETURN')?.enabled),
     // There is no courier pickup any more.
     pickupEnabled: false,
+    // Other pilot origins prepared under Apollon (TEST mode, admin orders).
+    testMarkets: await apollonTestMarkets(prisma),
+    liveMarkets: [...APOLLON_LIVE_MARKETS],
     problems,
   };
 }
@@ -110,6 +117,25 @@ export const digitisationLabResolvers = {
       await prisma.adminSetting.upsert({ where: { key: CH_PILOT_SETTING }, create: { key: CH_PILOT_SETTING, value }, update: { value } });
       if (before?.value !== value) {
         await auditAdminChange(prisma, user!.id, { area: 'digitisation.settings', action: enabled ? 'ch-pilot-on' : 'ch-pilot-off', target: CH_PILOT_SETTING, before: before?.value ?? null, after: value });
+      }
+      return pilotStatus(prisma);
+    },
+
+    // Prepare Apollon as seller for other pilot origins: only with Apollon's
+    // Stripe TEST key, only for admin test orders. Clearing the list (or
+    // the pilot switch) is the rollback.
+    async setDigitisationApollonTestMarkets(_: unknown, { markets }: { markets: string[] }, { prisma, user }: GraphQLContext) {
+      requireRole(user, 'ADMIN');
+      const list = [...new Set((markets ?? []).map((code) => String(code).toUpperCase()))];
+      const unknown = list.filter((code) => !APOLLON_TEST_MARKETS.includes(code as any));
+      if (unknown.length) badInput(`Not a pilot origin outside Switzerland: ${unknown.join(', ')}.`);
+      const key = merchantSecretKey('APOLLON_CH');
+      if (list.length && (!key || keyIsLive(key))) badInput("Other markets can only be prepared with Apollon's Stripe TEST key.");
+      const before = await prisma.adminSetting.findUnique({ where: { key: CH_PILOT_TEST_MARKETS_SETTING } });
+      const value = JSON.stringify(list.sort());
+      await prisma.adminSetting.upsert({ where: { key: CH_PILOT_TEST_MARKETS_SETTING }, create: { key: CH_PILOT_TEST_MARKETS_SETTING, value }, update: { value } });
+      if ((before?.value ?? '[]') !== value) {
+        await auditAdminChange(prisma, user!.id, { area: 'digitisation.settings', action: 'ch-pilot-test-markets', target: CH_PILOT_TEST_MARKETS_SETTING, before: before?.value ?? null, after: value });
       }
       return pilotStatus(prisma);
     },

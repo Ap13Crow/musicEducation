@@ -225,8 +225,49 @@ suite('Swiss pilot and drop-off shipping (database)', () => {
     if (direction === 'INBOUND') {
       await RM.recordDigitisationRouteCheck(null, { ...at, check: 'DROPOFF', input: { mode: 'LIVE', trackingCode: `FIXTURE-${market}`, location: 'Fixture drop-off point', accepted: true, firstScanAt: new Date().toISOString() } }, ctx('admin'));
     }
+    // Final invoice, line by line; across a border with duty, tax and
+    // brokerage stated (from the clearance of the returned-originals case).
+    const route = (await RQ.digitisationRoutes(null, {}, ctx('admin'))).find((r: any) => r.market === market && r.direction === direction);
+    const charges = (treatment: any) => ({
+      dutyCents: Math.round((10000 * treatment.dutyPercent) / 100),
+      taxCents: Math.round((10000 * treatment.taxPercent) / 100),
+      brokerageCents: treatment.brokerageCents,
+    });
+    const first = route.customs.RETURN ?? route.customs.NO_RETURN;
+    const customsLines = route.crossBorder && first ? Object.entries({ DUTY: charges(first).dutyCents, IMPORT_TAX: charges(first).taxCents, BROKERAGE: charges(first).brokerageCents }).map(([kind, amountCents]) => ({ kind, amountCents })) : [];
+    await RM.recordDigitisationRouteCheck(null, { ...at, check: 'INVOICE', input: { mode: 'LIVE', invoiceRef: `INV-${market}-${direction}`, quotedCents: amountCents, currency, lines: [{ kind: 'TRANSPORT', amountCents: amountCents - 50 }, { kind: 'FUEL', amountCents: 50 }, ...customsLines] } }, ctx('admin'));
+    // A real clearance per customs case, under its configured treatment.
+    for (const check of route.checks.map((c: any) => c.name).filter((name: string) => name.startsWith('CUSTOMS_'))) {
+      const treatment = route.customs[check.slice('CUSTOMS_'.length)];
+      if (!treatment) continue;
+      await RM.recordDigitisationRouteCheck(null, {
+        ...at,
+        check,
+        input: { mode: 'LIVE', entryRef: `ENTRY-${market}-${check}`, evidence: 'Clearance documents and broker invoice (fixture)', procedure: treatment.procedure, payer: treatment.payer, currency: treatment.currency, declaredValueCents: 10000, ...charges(treatment), conditionsMet: true },
+      }, ctx('admin'));
+    }
     return RM.setDigitisationRouteEnabled(null, { ...at, enabled: true }, ctx('admin'));
   }
+  // Swiss import of the originals: temporary while they come back,
+  // definitive when they stay (donated or recycled).
+  const chImport = (payer = 'CUSTOMER_AT_CHECKOUT') => ({
+    RETURN: { procedure: 'Temporary importation for processing (inward processing), DAP', payer, dutyPercent: 0, taxPercent: 8.1, brokerageCents: 1500, currency: 'CHF', conditions: 'Re-export of the originals within the deadline; bill of entry discharged' },
+    NO_RETURN: { procedure: 'Definitive import, DAP', payer, dutyPercent: 0, taxPercent: 8.1, brokerageCents: 1800, currency: 'CHF' },
+  });
+  // Re-entry of the returned originals into their country: never assumed
+  // duty-free. DE: tax on the service value; US: HTSUS 9801.00.10 only with
+  // its conditions evidenced (CBP HQ H350673).
+  const deReentry = { procedure: 'Returned goods relief (EU), DAP', payer: 'CUSTOMER_ON_DELIVERY', dutyPercent: 0, taxPercent: 19, brokerageCents: 1500, currency: 'CHF' };
+  const usReentry = {
+    procedure: 'US entry claiming HTSUS 9801.00.10 (American goods returned)',
+    payer: 'CUSTOMER_ON_DELIVERY',
+    dutyPercent: 0,
+    taxPercent: 0,
+    brokerageCents: 2500,
+    currency: 'USD',
+    exemption: 'HTSUS 9801.00.10',
+    conditions: 'Returned within 3 years of export, not advanced in value or improved in condition abroad, 19 CFR 10.1 declarations filed with the entry; otherwise duty applies',
+  };
   const swissPost = { carrierAccountIds: ['ca_swisspost_apollon'], carrier: 'SwissPost', service: 'PostPacPriority', rateCurrency: 'CHF', dropOff: { carrierName: 'Swiss Post', url: 'https://places.post.ch/?q={postalCode}' } };
   const upsImport = {
     carrierAccountIds: ['ca_ups_apollon'],
@@ -234,9 +275,7 @@ suite('Swiss pilot and drop-off shipping (database)', () => {
     service: 'Standard',
     rateCurrency: 'CHF',
     providerOptions: '{"incoterm":"DAP"}',
-    customsProcedure: 'Temporary importation for processing (inward processing), DAP',
-    importChargesPayer: 'CUSTOMER_AT_CHECKOUT',
-    importCharges: '{"taxPercent":8.1,"brokerageCents":1500,"currency":"CHF"}',
+    customs: JSON.stringify(chImport()),
     dropOff: { carrierName: 'UPS', url: 'https://www.ups.com/dropoff/?loc=en_DE&postal={postalCode}' },
   };
 
@@ -674,10 +713,11 @@ suite('Swiss pilot and drop-off shipping (database)', () => {
   // ── Cross-border: customs papers and import charges ───────────────────────
   it('ships DE -> CH with customs paperwork and import charges kept apart from transport', async () => {
     for (const direction of ['INBOUND', 'RETURN']) {
-      await RM.updateDigitisationRoute(null, { market: 'DE', direction, input: { ...upsImport, ...(direction === 'RETURN' ? { dropOff: null, importChargesPayer: 'CUSTOMER_ON_DELIVERY' } : {}) } }, ctx('admin'));
+      await RM.updateDigitisationRoute(null, { market: 'DE', direction, input: { ...upsImport, ...(direction === 'RETURN' ? { dropOff: null, customs: JSON.stringify({ RETURN: deReentry }) } : {}) } }, ctx('admin'));
     }
     const route = (await RQ.digitisationRoutes(null, {}, ctx('admin'))).find((r: any) => r.market === 'DE' && r.direction === 'INBOUND');
-    expect(route).toMatchObject({ crossBorder: true, customsProcedure: upsImport.customsProcedure, importChargesPayer: 'CUSTOMER_AT_CHECKOUT' });
+    expect(route).toMatchObject({ crossBorder: true, customs: { RETURN: { procedure: chImport().RETURN.procedure, payer: 'CUSTOMER_AT_CHECKOUT' }, NO_RETURN: { procedure: 'Definitive import, DAP' } } });
+    expect(route.checks.map((c: any) => c.name)).toEqual(['RATE', 'LABEL', 'DROPOFF', 'INVOICE', 'CUSTOMS_RETURN', 'CUSTOMS_NO_RETURN']);
     await passChecks('DE', 'INBOUND', 3200, 'CHF');
     await passChecks('DE', 'RETURN', 3200, 'CHF');
 
@@ -688,23 +728,37 @@ suite('Swiss pilot and drop-off shipping (database)', () => {
     const { options, ids } = await quote(input);
     // Swiss-billed import service: quoted in CHF, charged in EUR.
     expect(options.inbound[0]).toMatchObject({ carrier: 'UPS', service: 'Standard', rawCents: 3200, rawCurrency: 'CHF', currency: 'EUR' });
-    const sent = ep.calls.created.find((entry) => entry.from.zip === '10115');
+    const sent = ep.calls.created.filter((entry) => entry.from.zip === '10115').pop();
     expect(sent).toMatchObject({ carrierAccounts: ['ca_ups_apollon'], options: { incoterm: 'DAP' }, customs: { contents_type: 'other', customs_items: [expect.objectContaining({ quantity: 2, origin_country: 'DE' })] } });
+    // Originals coming back: declared for temporary importation.
+    expect(sent.customs.contents_explanation).toBe('Customer-owned sound recordings sent for digitisation, to be returned. Temporary importation for processing (inward processing), DAP');
 
     const checkout = await Q.digitisationCheckout(null, { input: { ...input, ...ids } }, ctx('customer'));
-    expect(checkout.extraLines.map((line: any) => line.sku)).toEqual(['SHIPPING_INBOUND', 'SHIPPING_RETURN', 'IMPORT_CHARGES']);
-    const charges = checkout.extraLines.find((line: any) => line.sku === 'IMPORT_CHARGES');
-    // 8.1% of EUR 200 + CHF 15 brokerage at the fallback rate (0.94 CHF/EUR)
-    expect(charges.totalCents).toBe(1620 + Math.ceil(1500 / 0.94));
-    expect(checkout.importCharges).toEqual([
-      { leg: 'INBOUND', amountCents: charges.totalCents, payer: 'CUSTOMER_AT_CHECKOUT', charged: true },
-      { leg: 'RETURN', amountCents: expect.any(Number), payer: 'CUSTOMER_ON_DELIVERY', charged: false },
+    expect(checkout.extraLines.map((line: any) => line.sku)).toEqual(['SHIPPING_INBOUND', 'SHIPPING_RETURN', 'IMPORT_CHARGES', 'IMPORT_BROKERAGE']);
+    const line = (sku: string) => checkout.extraLines.find((entry: any) => entry.sku === sku);
+    // 8.1% of EUR 200 on one line, CHF 15 brokerage at the fallback rate (0.94 CHF/EUR) on another.
+    expect(line('IMPORT_CHARGES').totalCents).toBe(1620);
+    expect(line('IMPORT_BROKERAGE').totalCents).toBe(Math.ceil(1500 / 0.94));
+    expect(checkout.importCharges.map((c: any) => [c.leg, c.customsCase, c.payer, c.charged, c.dutyCents, c.taxCents])).toEqual([
+      ['INBOUND', 'RETURN', 'CUSTOMER_AT_CHECKOUT', true, 0, 1620],
+      ['RETURN', 'RETURN', 'CUSTOMER_ON_DELIVERY', false, 0, 3800],
     ]);
+
+    // Originals that stay: a definitive import - its own declaration and charges.
+    const kept = { ...input, originals: 'DONATE' };
+    const keptQuote = await quote(kept);
+    expect(keptQuote.ids.inboundRateId).not.toBe(ids.inboundRateId);
+    const keptSent = ep.calls.created.filter((entry) => entry.from.zip === '10115').pop();
+    expect(keptSent.customs.contents_explanation).toBe('Customer-owned sound recordings sent for digitisation, not to be returned (donated or recycled). Definitive import, DAP');
+    const keptCheckout = await Q.digitisationCheckout(null, { input: { ...kept, ...keptQuote.ids } }, ctx('customer'));
+    expect(keptCheckout.importCharges).toEqual([expect.objectContaining({ leg: 'INBOUND', customsCase: 'NO_RETURN', procedure: 'Definitive import, DAP', taxCents: 1620, brokerageCents: Math.ceil(1800 / 0.94) })]);
+    // A quote made for the returned case cannot be used for the kept one.
+    await expect(M.createDigitisationOrder(null, { input: { ...kept, ...ids } }, ctx('customer'))).rejects.toThrow();
     expect(checkout.seller.code).toBe('LLC');
 
     const started = await M.createDigitisationOrder(null, { input: { ...input, ...ids } }, ctx('customer'));
     const session = llc.calls.sessions.pop();
-    expect(session.line_items.map((line: any) => line.price_data.product_data.name)).toEqual(expect.arrayContaining([expect.stringContaining('Estimated import charges')]));
+    expect(session.line_items.map((entry: any) => entry.price_data.product_data.name)).toEqual(expect.arrayContaining([expect.stringContaining('Estimated import charges'), expect.stringContaining('Estimated customs clearance')]));
     expect(session.line_items[0].price_data.currency).toBe('eur');
     await pay(llc, started.number, SECRETS.llc);
     await runDropOffLabels(prisma);
@@ -781,15 +835,18 @@ suite('Swiss pilot and drop-off shipping (database)', () => {
     importCharges: '{"dutyPercent":0,"taxPercent":8.1,"brokerageCents":1500,"currency":"CHF"}',
     dropOff: { carrierName: 'UPS', url: 'https://www.ups.com/dropoff/?loc=en_US&postal={postalCode}' },
   };
-  it('keeps US -> CH closed until the customs procedure and import payer are confirmed', async () => {
-    await RM.updateDigitisationRoute(null, { market: 'US', direction: 'INBOUND', input: { ...upsUs, customsProcedure: null, importChargesPayer: null, importCharges: null } }, ctx('admin'));
+  it('keeps US -> CH closed until the customs treatment of both cases is set and verified', async () => {
+    await RM.updateDigitisationRoute(null, { market: 'US', direction: 'INBOUND', input: { ...upsUs, customs: null } }, ctx('admin'));
     const bare = (await RQ.digitisationRoutes(null, {}, ctx('admin'))).find((r: any) => r.market === 'US' && r.direction === 'INBOUND');
     expect(bare).toMatchObject({ labCode: 'CH', crossBorder: true, enabled: false });
-    expect(bare.blockers).toEqual(expect.arrayContaining(['Cross-border: the customs procedure is not confirmed.', 'Cross-border: who pays import charges is not confirmed.']));
-    // Even with every live check passed.
-    await expect(passChecks('US', 'INBOUND', 6400, 'CHF')).rejects.toThrow('customs procedure is not confirmed');
-    await RM.updateDigitisationRoute(null, { market: 'US', direction: 'INBOUND', input: { ...upsUs, importCharges: null } }, ctx('admin'));
-    await expect(RM.setDigitisationRouteEnabled(null, { market: 'US', direction: 'INBOUND', enabled: true }, ctx('admin'))).rejects.toThrow('no import charges estimate');
+    expect(bare.blockers).toEqual(expect.arrayContaining([expect.stringContaining('Cross-border (originals returned): the customs treatment'), expect.stringContaining('Cross-border (no return): the customs treatment')]));
+    // Even with rate, label, drop-off and invoice passed.
+    await expect(passChecks('US', 'INBOUND', 6400, 'CHF')).rejects.toThrow('customs treatment');
+    // Only the returned case set: the no-return case still blocks, and its clearance is not run.
+    await RM.updateDigitisationRoute(null, { market: 'US', direction: 'INBOUND', input: { ...upsUs, customs: JSON.stringify({ RETURN: chImport().RETURN }) } }, ctx('admin'));
+    await expect(passChecks('US', 'INBOUND', 6400, 'CHF')).rejects.toThrow(/\(no return\).*CUSTOMS_NO_RETURN check has not been run/);
+    // Charges not stated are refused, not taken as zero.
+    await expect(RM.updateDigitisationRoute(null, { market: 'US', direction: 'INBOUND', input: { ...upsUs, customs: JSON.stringify({ NO_RETURN: { ...chImport().NO_RETURN, brokerageCents: null } }) } }, ctx('admin'))).rejects.toThrow('a missing charge is not zero');
     const checkout = await Q.digitisationCheckout(null, { input: { country: 'US', lines: [{ sku: 'VINYL_LP', quantity: 1 }], originals: 'DONATE', declaredValueCents: 10000, insured: false } }, ctx('customer'));
     expect(checkout.available).toBe(false);
   });
@@ -811,9 +868,9 @@ suite('Swiss pilot and drop-off shipping (database)', () => {
 
     const checkout = await Q.digitisationCheckout(null, { input: { ...input, ...ids } }, ctx('customer'));
     expect(checkout.customsDeclaration).toBe(true);
-    expect(checkout.extraLines.map((line: any) => line.sku)).toEqual(['SHIPPING_INBOUND', 'IMPORT_CHARGES']);
-    expect(checkout.importCharges).toEqual([{ leg: 'INBOUND', amountCents: checkout.extraLines[1].totalCents, payer: 'CUSTOMER_AT_CHECKOUT', charged: true }]);
-    expect(checkout.extraLines[1].totalCents).toBeGreaterThan(810);
+    // Donated: a definitive Swiss import - 8.1% of USD 100 and CHF 18 brokerage, on separate lines.
+    expect(checkout.extraLines.map((line: any) => [line.sku, line.totalCents])).toEqual([['SHIPPING_INBOUND', expect.any(Number)], ['IMPORT_CHARGES', 810], ['IMPORT_BROKERAGE', expect.any(Number)]]);
+    expect(checkout.importCharges).toEqual([expect.objectContaining({ leg: 'INBOUND', customsCase: 'NO_RETURN', procedure: 'Definitive import, DAP', dutyCents: 0, taxCents: 810, payer: 'CUSTOMER_AT_CHECKOUT', charged: true })]);
     expect(checkout.seller).toMatchObject({ code: 'LLC', legalName: 'Bruneau Music & Media Group LLC', policyKind: 'DIGITISATION_TERMS', deliveryMethod: 'DROP_OFF' });
     expect(checkout.policies.map((doc: any) => doc.kind)).not.toContain('CH_PILOT_TERMS');
 
@@ -823,7 +880,7 @@ suite('Swiss pilot and drop-off shipping (database)', () => {
     const params = llc.calls.sessions[llc.calls.sessions.length - 1];
     expect(params.metadata).toMatchObject({ merchant: 'LLC', orderNumber: started.number });
     expect(params.line_items[0].price_data.currency).toBe('usd');
-    expect(params.line_items.map((line: any) => line.price_data.product_data.name)).toEqual(expect.arrayContaining([expect.stringContaining('Estimated import charges')]));
+    expect(params.line_items.map((line: any) => line.price_data.product_data.name)).toEqual(expect.arrayContaining([expect.stringContaining('Estimated import charges'), expect.stringContaining('Estimated customs clearance')]));
     // The payment page closes when the shipping quote expires.
     expect(params.expires_at).toBeGreaterThan(Date.now() / 1000 + 100 * 60);
     expect(params.expires_at).toBeLessThan(Date.now() / 1000 + 125 * 60);
@@ -854,23 +911,151 @@ suite('Swiss pilot and drop-off shipping (database)', () => {
     expect(apollon.calls.refunds.length).toBe(apollonRefunds);
   });
 
-  it('offers the optional CH -> US return once that route is checked, import charges kept apart', async () => {
-    await expect(RM.updateDigitisationRoute(null, { market: 'US', direction: 'RETURN', input: { ...upsUs, dropOff: null, customsProcedure: null } }, ctx('admin'))).resolves.toBeTruthy();
-    await expect(passChecks('US', 'RETURN', 6400, 'CHF')).rejects.toThrow('customs procedure is not confirmed');
-    // US import of the returned originals: paid by the customer on delivery, shown, not charged.
-    await RM.updateDigitisationRoute(null, { market: 'US', direction: 'RETURN', input: { ...upsUs, dropOff: null, importChargesPayer: 'CUSTOMER_ON_DELIVERY' } }, ctx('admin'));
+  it('offers the optional CH -> US return only with the US re-entry verified, never assumed duty-free', async () => {
+    // No duty and no tax without naming the exemption and its conditions: refused.
+    const { exemption, conditions, ...bareFree } = usReentry;
+    expect(exemption).toBe('HTSUS 9801.00.10');
+    await expect(RM.updateDigitisationRoute(null, { market: 'US', direction: 'RETURN', input: { ...upsUs, dropOff: null, customs: JSON.stringify({ RETURN: bareFree }) } }, ctx('admin'))).rejects.toThrow('duty-free treatment is not assumed');
+    await RM.updateDigitisationRoute(null, { market: 'US', direction: 'RETURN', input: { ...upsUs, dropOff: null, customs: JSON.stringify({ RETURN: usReentry }) } }, ctx('admin'));
+    let route = (await RQ.digitisationRoutes(null, {}, ctx('admin'))).find((r: any) => r.market === 'US' && r.direction === 'RETURN');
+    expect(route.checks.map((c: any) => c.name)).toEqual(['RATE', 'LABEL', 'INVOICE', 'CUSTOMS_RETURN']);
+    // A clearance whose 9801.00.10 conditions are not evidenced fails, and duty actually assessed exceeds the estimate.
+    const evidence = { mode: 'LIVE', entryRef: 'US-ENTRY-1', evidence: 'CBP entry summary', procedure: usReentry.procedure, payer: 'CUSTOMER_ON_DELIVERY', currency: 'USD', declaredValueCents: 10000, dutyCents: 0, taxCents: 0, brokerageCents: 2500 };
+    route = await RM.recordDigitisationRouteCheck(null, { market: 'US', direction: 'RETURN', check: 'CUSTOMS_RETURN', input: { ...evidence, conditionsMet: false } }, ctx('admin'));
+    expect(route.checks.find((c: any) => c.name === 'CUSTOMS_RETURN')).toMatchObject({ passed: false, reasons: [expect.stringContaining('HTSUS 9801.00.10 are not shown to be met')] });
+    route = await RM.recordDigitisationRouteCheck(null, { market: 'US', direction: 'RETURN', check: 'CUSTOMS_RETURN', input: { ...evidence, dutyCents: 320, conditionsMet: true } }, ctx('admin'));
+    expect(route.checks.find((c: any) => c.name === 'CUSTOMS_RETURN')).toMatchObject({ passed: false, reasons: [expect.stringContaining('exceed the estimate')] });
+    await expect(RM.setDigitisationRouteEnabled(null, { market: 'US', direction: 'RETURN', enabled: true }, ctx('admin'))).rejects.toThrow('CUSTOMS_RETURN check did not pass');
     await passChecks('US', 'RETURN', 6400, 'CHF');
     const input = { country: 'US', lines: [{ sku: 'VINYL_LP', quantity: 1 }], originals: 'RETURN', pickupAddress: usAddress, declaredValueCents: 10000, insured: false, acceptedPolicyIds: [policies.DIGITISATION_TERMS, policies.USAGE_STORAGE_POLICY] };
     const { options, ids } = await quote(input);
     expect(options.problems).toEqual([]);
     const back = ep.calls.created.filter((entry) => entry.from.zip === '8005' && entry.to.zip === '10001').pop();
-    expect(back).toMatchObject({ to: { country: 'US' }, customs: { customs_items: [expect.anything()] } });
+    expect(back).toMatchObject({ to: { country: 'US' }, customs: { contents_type: 'returned_goods', contents_explanation: expect.stringContaining('HTSUS 9801.00.10'), customs_items: [expect.anything()] } });
+    // Inbound for originals that come back: temporary importation into Switzerland.
+    const inbound = ep.calls.created.filter((entry) => entry.from.zip === '10001').pop();
+    expect(inbound.customs.contents_explanation).toContain('to be returned. Temporary importation');
     const checkout = await Q.digitisationCheckout(null, { input: { ...input, ...ids } }, ctx('customer'));
-    expect(checkout.extraLines.map((line: any) => line.sku)).toEqual(['SHIPPING_INBOUND', 'SHIPPING_RETURN', 'IMPORT_CHARGES']);
-    expect(checkout.importCharges.map((c: any) => [c.leg, c.payer, c.charged])).toEqual([
-      ['INBOUND', 'CUSTOMER_AT_CHECKOUT', true],
-      ['RETURN', 'CUSTOMER_ON_DELIVERY', false],
+    expect(checkout.extraLines.map((line: any) => line.sku)).toEqual(['SHIPPING_INBOUND', 'SHIPPING_RETURN', 'IMPORT_CHARGES', 'IMPORT_BROKERAGE']);
+    expect(checkout.importCharges.map((c: any) => [c.leg, c.customsCase, c.payer, c.charged, c.dutyCents, c.taxCents, c.brokerageCents])).toEqual([
+      ['INBOUND', 'RETURN', 'CUSTOMER_AT_CHECKOUT', true, 0, 810, expect.any(Number)],
+      // US brokerage on re-entry is shown, paid on delivery - not zero.
+      ['RETURN', 'RETURN', 'CUSTOMER_ON_DELIVERY', false, 0, 0, 2500],
     ]);
+  });
+
+  // ── Apollon as seller for every pilot origin, prepared in TEST mode ───────
+  const marketAddress: Record<string, any> = {
+    DE: deAddress,
+    FR: { name: 'Nadia Boulanger', street1: '1 Rue de Rivoli', postalCode: '75001', city: 'Paris', country: 'FR', phone: '+33 1 23 45 67 89' },
+    GB: { name: 'Edward Elgar', street1: '1 High Street', postalCode: 'WR1 2AA', city: 'Worcester', country: 'GB', phone: '+44 1905 000000' },
+    US: usAddress,
+  };
+  const marketCurrency: Record<string, string> = { DE: 'EUR', FR: 'EUR', GB: 'GBP', US: 'USD' };
+  const apollonInput = (market: string, originals = 'DONATE') => ({
+    country: market,
+    lines: [{ sku: 'CASSETTE', quantity: 1 }],
+    originals,
+    pickupAddress: marketAddress[market],
+    declaredValueCents: 10000,
+    insured: false,
+    acceptedPolicyIds: [policies.CH_PILOT_TERMS, policies.USAGE_STORAGE_POLICY],
+  });
+
+  it('prepares Apollon for DE, FR, GB and US only with its Stripe TEST key, and only for admin test orders', async () => {
+    const existing = await prisma.digitisationOrder.findMany({ where: { country: { not: 'CH' } }, select: { number: true, merchant: true, merchantAccountRef: true } });
+    expect(existing.length).toBeGreaterThan(0);
+    expect(existing.every((row) => row.merchant === 'LLC' && row.merchantAccountRef === null)).toBe(true);
+
+    await LM.setDigitisationChPilot(null, { enabled: true }, ctx('admin'));
+    await expect(LM.setDigitisationApollonTestMarkets(null, { markets: ['IT'] }, ctx('customer'))).rejects.toThrow();
+    await expect(LM.setDigitisationApollonTestMarkets(null, { markets: ['IT'] }, ctx('admin'))).rejects.toThrow('Not a pilot origin');
+    const key = process.env.STRIPE_APOLLON_CH_SECRET_KEY;
+    process.env.STRIPE_APOLLON_CH_SECRET_KEY = 'sk_live_apollon';
+    try {
+      await expect(LM.setDigitisationApollonTestMarkets(null, { markets: ['DE'] }, ctx('admin'))).rejects.toThrow('TEST key');
+    } finally {
+      process.env.STRIPE_APOLLON_CH_SECRET_KEY = key;
+    }
+    const status = await LM.setDigitisationApollonTestMarkets(null, { markets: ['US', 'DE', 'FR', 'GB'] }, ctx('admin'));
+    expect(status).toMatchObject({ enabled: true, stripeMode: 'TEST', testMarkets: ['DE', 'FR', 'GB', 'US'], liveMarkets: ['CH'] });
+    expect(await prisma.adminAuditLog.count({ where: { action: 'ch-pilot-test-markets' } })).toBe(1);
+
+    // FR and GB get a configured route for admin trials; it stays off.
+    for (const market of ['FR', 'GB']) {
+      await RM.updateDigitisationRoute(null, { market, direction: 'INBOUND', input: { ...upsImport, dropOff: { carrierName: 'UPS', url: `https://www.ups.com/dropoff/?country=${market}&postal={postalCode}` } } }, ctx('admin'));
+    }
+    // Customers from those markets keep the LLC; existing orders keep their seller.
+    for (const market of ['DE', 'US']) {
+      const checkout = await Q.digitisationCheckout(null, { input: apollonInput(market) }, ctx('customer'));
+      expect(checkout.seller.code).toBe('LLC');
+    }
+    for (const row of existing) expect((await order(row.number)).merchant).toBe('LLC');
+  });
+
+  for (const market of ['DE', 'FR', 'GB', 'US']) {
+    it(`sells a ${market} test order as Apollon Care AG: its terms, its Stripe account, its refunds`, async () => {
+      const input = apollonInput(market);
+      const { options, ids } = await quote(input, 'admin');
+      expect(options.problems).toEqual([]);
+      const checkout = await Q.digitisationCheckout(null, { input: { ...input, ...ids } }, ctx('admin'));
+      expect(checkout.available).toBe(true);
+      expect(checkout.currency).toBe(marketCurrency[market]);
+      expect(checkout.seller).toMatchObject({ code: 'APOLLON_CH', legalName: 'Apollon Care AG', policyKind: 'CH_PILOT_TERMS', sellerLine: 'sold and digitised by Apollon Care AG (Switzerland)' });
+      expect(checkout.policies.map((doc: any) => doc.kind)).toEqual(expect.arrayContaining(['CH_PILOT_TERMS', 'USAGE_STORAGE_POLICY']));
+      expect(checkout.policies.map((doc: any) => doc.kind)).not.toContain('DIGITISATION_TERMS');
+      expect(checkout.importCharges).toEqual([expect.objectContaining({ customsCase: 'NO_RETURN', procedure: 'Definitive import, DAP' })]);
+      // The LLC's terms do not cover an Apollon order.
+      await expect(M.createDigitisationOrder(null, { input: { ...input, ...ids, acceptedPolicyIds: [policies.DIGITISATION_TERMS, policies.USAGE_STORAGE_POLICY] } }, ctx('admin'))).rejects.toThrow('Please accept');
+
+      const llcSessions = llc.calls.sessions.length;
+      const started = await M.createDigitisationOrder(null, { input: { ...input, ...ids } }, ctx('admin'));
+      expect(llc.calls.sessions.length).toBe(llcSessions);
+      const params = apollon.calls.sessions[apollon.calls.sessions.length - 1];
+      expect(params.metadata).toMatchObject({ merchant: 'APOLLON_CH', orderNumber: started.number, userId: users.admin.id });
+      expect(params.line_items[0].price_data.currency).toBe(marketCurrency[market].toLowerCase());
+      const row = await order(started.number);
+      expect(row).toMatchObject({ merchant: 'APOLLON_CH', merchantAccountRef: APOLLON_ACCOUNT, currency: marketCurrency[market], labCode: 'CH', deliveryMethod: 'DROP_OFF', pickupDate: null });
+      expect(row.totalCents).toBe(params.line_items.reduce((sum: number, line: any) => sum + line.price_data.unit_amount * line.quantity, 0));
+
+      // Paid only through Apollon's endpoint; the LLC endpoint records nothing.
+      const sessionId = sessionOf(apollon, started.number);
+      const onLlc = paidEvent(apollon, sessionId, SECRETS.llc);
+      await handleStripeWebhook(prisma, onLlc.body, onLlc.signature);
+      expect((await order(started.number)).status).toBe('PENDING_PAYMENT');
+      await pay(apollon, started.number, SECRETS.apollon);
+      await pay(apollon, started.number, SECRETS.apollon);
+      const paid = await order(started.number);
+      expect(paid.status).toBe('PAID');
+      expect(paid.events.filter((e) => e.type === 'PAID')).toHaveLength(1);
+
+      // Refunded on Apollon's account, never the LLC's.
+      const llcRefunds = llc.calls.refunds.length;
+      const view = await M.cancelDigitisationOrder(null, { number: started.number }, ctx('admin'));
+      expect(view.status).toBe('REFUNDED');
+      expect(apollon.calls.refunds.pop()).toMatchObject({ params: { payment_intent: `pi_${sessionId}` } });
+      expect(llc.calls.refunds.length).toBe(llcRefunds);
+    });
+  }
+
+  it('never takes payment for a prepared market once the key is live, and rolls back by clearing the list', async () => {
+    const input = apollonInput('DE');
+    const started = await M.createDigitisationOrder(null, { input: { ...input, ...(await quote(input, 'admin')).ids } }, ctx('admin'));
+    expect((await order(started.number)).merchant).toBe('APOLLON_CH');
+    const key = process.env.STRIPE_APOLLON_CH_SECRET_KEY;
+    process.env.STRIPE_APOLLON_CH_SECRET_KEY = 'sk_live_apollon';
+    try {
+      await expect(M.payDigitisationOrder(null, { number: started.number }, ctx('admin'))).rejects.toThrow('cannot be paid in live mode');
+      // Live key: new orders from those markets go to the LLC again.
+      expect((await Q.digitisationCheckout(null, { input }, ctx('admin'))).seller.code).toBe('LLC');
+    } finally {
+      process.env.STRIPE_APOLLON_CH_SECRET_KEY = key;
+    }
+    const status = await LM.setDigitisationApollonTestMarkets(null, { markets: [] }, ctx('admin'));
+    expect(status.testMarkets).toEqual([]);
+    expect((await Q.digitisationCheckout(null, { input }, ctx('admin'))).seller.code).toBe('LLC');
+    // The order keeps its seller.
+    expect((await order(started.number)).merchant).toBe('APOLLON_CH');
   });
 
   it('leaves orders placed before drop-off shipping to the courier flow', async () => {

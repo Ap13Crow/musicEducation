@@ -5,14 +5,20 @@ import { gql, useMutation, useQuery } from '@apollo/client';
 
 // Admin → Digitisation → Shipping routes (docs/plans/digitisation-service.md,
 // "Drop-off shipping"): per market and direction the carrier account and
-// service, customs and drop-off set-up, the live checks and the on/off
-// switch. A route opens only after its checks; changing account, service or
+// service, customs treatment per case (originals returned / no return) and
+// drop-off set-up, the live checks and the on/off switch. A route opens only
+// after its checks - rate, label, drop-off, final invoice and, across a
+// border, a clearance per customs case; changing account, service or
 // currency switches it off and clears them.
 
 const ROUTE_FIELDS = `
   id market direction labCode enabled provider carrierAccountIds carrier service rateCurrency providerOptions
-  customsProcedure importChargesPayer importCharges dropOff notes crossBorder blockers updatedAt
-  checks { name required recorded passed mode at amountCents portalAmountCents currency trackingCode location firstScanAt invoicedCents quotedCents note }
+  customs dropOff notes crossBorder blockers updatedAt
+  checks {
+    name required recorded passed mode at amountCents portalAmountCents currency trackingCode location firstScanAt quotedCents note reasons
+    invoiceRef carrierCents adjustmentCents customsCharges missingCustoms
+    customsCase entryRef procedure payer declaredValueCents dutyCents taxCents brokerageCents exemption conditionsMet
+  }
 `;
 const GET_ROUTES = gql`query DigitisationRoutes { digitisationRoutes { ${ROUTE_FIELDS} } }`;
 const UPDATE_ROUTE = gql`
@@ -35,8 +41,21 @@ const CHECK_HELP: Record<string, string> = {
   RATE: 'Price the account returned (live key) vs. the carrier portal for the same parcel, in the expected currency.',
   LABEL: 'A live label was bought and prints correctly (tracking number).',
   DROPOFF: 'A drop-off point accepted that label: the first carrier scan.',
-  INVOICE: 'The carrier invoice for that label vs. the quote (reported).',
+  INVOICE: 'The carrier invoice for that label, line by line: carrier charges vs. the quote; duty, import tax and brokerage listed apart. Leave a charge empty only if the invoice does not state it - across a border that fails the check (a missing charge is not zero).',
+  CUSTOMS_RETURN: 'A test parcel cleared under the "originals returned" treatment: same procedure and payer, every charge stated, within the estimate, conditions of any exemption evidenced.',
+  CUSTOMS_NO_RETURN: 'A test parcel cleared under the "no return" (definitive import) treatment.',
 };
+
+// Invoice lines: carrier charges (vs. the quote) and customs charges (apart).
+const INVOICE_LINES: Array<[string, string, string]> = [
+  ['transport', 'TRANSPORT', 'Transport'],
+  ['fuel', 'FUEL', 'Fuel surcharge'],
+  ['surcharge', 'SURCHARGE', 'Other surcharges'],
+  ['other', 'OTHER', 'Other carrier charges'],
+  ['duty', 'DUTY', 'Customs duty'],
+  ['importTax', 'IMPORT_TAX', 'Import tax / VAT'],
+  ['brokerage', 'BROKERAGE', 'Brokerage / clearance'],
+];
 
 const json = (value: unknown) => (value == null ? '' : JSON.stringify(value));
 const cents = (value: string) => Math.round(Number(value.replace(',', '.')) * 100);
@@ -50,9 +69,8 @@ function RouteEditor({ route, onDone }: { route: any; onDone(): void }) {
     service: route.service ?? '',
     rateCurrency: route.rateCurrency ?? '',
     providerOptions: json(route.providerOptions),
-    customsProcedure: route.customsProcedure ?? '',
-    importChargesPayer: route.importChargesPayer ?? '',
-    importCharges: json(route.importCharges),
+    customsReturn: json(route.customs?.RETURN),
+    customsNoReturn: json(route.customs?.NO_RETURN),
     dropOffCarrier: route.dropOff?.carrierName ?? '',
     dropOffUrl: route.dropOff?.url ?? '',
     notes: route.notes ?? '',
@@ -81,9 +99,12 @@ function RouteEditor({ route, onDone }: { route: any; onDone(): void }) {
             service: form.service,
             rateCurrency: form.rateCurrency,
             providerOptions: form.providerOptions,
-            customsProcedure: form.customsProcedure,
-            importChargesPayer: form.importChargesPayer,
-            importCharges: form.importCharges,
+            customs: `{${[
+              form.customsReturn.trim() ? `"RETURN": ${form.customsReturn}` : '',
+              form.customsNoReturn.trim() && route.direction === 'INBOUND' ? `"NO_RETURN": ${form.customsNoReturn}` : '',
+            ]
+              .filter(Boolean)
+              .join(', ')}}`,
             dropOff: form.dropOffUrl || form.dropOffCarrier ? { carrierName: form.dropOffCarrier, url: form.dropOffUrl } : null,
             notes: form.notes,
           },
@@ -109,10 +130,9 @@ function RouteEditor({ route, onDone }: { route: any; onDone(): void }) {
         {field('dropOffUrl', 'Drop-off finder link', 'https://..., {postalCode} {country} {city}')}
       </div>
       {route.crossBorder && (
-        <div className="grid gap-3 sm:grid-cols-3">
-          {field('customsProcedure', 'Customs procedure (confirmed)', 'e.g. temporary importation for processing, DAP')}
-          {field('importChargesPayer', 'Import charges paid by', 'CUSTOMER_AT_CHECKOUT, CUSTOMER_ON_DELIVERY or LAB')}
-          {field('importCharges', 'Import charges estimate (JSON)', '{"taxPercent":8.1,"dutyPercent":0,"brokerageCents":1500,"currency":"CHF"}')}
+        <div className="grid gap-3 sm:grid-cols-2">
+          {field('customsReturn', 'Customs - originals returned (JSON)', '{"procedure":"...","payer":"CUSTOMER_AT_CHECKOUT","dutyPercent":0,"taxPercent":8.1,"brokerageCents":1500,"currency":"CHF","exemption":null,"conditions":null}')}
+          {route.direction === 'INBOUND' && field('customsNoReturn', 'Customs - no return, definitive import (JSON)', 'Same fields. Duty, tax and brokerage must all be stated; no duty and no tax needs "exemption" and "conditions".')}
         </div>
       )}
       {field('notes', 'Notes')}
@@ -140,7 +160,25 @@ function CheckForm({ route, check, onDone }: { route: any; check: string; onDone
     if (check === 'RATE') Object.assign(payload, { amountCents: cents(values.amount ?? ''), portalAmountCents: values.portal ? cents(values.portal) : null, currency: values.currency });
     if (check === 'LABEL') Object.assign(payload, { trackingCode: values.trackingCode, printable });
     if (check === 'DROPOFF') Object.assign(payload, { trackingCode: values.trackingCode, location: values.location, accepted, firstScanAt: values.firstScanAt ? new Date(values.firstScanAt).toISOString() : null });
-    if (check === 'INVOICE') Object.assign(payload, { invoicedCents: cents(values.invoiced ?? ''), quotedCents: cents(values.quoted ?? ''), currency: values.currency });
+    if (check === 'INVOICE') {
+      const lines = INVOICE_LINES.filter(([key]) => (values[key] ?? '').trim() !== '').map(([key, kind]) => ({ kind, amountCents: cents(values[key]) }));
+      Object.assign(payload, { invoiceRef: values.invoiceRef, quotedCents: cents(values.quoted ?? ''), currency: values.currency, lines });
+    }
+    if (check.startsWith('CUSTOMS_')) {
+      const optional = (key: string) => ((values[key] ?? '').trim() === '' ? null : cents(values[key]));
+      Object.assign(payload, {
+        entryRef: values.entryRef,
+        procedure: values.procedure,
+        payer: values.payer,
+        currency: values.currency,
+        declaredValueCents: cents(values.declared ?? ''),
+        dutyCents: optional('duty'),
+        taxCents: optional('tax'),
+        brokerageCents: optional('brokerage'),
+        evidence: values.evidence,
+        conditionsMet: accepted,
+      });
+    }
     try {
       await record({ variables: { market: route.market, direction: route.direction, check, input: payload } });
       onDone();
@@ -162,7 +200,28 @@ function CheckForm({ route, check, onDone }: { route: any; check: string; onDone
         {check === 'RATE' && <>{input('amount', 'Account price', { placeholder: '10.50' })}{input('portal', 'Carrier portal price', { placeholder: '10.50' })}{input('currency', 'Currency')}</>}
         {check === 'LABEL' && <>{input('trackingCode', 'Tracking number')}<label className="flex items-center gap-2 text-xs"><input type="checkbox" checked={printable} onChange={(event) => setPrintable(event.target.checked)} /> Printed and scannable</label></>}
         {check === 'DROPOFF' && <>{input('trackingCode', 'Tracking number')}{input('location', 'Drop-off point')}{input('firstScanAt', 'First carrier scan', { type: 'datetime-local' })}<label className="flex items-center gap-2 text-xs"><input type="checkbox" checked={accepted} onChange={(event) => setAccepted(event.target.checked)} /> Accepted at the counter</label></>}
-        {check === 'INVOICE' && <>{input('quoted', 'Quoted', { placeholder: '10.50' })}{input('invoiced', 'Invoiced', { placeholder: '10.50' })}{input('currency', 'Currency')}</>}
+        {check === 'INVOICE' && (
+          <>
+            {input('invoiceRef', 'Invoice number')}
+            {input('quoted', 'Quoted', { placeholder: '10.50' })}
+            {input('currency', 'Currency')}
+            {INVOICE_LINES.map(([key, , label]) => input(key, label, { placeholder: 'not stated' }))}
+          </>
+        )}
+        {check.startsWith('CUSTOMS_') && (
+          <>
+            {input('entryRef', 'Customs entry / declaration no.')}
+            {input('procedure', 'Procedure applied')}
+            {input('payer', 'Charges billed to')}
+            {input('currency', 'Charges currency')}
+            {input('declared', 'Declared value', { placeholder: '100.00' })}
+            {input('duty', 'Duty', { placeholder: 'not stated' })}
+            {input('tax', 'Import tax', { placeholder: 'not stated' })}
+            {input('brokerage', 'Brokerage', { placeholder: 'not stated' })}
+            {input('evidence', 'Evidence (documents)')}
+            <label className="flex items-center gap-2 text-xs"><input type="checkbox" checked={accepted} onChange={(event) => setAccepted(event.target.checked)} /> Conditions of the exemption met and evidenced</label>
+          </>
+        )}
       </div>
       {input('note', 'Note (optional)')}
       {error && <p className="text-xs text-red-700">{error}</p>}
@@ -228,9 +287,9 @@ export function RoutesSection() {
                     type="button"
                     onClick={() => setChecking(checking?.id === route.id && checking?.check === check.name ? null : { id: route.id, check: check.name })}
                     className={`rounded-full border px-2.5 py-1 ${!check.recorded ? 'border-gray-300 text-gray-600' : check.passed && check.mode === 'LIVE' ? 'border-emerald-300 bg-emerald-50 text-emerald-800' : 'border-red-300 bg-red-50 text-red-800'}`}
-                    title={check.recorded ? `${check.mode} · ${check.at ? new Date(check.at).toLocaleString() : ''}${check.note ? ` · ${check.note}` : ''}` : 'Not run'}
+                    title={check.recorded ? `${check.mode} · ${check.at ? new Date(check.at).toLocaleString() : ''}${check.reasons?.length ? ` · ${check.reasons.join(' ')}` : ''}${check.note ? ` · ${check.note}` : ''}` : 'Not run'}
                   >
-                    {check.name}{check.required ? '' : ' (report)'}: {!check.recorded ? 'not run' : check.passed ? (check.mode === 'LIVE' ? 'passed' : 'test only') : 'failed'}
+                    {check.name}: {!check.recorded ? 'not run' : check.passed ? (check.mode === 'LIVE' ? 'passed' : 'test only') : 'failed'}
                   </button>
                 </li>
               ))}

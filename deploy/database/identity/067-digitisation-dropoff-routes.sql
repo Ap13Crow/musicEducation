@@ -26,11 +26,11 @@ CREATE TABLE IF NOT EXISTS "DigitisationRoute" (
   "rateCurrency"        TEXT,
   -- Extra provider shipment options (incoterm, duty/billing payer...).
   "providerOptions"     JSONB        NOT NULL DEFAULT '{}'::jsonb,
-  -- Cross-border: the confirmed customs procedure and who pays import charges.
-  "customsProcedure"    TEXT,
-  "importChargesPayer"  TEXT,
-  -- Estimated duties/taxes/brokerage: { "taxPercent", "dutyPercent", "brokerageCents", "currency" }.
-  "importCharges"       JSONB,
+  -- Cross-border: the confirmed customs treatment per case, originals
+  -- returned and no return: { "RETURN": {...}, "NO_RETURN": {...} }, each
+  -- { procedure, payer, dutyPercent, taxPercent, brokerageCents, currency,
+  -- exemption, conditions }. Every charge is stated; none defaults to zero.
+  "customs"             JSONB        NOT NULL DEFAULT '{}'::jsonb,
   -- Where the customer hands in the parcel: { "finder": "LINK", "carrierName", "url" } ("{postalCode}", "{country}" placeholders).
   "dropOff"             JSONB,
   -- The live checks: { "at", "by", "mode", "passed", ... } per check.

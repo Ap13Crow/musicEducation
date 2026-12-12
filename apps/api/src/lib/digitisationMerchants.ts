@@ -11,8 +11,10 @@ import { GraphQLError } from 'graphql';
 //               Uses the shared STRIPE_SECRET_KEY / STRIPE_WEBHOOK_SECRET.
 //  - APOLLON_CH Apollon Care AG (Switzerland), seller and lab operator of
 //               new Swiss (CH, CHF) orders while the pilot switch is on.
-//               Uses its own, separate Stripe account
-//               (STRIPE_APOLLON_CH_*), never the shared key.
+//               Prepared - in Stripe TEST mode only, for admin test orders -
+//               as seller for the other pilot origins (DE, FR, GB, US), all
+//               shipped to its Swiss lab. Uses its own, separate Stripe
+//               account (STRIPE_APOLLON_CH_*), never the shared key.
 //
 // The merchant is written onto the order when it is created and a
 // database trigger (066-digitisation-ch-pilot.sql) refuses to change it,
@@ -62,7 +64,7 @@ export const MERCHANTS: Record<MerchantCode, Merchant> = {
     code: 'APOLLON_CH',
     legalName: 'Apollon Care AG',
     country: 'CH',
-    sellerLine: 'Swiss orders are sold and digitised by Apollon Care AG (Switzerland)',
+    sellerLine: 'sold and digitised by Apollon Care AG (Switzerland)',
     secretKeyEnv: 'STRIPE_APOLLON_CH_SECRET_KEY',
     webhookSecretEnv: 'STRIPE_APOLLON_CH_WEBHOOK_SECRET',
     accountIdEnv: 'STRIPE_APOLLON_CH_ACCOUNT_ID',
@@ -97,11 +99,52 @@ export async function chPilotEnabled(prisma: SettingsDb): Promise<boolean> {
   return row?.value === 'true';
 }
 
+// The other pilot origins Apollon can sell to - all ship to its Swiss lab.
+// AdminSetting "digitisation.chPilot.testMarkets" (JSON list) prepares them
+// under Apollon, but only while Apollon's Stripe key is a TEST key and only
+// for admin test orders. In live mode they stay with the LLC until going
+// live there is separately authorised (legal review of the terms for those
+// consumers): add them to APOLLON_LIVE_MARKETS then.
+export const APOLLON_TEST_MARKETS = ['DE', 'FR', 'GB', 'US'] as const;
+export const APOLLON_LIVE_MARKETS: readonly string[] = [PILOT_COUNTRY];
+export const CH_PILOT_TEST_MARKETS_SETTING = 'digitisation.chPilot.testMarkets';
+
+export async function apollonTestMarkets(prisma: SettingsDb): Promise<string[]> {
+  const row = await prisma.adminSetting.findUnique({ where: { key: CH_PILOT_TEST_MARKETS_SETTING } });
+  try {
+    const list = JSON.parse(row?.value ?? '[]');
+    return Array.isArray(list) ? list.filter((code) => APOLLON_TEST_MARKETS.includes(code)) : [];
+  } catch {
+    return [];
+  }
+}
+
+export type SellerRouting = {
+  pilotEnabled: boolean;
+  // Prepared non-Swiss markets (test mode), Apollon's key mode (null = no key),
+  // whether the buyer is an admin, and the market's own currency.
+  testMarkets?: string[];
+  apollonKeyLive?: boolean | null;
+  isAdmin?: boolean;
+  marketCurrency?: string;
+};
+
 // The seller of a new order. Switzerland is Apollon-only: with the pilot
 // off, Swiss orders are not taken at all (they never fall back to the LLC).
-// Every other country keeps the LLC, exactly as before the pilot.
-export function merchantForNewOrder(country: string, currency: string, pilotEnabled: boolean): { merchant: Merchant | null; problem: string | null } {
-  if (country !== PILOT_COUNTRY) return { merchant: MERCHANTS.LLC, problem: null };
+// The other pilot origins go to Apollon only as prepared admin test orders
+// (pilot on, market listed, Apollon key in TEST mode, in the market's
+// currency); otherwise they keep the LLC, exactly as before the pilot.
+export function merchantForNewOrder(country: string, currency: string, routing: SellerRouting | boolean): { merchant: Merchant | null; problem: string | null } {
+  const ctx: SellerRouting = typeof routing === 'boolean' ? { pilotEnabled: routing } : routing;
+  const pilotEnabled = ctx.pilotEnabled;
+  if (country !== PILOT_COUNTRY) {
+    const apollon =
+      pilotEnabled &&
+      (APOLLON_LIVE_MARKETS.includes(country) || (ctx.apollonKeyLive === false && ctx.isAdmin === true && (ctx.testMarkets ?? []).includes(country)));
+    if (!apollon) return { merchant: MERCHANTS.LLC, problem: null };
+    if (ctx.marketCurrency && currency !== ctx.marketCurrency) return { merchant: null, problem: `Orders from ${country} are paid in ${ctx.marketCurrency}.` };
+    return { merchant: MERCHANTS.APOLLON_CH, problem: null };
+  }
   if (!pilotEnabled) return { merchant: null, problem: 'Orders from Switzerland are not open yet.' };
   if (currency !== PILOT_CURRENCY) return { merchant: null, problem: 'Swiss orders are paid in CHF.' };
   return { merchant: MERCHANTS.APOLLON_CH, problem: null };

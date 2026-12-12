@@ -26,6 +26,8 @@ import { activeMode } from '../lib/logisticsCredentials.js';
 // "Drop-off shipping"): one route per market and direction, OFF until its
 // live checks pass. Changing the account, service or currency of a route
 // switches it off and clears its checks: they prove one configuration.
+// Changing a customs treatment switches it off and clears the customs
+// checks (and the invoice, whose customs lines no longer apply).
 
 type Prisma = GraphQLContext['prisma'];
 
@@ -42,14 +44,20 @@ async function findRoute(prisma: Prisma, market: string, direction: string): Pro
   return route as Route;
 }
 
-async function presentRoute(prisma: Prisma, route: Route) {
+async function crossBorderOf(prisma: Prisma, route: Route) {
   const lab = await prisma.digitisationLab.findUnique({ where: { code: route.labCode } });
+  return { lab, crossBorder: lab ? isCrossBorder(route, lab) : false };
+}
+
+async function presentRoute(prisma: Prisma, route: Route) {
+  const { lab, crossBorder } = await crossBorderOf(prisma, route);
   const checks = routeChecks(route);
+  const required = requiredChecks(route, crossBorder);
   return {
     ...route,
-    crossBorder: lab ? isCrossBorder(route, lab) : false,
-    requiredChecks: requiredChecks(route),
-    checks: CHECKS.map((name) => ({ name, required: requiredChecks(route).includes(name), ...(checks[name] ?? {}), recorded: Boolean(checks[name]) })),
+    crossBorder,
+    requiredChecks: required,
+    checks: CHECKS.filter((name) => required.includes(name)).map((name) => ({ name, required: true, ...(checks[name] ?? {}), recorded: Boolean(checks[name]) })),
     blockers: routeBlockers(route, lab as any),
   };
 }
@@ -120,13 +128,16 @@ export const digitisationRouteResolvers = {
       }
       if (data!.labCode && !(await prisma.digitisationLab.findUnique({ where: { code: data!.labCode } }))) badInput(`Lab ${data!.labCode} does not exist.`);
       const priceChanged = PRICE_FIELDS.some((field) => JSON.stringify((data as any)[field] ?? null) !== JSON.stringify((route as any)[field] ?? null));
+      const customsChanged = JSON.stringify(data!.customs ?? {}) !== JSON.stringify(route.customs ?? {});
+      const kept = Object.fromEntries(Object.entries(routeChecks(route)).filter(([name]) => !name.startsWith('CUSTOMS_') && name !== 'INVOICE'));
+      const reset = priceChanged ? { enabled: false, checks: {} } : customsChanged ? { enabled: false, checks: kept } : {};
       const updated = await prisma.digitisationRoute.update({
         where: { id: route.id },
-        data: { ...(data as any), ...(priceChanged ? { enabled: false, checks: {} } : {}), updatedById: user!.id },
+        data: { ...(data as any), ...reset, updatedById: user!.id },
       });
       await auditAdminChange(prisma, user!.id, {
         area: 'digitisation.routes',
-        action: priceChanged ? 'route-reconfigured' : 'route-updated',
+        action: priceChanged ? 'route-reconfigured' : customsChanged ? 'route-customs-changed' : 'route-updated',
         target: route.id,
         before: JSON.stringify({ ...route, checks: undefined }),
         after: JSON.stringify({ ...updated, checks: undefined }),
@@ -141,16 +152,17 @@ export const digitisationRouteResolvers = {
       requireRole(user, 'ADMIN');
       const route = await findRoute(prisma, market, direction);
       if (!CHECKS.includes(check)) badInput(`Unknown check ${check}.`);
+      const { crossBorder } = await crossBorderOf(prisma, route);
       let result;
       try {
-        result = evaluateCheck(route, check as CheckName, input ?? {}, user!.id);
+        result = evaluateCheck(route, check as CheckName, input ?? {}, { by: user!.id, crossBorder });
       } catch (error) {
         if (error instanceof RouteInputError) badInput(error.message);
         throw error;
       }
       const checks = { ...routeChecks(route), [check]: result };
       // A failed required check switches the route off.
-      const off = !result!.passed && requiredChecks(route).includes(check as CheckName);
+      const off = !result!.passed && requiredChecks(route, crossBorder).includes(check as CheckName);
       const updated = await prisma.digitisationRoute.update({ where: { id: route.id }, data: { checks: checks as any, ...(off ? { enabled: false } : {}), updatedById: user!.id } });
       await auditAdminChange(prisma, user!.id, { area: 'digitisation.routes', action: `check-${String(check).toLowerCase()}`, target: route.id, before: null, after: JSON.stringify(result) });
       return presentRoute(prisma, updated);

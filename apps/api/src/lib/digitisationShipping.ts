@@ -126,18 +126,25 @@ export function customsFor(input: {
   media: Array<{ sku: string; quantity: number }>;
   declaredValueUsdCents: number;
   signer: string;
+  // Drop-off routes: whether the originals come back, and the procedure
+  // confirmed for that case (named on the declaration).
+  customsCase?: 'RETURN' | 'NO_RETURN';
+  procedure?: string | null;
 }): EpCustomsInfo | null {
   if (input.fromCountry === input.toCountry) return null;
   const media = input.media.filter((line) => line.quantity > 0 && MEDIA_CUSTOMS[line.sku]);
   const total = media.reduce((sum, line) => sum + line.quantity, 0);
   if (total === 0) throw new ShippingInputError('No recordings to declare.');
   const perItemUsd = Math.max(1, input.declaredValueUsdCents / 100 / total);
+  const explanation =
+    input.leg === 'RETURN'
+      ? 'Customer-owned sound recordings returned after digitisation'
+      : input.customsCase === 'NO_RETURN'
+        ? 'Customer-owned sound recordings sent for digitisation, not to be returned (donated or recycled)'
+        : 'Customer-owned sound recordings sent for digitisation, to be returned';
   return {
-    contents_type: 'other',
-    contents_explanation:
-      input.leg === 'INBOUND'
-        ? 'Customer-owned sound recordings sent for digitisation, to be returned'
-        : 'Customer-owned sound recordings returned after digitisation',
+    contents_type: input.customsCase && input.leg === 'RETURN' ? 'returned_goods' : 'other',
+    contents_explanation: (input.procedure ? `${explanation}. ${input.procedure}` : explanation).slice(0, 255),
     customs_certify: true,
     customs_signer: input.signer.slice(0, 60),
     eel_pfc: 'NOEEI 30.37(a)',

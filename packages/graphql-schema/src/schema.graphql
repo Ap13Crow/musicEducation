@@ -2756,6 +2756,13 @@ type DigitisationImportCharge {
   # CUSTOMER_AT_CHECKOUT (a checkout line), CUSTOMER_ON_DELIVERY (shown only)
   payer: String!
   charged: Boolean!
+  # RETURN (originals come back) or NO_RETURN: each has its own treatment
+  customsCase: String!
+  procedure: String!
+  # Listed separately; never part of the transport price
+  dutyCents: Int!
+  taxCents: Int!
+  brokerageCents: Int!
 }
 
 type DigitisationPaymentStart {
@@ -2840,6 +2847,10 @@ type DigitisationChPilotStatus {
   returnRouteEnabled: Boolean!
   # There is no courier pickup.
   pickupEnabled: Boolean!
+  # Other pilot origins Apollon sells to as admin test orders (Stripe TEST
+  # key only), and the markets it may sell to in live mode (CH).
+  testMarkets: [String!]!
+  liveMarkets: [String!]!
   problems: [String!]!
 }
 
@@ -2863,8 +2874,30 @@ type DigitisationRouteCheck {
   trackingCode: String
   location: String
   firstScanAt: DateTime
-  invoicedCents: Int
   quotedCents: Int
+  # INVOICE: carrier invoice number, carrier charges vs quote, customs
+  # charges listed apart { DUTY, IMPORT_TAX, BROKERAGE } (null = not stated)
+  invoiceRef: String
+  carrierCents: Int
+  adjustmentCents: Int
+  customsCharges: JSON
+  missingCustoms: [String!]
+  lines: JSON
+  # CUSTOMS_RETURN / CUSTOMS_NO_RETURN: the clearance of a test parcel
+  customsCase: String
+  entryRef: String
+  procedure: String
+  payer: String
+  declaredValueCents: Int
+  dutyCents: Int
+  taxCents: Int
+  brokerageCents: Int
+  estimate: JSON
+  exemption: String
+  conditionsMet: Boolean
+  evidence: String
+  # Why the check did not pass
+  reasons: [String!]
   note: String
 }
 
@@ -2880,9 +2913,8 @@ type DigitisationRoute {
   service: String
   rateCurrency: String
   providerOptions: JSON!
-  customsProcedure: String
-  importChargesPayer: String
-  importCharges: JSON
+  # { RETURN?: treatment, NO_RETURN?: treatment }
+  customs: JSON!
   dropOff: JSON
   notes: String
   crossBorder: Boolean!
@@ -2902,12 +2934,10 @@ input DigitisationRouteInput {
   rateCurrency: String
   # JSON: EasyPost shipment options (incoterm, duty_payment...)
   providerOptions: String
-  # e.g. "Temporary importation for processing (inward processing), DAP"
-  customsProcedure: String
-  # CUSTOMER_AT_CHECKOUT, CUSTOMER_ON_DELIVERY or LAB
-  importChargesPayer: String
-  # JSON: { "taxPercent", "dutyPercent", "brokerageCents", "currency" }
-  importCharges: String
+  # JSON: { "RETURN": {...}, "NO_RETURN": {...} }, each { "procedure",
+  # "payer" (CUSTOMER_AT_CHECKOUT, CUSTOMER_ON_DELIVERY, LAB), "dutyPercent",
+  # "taxPercent", "brokerageCents", "currency", "exemption", "conditions" }
+  customs: String
   dropOff: DigitisationDropOffInput
   notes: String
 }
@@ -3444,6 +3474,8 @@ type Mutation {
   buyDigitisationReturnLabel(number: String!, approvedCostCents: Int): DigitisationOrder!
   # ADMIN, Swiss pilot: launch/rollback switch (on only when configured).
   setDigitisationChPilot(enabled: Boolean!): DigitisationChPilotStatus!
+  # ADMIN: prepare Apollon as seller for DE, FR, GB, US (Stripe TEST key only, admin test orders)
+  setDigitisationApollonTestMarkets(markets: [String!]!): DigitisationChPilotStatus!
   # ADMIN, shipping routes: configure (switches the route off and clears
   # its checks when account/service/currency change), record a live check,
   # and the per-route launch/rollback switch.

@@ -140,8 +140,9 @@ export function checkoutTotals(
     rules: PricingRules;
     // Quoted transport, in the order currency (buffer included).
     shipping?: { inbound: { amountCents: number; label: string } | null; ret: { amountCents: number; label: string } | null };
-    // Estimated import charges collected at checkout, in the order currency.
-    importCharges?: Array<{ leg: 'INBOUND' | 'RETURN'; amountCents: number }>;
+    // Estimated import charges collected at checkout, in the order currency:
+    // duty and tax on one line, brokerage (customs clearance) on another.
+    importCharges?: Array<{ leg: 'INBOUND' | 'RETURN'; dutyCents: number; taxCents: number; brokerageCents: number }>;
   },
 ): CheckoutTotals {
   const rates = SHIPPING_ESTIMATE_CENTS[quote.currency];
@@ -169,14 +170,12 @@ export function checkoutTotals(
     extraLines.push({ sku: 'SHIPPING_RETURN', label: live?.ret ? `Return of your originals (${live.ret.label})` : 'Return of your originals (estimate)', quantity: 1, unitCents: back, totalCents: back });
   }
   for (const charge of options.importCharges ?? []) {
-    if (!(charge.amountCents > 0) || (charge.leg === 'RETURN' && !wantReturn)) continue;
-    extraLines.push({
-      sku: charge.leg === 'INBOUND' ? 'IMPORT_CHARGES' : 'IMPORT_CHARGES_RETURN',
-      label: charge.leg === 'INBOUND' ? 'Estimated import charges at our studio (duties, taxes, customs clearance)' : 'Estimated import charges on the return (duties, taxes, customs clearance)',
-      quantity: 1,
-      unitCents: charge.amountCents,
-      totalCents: charge.amountCents,
-    });
+    if (charge.leg === 'RETURN' && !wantReturn) continue;
+    const where = charge.leg === 'INBOUND' ? 'at our studio' : 'on the return';
+    const suffix = charge.leg === 'INBOUND' ? '' : '_RETURN';
+    const dutyTax = charge.dutyCents + charge.taxCents;
+    if (dutyTax > 0) extraLines.push({ sku: `IMPORT_CHARGES${suffix}`, label: `Estimated import charges ${where} (duty and import tax)`, quantity: 1, unitCents: dutyTax, totalCents: dutyTax });
+    if (charge.brokerageCents > 0) extraLines.push({ sku: `IMPORT_BROKERAGE${suffix}`, label: `Estimated customs clearance ${where} (brokerage)`, quantity: 1, unitCents: charge.brokerageCents, totalCents: charge.brokerageCents });
   }
   if (options.insured) {
     const legs = options.originals === 'RETURN' ? 2 : 1;

@@ -34,6 +34,25 @@ describe('Swiss pilot: who sells the order', () => {
     }
   });
 
+  it('prepares Apollon as seller for DE, FR, GB and US only as admin test orders in TEST mode', () => {
+    const prepared = { pilotEnabled: true, testMarkets: ['DE', 'FR', 'GB', 'US'], apollonKeyLive: false, isAdmin: true };
+    const currency: Record<string, string> = { DE: 'EUR', FR: 'EUR', GB: 'GBP', US: 'USD' };
+    for (const country of ['DE', 'FR', 'GB', 'US']) {
+      const ctx = { ...prepared, marketCurrency: currency[country] };
+      expect(merchantForNewOrder(country, currency[country], ctx).merchant?.code).toBe('APOLLON_CH');
+      // Customers, a live key, a missing key, the pilot off or the market not listed: the LLC, as before.
+      expect(merchantForNewOrder(country, currency[country], { ...ctx, isAdmin: false }).merchant?.code).toBe('LLC');
+      expect(merchantForNewOrder(country, currency[country], { ...ctx, apollonKeyLive: true }).merchant?.code).toBe('LLC');
+      expect(merchantForNewOrder(country, currency[country], { ...ctx, apollonKeyLive: null }).merchant?.code).toBe('LLC');
+      expect(merchantForNewOrder(country, currency[country], { ...ctx, pilotEnabled: false }).merchant?.code).toBe('LLC');
+      expect(merchantForNewOrder(country, currency[country], { ...ctx, testMarkets: [] }).merchant?.code).toBe('LLC');
+      // Paid in the market's currency.
+      expect(merchantForNewOrder(country, 'CHF', ctx).problem).toBe(`Orders from ${country} are paid in ${currency[country]}.`);
+    }
+    // Switzerland is unchanged.
+    expect(merchantForNewOrder('CH', 'CHF', { ...prepared, isAdmin: false }).merchant?.code).toBe('APOLLON_CH');
+  });
+
   it('treats orders and sessions from before the pilot as LLC', () => {
     expect(merchantOf(undefined).code).toBe('LLC');
     expect(merchantOf('SOMETHING').code).toBe('LLC');
@@ -112,8 +131,11 @@ describe('Drop-off: tracking and totals', () => {
     expect(back.extraLines[0].label).toBe('Prepaid label to our studio (Swiss Post PostPac Priority), you drop the parcel off');
     expect(back.shippingEstimated).toBe(false);
     // Import charges for a return the customer did not ask for are dropped.
-    const donated = checkoutTotals(quote, { labCountry: 'CH', originals: 'DONATE', declaredValueCents: 0, insured: false, rules: DEFAULT_RULES, shipping: { ...shipping, ret: null }, importCharges: [{ leg: 'RETURN', amountCents: 900 }] });
+    const donated = checkoutTotals(quote, { labCountry: 'CH', originals: 'DONATE', declaredValueCents: 0, insured: false, rules: DEFAULT_RULES, shipping: { ...shipping, ret: null }, importCharges: [{ leg: 'RETURN', dutyCents: 500, taxCents: 400, brokerageCents: 1500 }] });
     expect(donated.extraLines.map((line) => line.sku)).toEqual(['SHIPPING_INBOUND']);
+    // Duty and tax on one line, brokerage on another; a zero part adds no line.
+    const split = checkoutTotals(quote, { labCountry: 'CH', originals: 'RETURN', declaredValueCents: 0, insured: false, rules: DEFAULT_RULES, shipping, importCharges: [{ leg: 'INBOUND', dutyCents: 0, taxCents: 810, brokerageCents: 1500 }, { leg: 'RETURN', dutyCents: 0, taxCents: 0, brokerageCents: 900 }] });
+    expect(split.extraLines.map((line) => [line.sku, line.totalCents])).toEqual([['SHIPPING_INBOUND', 1200], ['SHIPPING_RETURN', 1100], ['IMPORT_CHARGES', 810], ['IMPORT_BROKERAGE', 1500], ['IMPORT_BROKERAGE_RETURN', 900]]);
   });
 });
 

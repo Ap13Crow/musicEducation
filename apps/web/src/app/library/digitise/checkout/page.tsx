@@ -29,7 +29,7 @@ const GET_CHECKOUT = gql`
     digitisationCheckout(input: $input) {
       available problems currency itemCount serviceCents totalCents shippingEstimated adminTrial customsDeclaration
       seller { legalName sellerLine }
-      importCharges { leg amountCents payer charged }
+      importCharges { leg amountCents payer charged customsCase procedure dutyCents taxCents brokerageCents }
       lines { sku label quantity totalCents }
       extraLines { sku label quantity totalCents }
       lab { code name country }
@@ -400,10 +400,10 @@ export default function DigitiseCheckoutPage() {
                   </div>
                   {checkout.shippingEstimated && <p className="text-xs text-muted">Shipping is an estimate until you enter your address.</p>}
                   {checkout.importCharges
-                    .filter((charge: any) => !charge.charged)
+                    .filter((charge: any) => !charge.charged && charge.payer === 'CUSTOMER_ON_DELIVERY')
                     .map((charge: any) => (
                       <p key={charge.leg} className="text-xs text-muted">
-                        Not included: estimated import charges of about {formatMoney(charge.amountCents, currency)} {charge.leg === 'RETURN' ? 'when your originals come back' : 'on arrival'}, paid to the carrier on delivery.
+                        Not included: estimated duty and import tax of about {formatMoney(charge.dutyCents + charge.taxCents, currency)} and customs clearance of about {formatMoney(charge.brokerageCents, currency)} {charge.leg === 'RETURN' ? 'when your originals come back' : 'on arrival'}, paid to the carrier on delivery. The actual amounts are set by customs.
                       </p>
                     ))}
                   {checkout.adminTrial && <p className="rounded-lg bg-sky-50 px-3 py-2 text-xs text-sky-900">Admin test: this shipping route is not live yet (EasyPost test key).</p>}

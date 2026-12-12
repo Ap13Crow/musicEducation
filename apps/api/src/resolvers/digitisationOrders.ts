@@ -33,7 +33,7 @@ import {
   runDropOffLabels,
   type RouteLab,
 } from '../lib/digitisationDropOff.js';
-import { importChargesEstimate, isCrossBorder, type Route } from '../lib/digitisationRoutes.js';
+import { CUSTOMS_CASE_LABELS, customsCaseFor, importChargesEstimate, isCrossBorder, type CustomsCase, type Route } from '../lib/digitisationRoutes.js';
 import { activeMode } from '../lib/logisticsCredentials.js';
 import { convertCents, fxTable } from '../lib/fxRates.js';
 import { DIGITISATION_COUNTRIES } from '../lib/digitisationPricing.js';
@@ -47,6 +47,8 @@ import {
   keyIsLive,
   merchantAccountId,
   merchantForNewOrder,
+  apollonTestMarkets,
+  PILOT_COUNTRY,
   merchantOf,
   merchantSecretKey,
   merchantStripeProvider,
@@ -123,7 +125,14 @@ async function prepareCheckout(prisma: Prisma, input: any, user: GraphQLContext[
   // Who sells this order. Swiss orders go to Apollon Care AG while the
   // pilot switch is on and are refused while it is off - for admins too,
   // so a switched-off pilot can never take a payment.
-  const routing = merchantForNewOrder(quote.country, quote.currency, await chPilotEnabled(prisma));
+  const apollonKey = merchantSecretKey('APOLLON_CH');
+  const routing = merchantForNewOrder(quote.country, quote.currency, {
+    pilotEnabled: await chPilotEnabled(prisma),
+    testMarkets: await apollonTestMarkets(prisma),
+    apollonKeyLive: apollonKey ? keyIsLive(apollonKey) : null,
+    isAdmin,
+    marketCurrency: DIGITISATION_COUNTRIES.find((entry) => entry.code === quote.country)?.currency,
+  });
   const merchant = routing.merchant ?? MERCHANTS.APOLLON_CH;
   const pilot = merchant.code === 'APOLLON_CH';
   if (routing.problem) problems.push(routing.problem);
@@ -134,6 +143,8 @@ async function prepareCheckout(prisma: Prisma, input: any, user: GraphQLContext[
   if (quote.unavailable.length) problems.push(`Not available at the moment: ${quote.unavailable.join(', ')}.`);
 
   const originals = String(input?.originals ?? 'RETURN') as OriginalsChoice;
+  // Originals that stay with the lab are a definitive import, not a temporary one.
+  const inboundCase: CustomsCase = customsCaseFor(originals);
   if (!ORIGINALS_CHOICES.includes(originals)) badInput('Choose what happens to your originals.');
   const wantReturn = originals === 'RETURN';
   const declaredValueCents = Math.trunc(Number(input?.declaredValueCents ?? 0));
@@ -160,7 +171,7 @@ async function prepareCheckout(prisma: Prisma, input: any, user: GraphQLContext[
     if (addresses && customer) {
       let hash: string;
       try {
-        hash = routeShipmentInputs({ route, lab, currency: quote.currency, itemCount: quote.itemCount, media, customer, declaredValueCents }).hash;
+        hash = routeShipmentInputs({ route, lab, currency: quote.currency, itemCount: quote.itemCount, media, customer, declaredValueCents, customsCase: inboundCase }).hash;
       } catch (error) {
         if (error instanceof ShippingInputError) {
           problems.push(error.message);
@@ -180,15 +191,20 @@ async function prepareCheckout(prisma: Prisma, input: any, user: GraphQLContext[
   const inboundQuote = await legQuote(inboundRoute, input?.inboundRateId, addresses?.sender ?? null);
   const returnQuote = wantReturn ? await legQuote(returnRoute, input?.returnRateId, addresses ? addresses.ret ?? addresses.sender : null) : null;
 
-  // Estimated import charges of cross-border legs, kept apart from transport.
-  const importCharges: Array<{ leg: 'INBOUND' | 'RETURN'; amountCents: number; payer: string; charged: boolean }> = [];
+  // Estimated import charges of cross-border legs, kept apart from transport
+  // and from each other (duty, tax, brokerage). The inbound treatment
+  // depends on whether the originals come back; the return leg is always
+  // the returned originals. No treatment means unknown charges, not zero.
+  type ImportCharge = NonNullable<ReturnType<typeof importChargesEstimate>> & { leg: 'INBOUND' | 'RETURN' };
+  const importCharges: ImportCharge[] = [];
   if (lab) {
     const fx = await fxTable();
-    for (const [leg, route] of [['INBOUND', inboundRoute], ['RETURN', returnRoute]] as const) {
+    for (const [leg, route, customsCase] of [['INBOUND', inboundRoute, inboundCase], ['RETURN', returnRoute, 'RETURN']] as const) {
       if (!route || !isCrossBorder(route, lab)) continue;
       if (addresses && declaredValueCents <= 0) problems.push('Enter the value of your recordings: it goes on the customs declaration.');
-      const estimate = importChargesEstimate(route, Math.max(0, declaredValueCents), (cents, from) => convertCents(cents, from, quote.currency, fx));
+      const estimate = importChargesEstimate(route, customsCase as CustomsCase, Math.max(0, declaredValueCents), (cents, from) => convertCents(cents, from, quote.currency, fx));
       if (estimate) importCharges.push({ leg, ...estimate });
+      else problems.push(`Import charges (${CUSTOMS_CASE_LABELS[customsCase as CustomsCase]}) are not set up for your country yet, so we cannot quote them.`);
     }
   }
 
@@ -341,7 +357,7 @@ async function queueOrderMail(
 }
 
 // Order lines beyond the service: shipping, import charges, insurance.
-const EXTRA_SKUS = ['SHIPPING_PICKUP', 'SHIPPING_INBOUND', 'SHIPPING_RETURN', 'IMPORT_CHARGES', 'IMPORT_CHARGES_RETURN', 'INSURANCE'];
+const EXTRA_SKUS = ['SHIPPING_PICKUP', 'SHIPPING_INBOUND', 'SHIPPING_RETURN', 'IMPORT_CHARGES', 'IMPORT_CHARGES_RETURN', 'IMPORT_BROKERAGE', 'IMPORT_BROKERAGE_RETURN', 'INSURANCE'];
 const MIN_SESSION_SECONDS = 30 * 60 + 30;
 
 function sessionExpiry(order: any, merchant: MerchantCode, now = Date.now()): number | undefined {
@@ -372,7 +388,7 @@ async function refreshOrderQuotes(prisma: Prisma, order: any) {
     if (!route?.enabled || !lab) badInput('Shipping for this order is paused - please cancel it and try again later. Nothing was charged.');
     const customer = leg === 'inbound' ? order.pickupAddress : order.returnAddress ?? order.pickupAddress;
     const media = (order.quote?.lines ?? []).map((line: any) => ({ sku: line.sku, quantity: line.quantity }));
-    const result = await quoteRoute(prisma, { userId: order.userId, route: route as any, lab: lab as any, currency: order.currency, itemCount: Number(order.quote?.itemCount ?? 1), media, customer, declaredValueCents: order.declaredValueCents, bufferPercent });
+    const result = await quoteRoute(prisma, { userId: order.userId, route: route as any, lab: lab as any, currency: order.currency, itemCount: Number(order.quote?.itemCount ?? 1), media, customer, declaredValueCents: order.declaredValueCents, bufferPercent, customsCase: customsCaseFor(order.originalsChoice) });
     if (!result.quote) badInput(`${result.problem ?? 'Shipping could not be quoted again.'} Nothing was charged.`);
     const charged = (order.lines as any[]).find((line) => line.sku === (leg === 'inbound' ? 'SHIPPING_INBOUND' : 'SHIPPING_RETURN'))?.totalCents ?? old.amountCents;
     const row: any = await prisma.digitisationRateQuote.findUnique({ where: { id: result.quote!.id } });
@@ -395,6 +411,10 @@ async function createStripeSession(prisma: Prisma, order: any, email: string | n
     // Launch switch: a switched-off pilot takes no payment, not even for an
     // order created while it was on.
     if (!(await chPilotEnabled(prisma))) badInput('Orders from Switzerland are paused at the moment - nothing was charged.');
+    // Apollon sells outside Switzerland only in test mode for now: a key
+    // switched to live never takes such a payment.
+    const apollonKey = merchantSecretKey('APOLLON_CH');
+    if (order.country !== PILOT_COUNTRY && (!apollonKey || keyIsLive(apollonKey))) badInput('This test order cannot be paid in live mode - nothing was charged.');
     const account = await verifyMerchantAccount('APOLLON_CH');
     if (account !== order.merchantAccountRef) badInput('This order belongs to another payment account - please contact support.');
   }
@@ -632,7 +652,7 @@ export const digitisationOrderResolvers = {
       if (isCrossBorder(prepared.routes.inbound, prepared.lab) && prepared.declaredValueCents <= 0) return empty(['Enter the value of your recordings: it goes on the customs declaration.']);
       const recent = await prisma.digitisationRateQuote.count({ where: { userId: user.id, createdAt: { gt: new Date(Date.now() - 60 * 60_000) } } });
       if (recent > 300) return empty(['Too many price requests - please try again in an hour.']);
-      const base = { userId: user.id, lab: prepared.lab, currency: prepared.quote.currency, itemCount: prepared.quote.itemCount, media: prepared.media, declaredValueCents: prepared.declaredValueCents, bufferPercent: prepared.bufferPercent };
+      const base = { userId: user.id, lab: prepared.lab, currency: prepared.quote.currency, itemCount: prepared.quote.itemCount, media: prepared.media, declaredValueCents: prepared.declaredValueCents, bufferPercent: prepared.bufferPercent, customsCase: customsCaseFor(prepared.originals) };
       try {
         const mode = await activeMode(prisma, 'EASYPOST');
         const inbound = await quoteRoute(prisma, { ...base, route: prepared.routes.inbound, customer: sender });

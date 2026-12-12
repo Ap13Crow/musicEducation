@@ -2087,9 +2087,7 @@ model DigitisationRoute {
   service            String?
   rateCurrency       String?
   providerOptions    Json     @default("{}")
-  customsProcedure   String?
-  importChargesPayer String?
-  importCharges      Json?
+  customs            Json     @default("{}")
   dropOff            Json?
   checks             Json     @default("{}")
   notes              String?

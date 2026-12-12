@@ -9,14 +9,21 @@ import { createHash } from 'node:crypto';
 //   RETURN   lab -> customer, only when the originals are returned.
 // A route names the provider (EasyPost, filtered to the route's carrier
 // accounts), the one carrier service, the currency the account bills in,
-// the customs set-up for cross-border parcels and where the parcel is handed
+// the customs treatment of cross-border parcels (separately for originals
+// that come back and for originals that stay) and where the parcel is handed
 // in. It stays OFF until its live checks are recorded:
 //   RATE     the account returned a real price in the expected currency,
 //            matching the carrier portal;
 //   LABEL    it produced a usable, printable label;
-//   DROPOFF  a drop-off point accepted that label (first carrier scan);
-//   INVOICE  (reported, not required to enable) the carrier's final invoice
-//            matched the quote.
+//   DROPOFF  (inbound) a drop-off point accepted that label (first scan);
+//   INVOICE  the carrier's final invoice reconciled: every carrier charge
+//            against the quote, customs duty, import tax and brokerage
+//            listed separately (a charge the invoice does not state is not
+//            zero);
+//   CUSTOMS_RETURN / CUSTOMS_NO_RETURN  (cross-border) a real clearance
+//            under the configured treatment of that case, with its charges
+//            within the estimate and the conditions of any exemption
+//            evidenced. A return route only has the RETURN case.
 // Pure and unit-tested; lib/digitisationDropOff.ts does the provider calls.
 
 export const ROUTE_DIRECTIONS = ['INBOUND', 'RETURN'] as const;
@@ -25,12 +32,39 @@ export const ROUTE_PROVIDERS = ['EASYPOST', 'UPS'] as const;
 // Providers with a working adapter. UPS direct is only to be built where
 // EasyPost cannot rate and buy the exact Swiss-billed import service.
 export const IMPLEMENTED_PROVIDERS = ['EASYPOST'];
-export const CHECKS = ['RATE', 'LABEL', 'DROPOFF', 'INVOICE'] as const;
+export const CHECKS = ['RATE', 'LABEL', 'DROPOFF', 'INVOICE', 'CUSTOMS_RETURN', 'CUSTOMS_NO_RETURN'] as const;
 export type CheckName = (typeof CHECKS)[number];
 export const IMPORT_CHARGE_PAYERS = ['CUSTOMER_AT_CHECKOUT', 'CUSTOMER_ON_DELIVERY', 'LAB'] as const;
+export type ImportChargesPayer = (typeof IMPORT_CHARGE_PAYERS)[number];
+
+// Customs cases: the originals come back (inbound and return leg), or they
+// stay with the lab (donated or recycled; inbound only). Each has its own
+// procedure and charges - temporary importation is not a definitive import.
+export const CUSTOMS_CASES = ['RETURN', 'NO_RETURN'] as const;
+export type CustomsCase = (typeof CUSTOMS_CASES)[number];
+export const CUSTOMS_CASE_LABELS: Record<CustomsCase, string> = { RETURN: 'originals returned', NO_RETURN: 'no return' };
+
+// Invoice lines: carrier charges (reconciled against the quote) and customs
+// charges (listed separately, never part of the transport price).
+export const CARRIER_CHARGES = ['TRANSPORT', 'FUEL', 'SURCHARGE', 'OTHER'] as const;
+export const CUSTOMS_CHARGES = ['DUTY', 'IMPORT_TAX', 'BROKERAGE'] as const;
 
 export type DropOffConfig = { finder?: 'LINK'; carrierName?: string; url?: string };
-export type ImportChargesConfig = { taxPercent?: number; dutyPercent?: number; brokerageCents?: number; currency?: string };
+// Duty, tax and brokerage are always stated: a rate response that names no
+// import charge does not make it zero. A treatment without duty and tax
+// must name the exemption it relies on and its conditions (e.g. HTSUS
+// 9801.00.10 for originals re-entering the US: within 3 years, not
+// advanced in value or improved in condition abroad, 19 CFR 10.1 papers).
+export type CustomsTreatment = {
+  procedure: string;
+  payer: ImportChargesPayer;
+  dutyPercent: number;
+  taxPercent: number;
+  brokerageCents: number;
+  currency: string;
+  exemption: string | null;
+  conditions: string | null;
+};
 export type RouteCheck = { at: string; by: string | null; mode: 'LIVE' | 'TEST'; passed: boolean; [key: string]: unknown };
 
 export type Route = {
@@ -45,9 +79,7 @@ export type Route = {
   service: string | null;
   rateCurrency: string | null;
   providerOptions: unknown;
-  customsProcedure: string | null;
-  importChargesPayer: string | null;
-  importCharges: unknown;
+  customs: unknown;
   dropOff: unknown;
   checks: unknown;
 };
@@ -70,10 +102,27 @@ export function isCrossBorder(route: Pick<Route, 'market' | 'direction'>, lab: P
   return from !== to;
 }
 
-// The checks an enabled route needs: price, label and - for the customer's
-// parcel - a drop-off point that took it. The lab hands in returns itself.
-export function requiredChecks(route: Pick<Route, 'direction'>): CheckName[] {
-  return route.direction === 'INBOUND' ? ['RATE', 'LABEL', 'DROPOFF'] : ['RATE', 'LABEL'];
+// The customs cases a route carries: an inbound parcel may or may not come
+// back; a return parcel always is the returned originals.
+export function customsCases(route: Pick<Route, 'direction'>): CustomsCase[] {
+  return route.direction === 'INBOUND' ? ['RETURN', 'NO_RETURN'] : ['RETURN'];
+}
+
+export function customsCaseFor(originalsChoice: string | null | undefined): CustomsCase {
+  return originalsChoice === 'RETURN' ? 'RETURN' : 'NO_RETURN';
+}
+
+export function treatmentFor(route: Pick<Route, 'customs'>, customsCase: CustomsCase): CustomsTreatment | null {
+  const all = route.customs && typeof route.customs === 'object' ? (route.customs as Record<string, CustomsTreatment>) : {};
+  return all[customsCase] ?? null;
+}
+
+// The checks an enabled route needs: price, label, final invoice and - for
+// the customer's parcel - a drop-off point that took it (the lab hands in
+// returns itself); across a border, a clearance per customs case.
+export function requiredChecks(route: Pick<Route, 'direction'>, crossBorder: boolean): CheckName[] {
+  const base: CheckName[] = route.direction === 'INBOUND' ? ['RATE', 'LABEL', 'DROPOFF', 'INVOICE'] : ['RATE', 'LABEL', 'INVOICE'];
+  return crossBorder ? [...base, ...customsCases(route).map((c) => `CUSTOMS_${c}` as CheckName)] : base;
 }
 
 // Why this route cannot be switched on (empty = it can).
@@ -90,13 +139,14 @@ export function routeBlockers(route: Route, lab: LabInfo | null): string[] {
   if (!route.rateCurrency) problems.push('The currency the account bills in is not set.');
   const dropOff = (route.dropOff ?? null) as DropOffConfig | null;
   if (route.direction === 'INBOUND' && !dropOff?.url) problems.push('No drop-off finder is set for customers.');
-  if (lab && isCrossBorder(route, lab)) {
-    if (!route.customsProcedure) problems.push('Cross-border: the customs procedure is not confirmed.');
-    if (!route.importChargesPayer || !IMPORT_CHARGE_PAYERS.includes(route.importChargesPayer as any)) problems.push('Cross-border: who pays import charges is not confirmed.');
-    if (route.importChargesPayer && route.importChargesPayer !== 'LAB' && !route.importCharges) problems.push('Cross-border: no import charges estimate is set.');
+  const crossBorder = Boolean(lab && isCrossBorder(route, lab));
+  if (crossBorder) {
+    for (const customsCase of customsCases(route)) {
+      if (!treatmentFor(route, customsCase)) problems.push(`Cross-border (${CUSTOMS_CASE_LABELS[customsCase]}): the customs treatment - procedure, payer, duty, tax and brokerage - is not set.`);
+    }
   }
   const checks = routeChecks(route);
-  for (const name of requiredChecks(route)) {
+  for (const name of requiredChecks(route, crossBorder)) {
     const check = checks[name];
     if (!check) problems.push(`The ${name} check has not been run.`);
     else if (check.mode !== 'LIVE') problems.push(`The ${name} check was only run in test mode.`);
@@ -107,7 +157,14 @@ export function routeBlockers(route: Route, lab: LabInfo | null): string[] {
 
 // Recording one live check. The outcome is computed here from the evidence,
 // not taken from the caller.
-export function evaluateCheck(route: Pick<Route, 'rateCurrency'>, name: CheckName, input: any, by: string | null, now = new Date()): RouteCheck {
+export function evaluateCheck(
+  route: Pick<Route, 'rateCurrency' | 'customs' | 'direction'>,
+  name: CheckName,
+  input: any,
+  options: { by: string | null; crossBorder: boolean; now?: Date },
+): RouteCheck {
+  const { by, crossBorder } = options;
+  const now = options.now ?? new Date();
   const mode = input?.mode === 'LIVE' ? 'LIVE' : 'TEST';
   const base = { at: now.toISOString(), by, mode } as const;
   const note = input?.note ? String(input.note).slice(0, 500) : null;
@@ -137,28 +194,117 @@ export function evaluateCheck(route: Pick<Route, 'rateCurrency'>, name: CheckNam
     const scanned = Boolean(firstScanAt && !Number.isNaN(firstScanAt.getTime()));
     return { ...base, passed: accepted && scanned, trackingCode, location, accepted, firstScanAt: scanned ? firstScanAt!.toISOString() : null, note };
   }
-  const invoicedCents = Math.trunc(Number(input?.invoicedCents));
+  if (name === 'INVOICE') return evaluateInvoice(route, input, base, note, crossBorder);
+  return evaluateCustoms(route, name.slice('CUSTOMS_'.length) as CustomsCase, input, base, note, crossBorder);
+}
+
+const cleanText = (value: unknown, max: number) => (value == null || String(value).trim() === '' ? null : String(value).trim().slice(0, max));
+const centsOrNull = (value: unknown) => (value == null || value === '' ? null : Number.isFinite(Number(value)) ? Math.trunc(Number(value)) : NaN);
+
+// The final carrier invoice of the test label, line by line. Carrier
+// charges together must not exceed the quote; customs charges are listed
+// apart, and on a cross-border route each of them must be stated.
+function evaluateInvoice(route: Pick<Route, 'rateCurrency'>, input: any, base: any, note: string | null, crossBorder: boolean): RouteCheck {
+  const invoiceRef = cleanText(input?.invoiceRef, 80);
   const quotedCents = Math.trunc(Number(input?.quotedCents));
   const currency = String(input?.currency ?? '').toUpperCase();
-  if (!Number.isInteger(invoicedCents) || !Number.isInteger(quotedCents)) throw new RouteInputError('Enter the quoted and invoiced amounts.');
-  return { ...base, passed: invoicedCents <= quotedCents && currency === route.rateCurrency, invoicedCents, quotedCents, currency, adjustmentCents: invoicedCents - quotedCents, note };
+  if (!invoiceRef) throw new RouteInputError('Enter the carrier invoice number.');
+  if (!Number.isInteger(quotedCents) || quotedCents <= 0) throw new RouteInputError('Enter the quoted amount of that label.');
+  const lines = (Array.isArray(input?.lines) ? input.lines : []).map((line: any) => {
+    const kind = String(line?.kind ?? '').toUpperCase();
+    if (![...CARRIER_CHARGES, ...CUSTOMS_CHARGES].includes(kind as any)) throw new RouteInputError(`Unknown invoice charge ${kind || '(none)'}.`);
+    const amountCents = centsOrNull(line?.amountCents);
+    if (amountCents == null || Number.isNaN(amountCents)) throw new RouteInputError(`Enter the amount of the ${kind} charge.`);
+    return { kind, amountCents, label: cleanText(line?.label, 120) };
+  });
+  if (!lines.some((line: any) => line.kind === 'TRANSPORT')) throw new RouteInputError('The invoice has no transport charge.');
+  const sum = (kinds: readonly string[]) => lines.filter((line: any) => kinds.includes(line.kind)).reduce((total: number, line: any) => total + line.amountCents, 0);
+  const carrierCents = sum(CARRIER_CHARGES);
+  const customsCharges = Object.fromEntries(CUSTOMS_CHARGES.map((kind) => [kind, lines.some((line: any) => line.kind === kind) ? sum([kind]) : null]));
+  const missingCustoms = crossBorder ? CUSTOMS_CHARGES.filter((kind) => customsCharges[kind] == null) : [];
+  const reasons: string[] = [];
+  if (currency !== route.rateCurrency) reasons.push(`Invoiced in ${currency || '?'}, the account bills in ${route.rateCurrency ?? '?'}.`);
+  if (carrierCents > quotedCents) reasons.push(`Carrier charges ${carrierCents} exceed the quote ${quotedCents}.`);
+  if (missingCustoms.length) reasons.push(`Not stated on the invoice: ${missingCustoms.join(', ')} (a missing charge is not zero - enter 0 only if the invoice says so).`);
+  return {
+    ...base,
+    passed: reasons.length === 0,
+    invoiceRef,
+    currency,
+    quotedCents,
+    carrierCents,
+    adjustmentCents: carrierCents - quotedCents,
+    customsCharges,
+    missingCustoms,
+    lines,
+    reasons,
+    note,
+  };
+}
+
+// A real clearance of a test parcel under the treatment configured for one
+// customs case.
+function evaluateCustoms(route: Pick<Route, 'customs' | 'direction'>, customsCase: CustomsCase, input: any, base: any, note: string | null, crossBorder: boolean): RouteCheck {
+  if (!crossBorder) throw new RouteInputError('This route does not cross a border.');
+  if (!customsCases(route).includes(customsCase)) throw new RouteInputError(`A ${route.direction} route has no "${CUSTOMS_CASE_LABELS[customsCase]}" case.`);
+  const treatment = treatmentFor(route, customsCase);
+  if (!treatment) throw new RouteInputError(`Set the customs treatment for "${CUSTOMS_CASE_LABELS[customsCase]}" first.`);
+  const entryRef = cleanText(input?.entryRef, 80);
+  const evidence = cleanText(input?.evidence, 2000);
+  if (!entryRef) throw new RouteInputError('Enter the customs declaration or entry number of the test parcel.');
+  if (!evidence) throw new RouteInputError('Describe the evidence (clearance documents, broker confirmation).');
+  const declaredValueCents = Math.trunc(Number(input?.declaredValueCents));
+  if (!Number.isInteger(declaredValueCents) || declaredValueCents <= 0) throw new RouteInputError('Enter the declared value of the test parcel.');
+  const procedure = cleanText(input?.procedure, 160);
+  const payer = cleanText(input?.payer, 40);
+  const currency = String(input?.currency ?? '').toUpperCase();
+  const charged = { dutyCents: centsOrNull(input?.dutyCents), taxCents: centsOrNull(input?.taxCents), brokerageCents: centsOrNull(input?.brokerageCents) };
+  if (Object.values(charged).some((value) => Number.isNaN(value))) throw new RouteInputError('Charges must be amounts in cents.');
+  const conditionsMet = input?.conditionsMet === true;
+  const estimate = treatmentEstimate(treatment, declaredValueCents);
+  const reasons: string[] = [];
+  if (procedure !== treatment.procedure) reasons.push(`Cleared as "${procedure ?? '?'}", configured "${treatment.procedure}".`);
+  if (payer !== treatment.payer) reasons.push(`Charges went to ${payer ?? '?'}, configured ${treatment.payer}.`);
+  if (currency !== treatment.currency) reasons.push(`Charges in ${currency || '?'}, the estimate is in ${treatment.currency}.`);
+  const missing = Object.entries(charged).filter(([, value]) => value == null).map(([key]) => key.replace('Cents', ''));
+  if (missing.length) reasons.push(`Not stated: ${missing.join(', ')} (a missing charge is not zero).`);
+  else {
+    const actual = (charged.dutyCents ?? 0) + (charged.taxCents ?? 0) + (charged.brokerageCents ?? 0);
+    if (actual > estimate.totalCents) reasons.push(`Charges ${actual} exceed the estimate ${estimate.totalCents}: raise the estimate first.`);
+  }
+  if ((treatment.exemption || treatment.conditions) && !conditionsMet) reasons.push(`The conditions of ${treatment.exemption ?? 'the treatment'} are not shown to be met.`);
+  return { ...base, passed: reasons.length === 0, customsCase, entryRef, procedure, payer, currency, declaredValueCents, ...charged, estimate, exemption: treatment.exemption, conditionsMet, evidence, reasons, note };
 }
 
 // ── Import charges ──────────────────────────────────────────────────────────
-// Duties, taxes and brokerage of a cross-border parcel, kept apart from the
-// transport price. An estimate from the route's settings (rates confirmed
-// for the customs procedure) on the declared value.
-export function importChargesEstimate(route: Pick<Route, 'importCharges' | 'importChargesPayer'>, declaredValueCents: number, convert: (cents: number, from: string) => number) {
-  const config = (route.importCharges ?? null) as ImportChargesConfig | null;
-  if (!config || !route.importChargesPayer || route.importChargesPayer === 'LAB') return null;
-  const currency = String(config.currency ?? '').toUpperCase();
-  const percent = Math.max(0, Number(config.taxPercent ?? 0)) + Math.max(0, Number(config.dutyPercent ?? 0));
-  const brokerage = Math.max(0, Math.trunc(Number(config.brokerageCents ?? 0)));
-  // Charges on the declared value, in the order currency, plus the
-  // brokerage fee converted from the carrier's currency.
-  const onValue = Math.round((declaredValueCents * percent) / 100);
-  const amountCents = onValue + (brokerage ? convert(brokerage, currency || 'CHF') : 0);
-  return { amountCents, payer: route.importChargesPayer, charged: route.importChargesPayer === 'CUSTOMER_AT_CHECKOUT' };
+// Duty, import tax and brokerage of a cross-border parcel, kept apart from
+// the transport price and from each other. Estimated from the treatment of
+// the parcel's customs case (rates confirmed for that procedure) on the
+// declared value; never taken as zero because a rate response omits them.
+export function treatmentEstimate(treatment: CustomsTreatment, declaredValueCents: number) {
+  const dutyCents = Math.round((declaredValueCents * treatment.dutyPercent) / 100);
+  const taxCents = Math.round((declaredValueCents * treatment.taxPercent) / 100);
+  return { dutyCents, taxCents, brokerageCents: treatment.brokerageCents, totalCents: dutyCents + taxCents + treatment.brokerageCents };
+}
+
+// In the order currency: value-based charges on the declared value (in that
+// currency), brokerage converted from the treatment's currency. Null when
+// the case has no treatment - the caller must treat that as "unknown".
+export function importChargesEstimate(route: Pick<Route, 'customs'>, customsCase: CustomsCase, declaredValueCents: number, convert: (cents: number, from: string) => number) {
+  const treatment = treatmentFor(route, customsCase);
+  if (!treatment) return null;
+  const { dutyCents, taxCents } = treatmentEstimate(treatment, declaredValueCents);
+  const brokerageCents = treatment.brokerageCents ? convert(treatment.brokerageCents, treatment.currency) : 0;
+  return {
+    customsCase,
+    procedure: treatment.procedure,
+    dutyCents,
+    taxCents,
+    brokerageCents,
+    amountCents: dutyCents + taxCents + brokerageCents,
+    payer: treatment.payer,
+    charged: treatment.payer === 'CUSTOMER_AT_CHECKOUT',
+  };
 }
 
 // ── Drop-off ────────────────────────────────────────────────────────────────
@@ -187,6 +333,7 @@ export function routeQuoteHash(parts: {
   parcel: unknown;
   declaredValueCents: number;
   currency: string;
+  customsCase?: CustomsCase | null;
 }): string {
   return createHash('sha256').update(JSON.stringify({ ...parts, carrierAccountIds: [...parts.carrierAccountIds].sort() })).digest('hex').slice(0, 32);
 }
@@ -196,8 +343,6 @@ export function validateRouteInput(input: any) {
   const text = (value: unknown, max: number) => (value == null || String(value).trim() === '' ? null : String(value).trim().slice(0, max));
   const provider = String(input?.provider ?? 'EASYPOST');
   if (!ROUTE_PROVIDERS.includes(provider as any)) throw new RouteInputError('Unknown provider.');
-  const payer = text(input?.importChargesPayer, 40);
-  if (payer && !IMPORT_CHARGE_PAYERS.includes(payer as any)) throw new RouteInputError('Unknown import charges payer.');
   const accounts = (Array.isArray(input?.carrierAccountIds) ? input.carrierAccountIds : []).map((id: unknown) => String(id).trim()).filter(Boolean);
   if (accounts.length > 5) throw new RouteInputError('At most 5 carrier accounts.');
   const dropOff = input?.dropOff ? { finder: 'LINK' as const, carrierName: text(input.dropOff.carrierName, 80), url: text(input.dropOff.url, 500) } : null;
@@ -219,10 +364,42 @@ export function validateRouteInput(input: any) {
     service: text(input?.service, 80),
     rateCurrency: text(input?.rateCurrency, 3)?.toUpperCase() ?? null,
     providerOptions: parseJson(input?.providerOptions, 'Provider options') ?? {},
-    customsProcedure: text(input?.customsProcedure, 120),
-    importChargesPayer: payer,
-    importCharges: parseJson(input?.importCharges, 'Import charges'),
+    customs: validateCustoms(parseJson(input?.customs, 'Customs')),
     dropOff,
     notes: text(input?.notes, 2000),
   };
+}
+
+// { RETURN?: treatment, NO_RETURN?: treatment }, each complete: procedure,
+// payer, duty %, tax %, brokerage and its currency all stated explicitly.
+export function validateCustoms(raw: unknown): Partial<Record<CustomsCase, CustomsTreatment>> {
+  if (raw == null) return {};
+  if (typeof raw !== 'object' || Array.isArray(raw)) throw new RouteInputError('Customs must be an object keyed RETURN / NO_RETURN.');
+  const result: Partial<Record<CustomsCase, CustomsTreatment>> = {};
+  for (const [key, value] of Object.entries(raw as Record<string, any>)) {
+    if (!CUSTOMS_CASES.includes(key as CustomsCase)) throw new RouteInputError(`Unknown customs case ${key}.`);
+    if (value == null) continue;
+    const label = CUSTOMS_CASE_LABELS[key as CustomsCase];
+    const procedure = cleanText(value.procedure, 160);
+    if (!procedure) throw new RouteInputError(`Customs (${label}): enter the confirmed procedure.`);
+    const payer = String(value.payer ?? '');
+    if (!IMPORT_CHARGE_PAYERS.includes(payer as any)) throw new RouteInputError(`Customs (${label}): who pays import charges (${IMPORT_CHARGE_PAYERS.join(', ')})?`);
+    const number = (name: string, what: string) => {
+      const v = value[name];
+      if (v == null || v === '' || !Number.isFinite(Number(v)) || Number(v) < 0) throw new RouteInputError(`Customs (${label}): enter ${what} - a missing charge is not zero.`);
+      return Number(v);
+    };
+    const dutyPercent = number('dutyPercent', 'the duty rate in %');
+    const taxPercent = number('taxPercent', 'the import tax rate in %');
+    const brokerageCents = Math.trunc(number('brokerageCents', 'the brokerage fee in cents'));
+    const currency = String(value.currency ?? '').toUpperCase();
+    if (!/^[A-Z]{3}$/.test(currency)) throw new RouteInputError(`Customs (${label}): enter the currency of the brokerage fee.`);
+    const exemption = cleanText(value.exemption, 160);
+    const conditions = cleanText(value.conditions, 1000);
+    if (dutyPercent === 0 && taxPercent === 0 && !(exemption && conditions)) {
+      throw new RouteInputError(`Customs (${label}): no duty and no tax needs the exemption it relies on and its conditions - duty-free treatment is not assumed.`);
+    }
+    result[key as CustomsCase] = { procedure, payer: payer as ImportChargesPayer, dutyPercent, taxPercent, brokerageCents, currency, exemption, conditions };
+  }
+  return result;
 }

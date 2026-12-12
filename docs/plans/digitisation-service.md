@@ -23,7 +23,7 @@ How it works:
 
 ## Swiss pilot (Apollon Care AG) — decided 2026-12-12
 
-**Scope.** Only **new Swiss orders (country CH, currency CHF)**. For those, **Apollon Care AG** is the contracting seller and lab operator, and mymusic.coach remains the storefront. Nothing else changes:
+**Scope.** Only **new Swiss orders (country CH, currency CHF)** in live mode. For those, **Apollon Care AG** is the contracting seller and lab operator, and mymusic.coach remains the storefront. Apollon is also **prepared, in Stripe TEST mode only, as seller for the other pilot origins** (DE, FR, GB, US — see "Apollon for all five origins (test mode)"). Nothing else changes:
 - The Texas LLC keeps every other order, product and payment flow, including every order that exists today.
 - France, Germany, the UK and the US are out of scope for the seller change: they keep the LLC. Shipping for every market changed afterwards to drop-off labels (see "Drop-off shipping" below).
 
@@ -54,6 +54,12 @@ How it works:
   - existing Swiss orders keep their seller. Their lab work, cancellations and refunds continue on Apollon's account.
 - `digitisationChPilotStatus` (admin) shows the switch, the Stripe configuration, the key mode, account verification, the webhook, whether the CH → CH routes are on, and `pickupEnabled: false`.
 - Swiss checkout needs both switches: the pilot (seller) and the CH routes (shipping, below).
+
+### Apollon for all five origins (test mode) — decided 2026-12-12
+- AdminSetting **`digitisation.chPilot.testMarkets`** (JSON list of `DE`, `FR`, `GB`, `US`), set with `setDigitisationApollonTestMarkets(markets)` (audited). Refused unless Apollon's Stripe key is a **TEST** key.
+- With the pilot on and a market listed, **admin** orders from that market are sold by Apollon: `CH_PILOT_TERMS` + `USAGE_STORAGE_POLICY` (not the LLC's terms), Checkout Session on Apollon's Stripe account in the market's currency (EUR/GBP/USD), Apollon's webhook endpoint (the LLC endpoint records nothing), refunds on Apollon's account. Customers from those markets stay with the LLC.
+- A live key closes it: new orders from those markets go to the LLC, and an Apollon order from outside CH is never paid ("cannot be paid in live mode"). Going live there needs a separate decision: legal review of `CH_PILOT_TERMS` for EU/UK/US consumers (withdrawal rights, consumer law, VAT/sales-tax registration of Apollon in those markets), then adding the market to `APOLLON_LIVE_MARKETS` (`lib/digitisationMerchants.ts`).
+- Rollback: `setDigitisationApollonTestMarkets([])` or the pilot switch. Orders keep their seller (database trigger).
 
 ### Payments (Apollon's separate Stripe account)
 - The shared `STRIPE_SECRET_KEY` and `STRIPE_WEBHOOK_SECRET` are untouched. The pilot uses its own `STRIPE_APOLLON_CH_*` values, and a pilot key equal to the shared key counts as "not configured".
@@ -112,13 +118,16 @@ Swiss orders ship like every other new order: a quoted, prepaid drop-off label o
 ### Routes (`DigitisationRoute`, migration 067, `lib/digitisationRoutes.ts`)
 - One row per **market** (customer country) and **direction**: `INBOUND` customer → lab, `RETURN` lab → customer. Seeded **off**, all five pilot markets to **Apollon's Swiss lab**: CH ↔ CH lab, and US/DE/FR/GB ↔ CH lab (cross-border). The return leg is optional per order (only when the customer asks for the originals back).
 - Each route names: `provider` (EASYPOST; a direct UPS adapter only where EasyPost cannot rate *and* buy the exact Swiss-billed import service, not built), `carrierAccountIds` (EasyPost `carrier_accounts` filter), the exact `carrier` + `service`, `rateCurrency` (what the account bills in), `providerOptions` (e.g. `{"incoterm":"DAP"}`), and for inbound the drop-off finder link (`dropOff.url`, `{postalCode}` / `{country}` / `{city}` placeholders).
-- Cross-border routes (every route but CH ↔ CH, **US included**) also need the **confirmed customs procedure** and **who pays import charges** (`CUSTOMER_AT_CHECKOUT`, `CUSTOMER_ON_DELIVERY`, `LAB`) plus an estimate (`{ taxPercent, dutyPercent, brokerageCents, currency }`) before they can be switched on. Swiss guidance: temporary importation / inward processing (https://www.bazg.admin.ch/en/inward-processing-traffic-temporary-importation).
+- Cross-border routes (every route but CH ↔ CH, **US included**) need a **customs treatment per case**, set in `customs` (JSON): `RETURN` (the originals come back) and, on inbound routes, `NO_RETURN` (donated or recycled: a definitive import, not a temporary one). Each states `procedure`, `payer` (`CUSTOMER_AT_CHECKOUT`, `CUSTOMER_ON_DELIVERY`, `LAB`), `dutyPercent`, `taxPercent`, `brokerageCents` and its `currency` — **all explicitly**: a charge the carrier's rate response does not name is not zero, and saving a treatment without it is refused. No duty and no tax also needs the `exemption` relied on and its `conditions`. Swiss guidance: temporary importation / inward processing (https://www.bazg.admin.ch/en/inward-processing-traffic-temporary-importation).
+- The customs declaration names the case and procedure ("to be returned" / "not to be returned (donated or recycled)"; return legs are `returned_goods`), and the quote identity includes the case, so a quote for returned originals cannot be used for kept ones.
+- **CH → US return: duty-free re-entry is not assumed.** HTSUS 9801.00.10 applies only to goods returned within 3 years of export, not advanced in value or improved in condition abroad, with the 19 CFR 10.1 declarations, at CBP's discretion (CBP HQ H350673, 2025-10-09, https://rulings.cbp.gov/ruling/H350673). Open point: whether lab work such as wet cleaning of vinyl counts as "improved in condition" — the US return treatment must be settled with a customs broker and evidenced in its CUSTOMS_RETURN check; if the claim fails, the duty estimate must cover it.
 - **Go-live gate.** `setDigitisationRouteEnabled(on)` is refused while `routeBlockers` lists anything. Checks are recorded with `recordDigitisationRouteCheck`; the outcome is computed from the evidence, and only `mode: LIVE` counts:
   - `RATE` — the account's price for a real parcel, **in the expected currency**, within 1% of the carrier portal;
   - `LABEL` — a live label printed and scannable;
   - `DROPOFF` (inbound) — a drop-off point accepted it **and** the carrier scanned it;
-  - `INVOICE` — final invoice vs quote (reported, not required to open).
-- Changing account, service, currency, options or lab **switches the route off and clears its checks** (they prove one configuration). A failed required check switches it off. Everything is audited (`digitisation.routes`).
+  - `INVOICE` — the carrier's final invoice, **required**: invoice number, every line (`TRANSPORT`, `FUEL`, `SURCHARGE`, `OTHER` together ≤ the quote, same currency) and, listed apart, `DUTY`, `IMPORT_TAX`, `BROKERAGE` — on a cross-border route each must be stated (0 only if the invoice says so);
+  - `CUSTOMS_RETURN`, `CUSTOMS_NO_RETURN` (cross-border; a return route only has `CUSTOMS_RETURN`) — a real clearance of a test parcel under that case's treatment: entry number, evidence, same procedure and payer, duty/tax/brokerage all stated and within the estimate for its declared value, the conditions of any exemption shown to be met. Verified separately: one case never stands in for the other.
+- Changing account, service, currency, options or lab **switches the route off and clears its checks** (they prove one configuration); changing a customs treatment switches it off and clears the customs and invoice checks. A failed required check switches it off. Everything is audited (`digitisation.routes`).
 - **Rollback:** `setDigitisationRouteEnabled(market, direction, false)` — new checkouts stop at once; orders already paid still get their quoted label. Admin UI: Admin → Digitisation → Shipping routes.
 - Admins may try a configured route that is not on yet only while EasyPost runs on the **TEST** key (checkout shows "Admin test").
 
@@ -126,7 +135,7 @@ Swiss orders ship like every other new order: a quoted, prepaid drop-off label o
 - Inputs: the packed box (lab parcel presets: dimensions and weight), the real customer and lab addresses, the declared value (required for cross-border: it goes on the customs declaration), the route's account and service.
 - Saved as `DigitisationRateQuote`: provider, route, carrier account, service, EasyPost shipment/rate id, carrier amount + currency (`rawCents`/`rawCurrency`), checkout amount + currency (converted, +shipping buffer), parcel, drop-off info and expiry (2 h).
 - Only the exact route service on a route account is used; other rates (even cheaper carriers) are ignored. A rate in another currency than the route's is refused.
-- Inbound and return are separate checkout lines (`SHIPPING_INBOUND`, `SHIPPING_RETURN`); import charges are separate lines (`IMPORT_CHARGES`, `IMPORT_CHARGES_RETURN`) when the customer pays them at checkout, or shown as "not included" when paid on delivery.
+- Inbound and return are separate checkout lines (`SHIPPING_INBOUND`, `SHIPPING_RETURN`). Import charges come from the treatment of the parcel's case (inbound: returned or kept; return: returned) and are split: duty + import tax (`IMPORT_CHARGES`, `IMPORT_CHARGES_RETURN`) and brokerage (`IMPORT_BROKERAGE`, `IMPORT_BROKERAGE_RETURN`) when the customer pays at checkout, or shown as "not included" with both parts when paid on delivery. A cross-border leg without a treatment blocks checkout ("not set up"), it is never charged as zero.
 - **Requote:** the order is refused if address, parcel, declared value, currency, route account or service changed since the quote, or if fewer than 31 minutes are left. A quote serves one order only (`usedAt`): its EasyPost shipment can be bought once. The Stripe session closes when the quote expires (pilot: 30 minutes). A later "Pay now" requotes the same service; if it now costs more than the order says, payment is refused and the customer orders again.
 
 ### After payment: one label (`issueInboundLabel`, job `runDropOffLabels` every 2 minutes and right after payment)
@@ -140,15 +149,15 @@ Swiss orders ship like every other new order: a quoted, prepaid drop-off label o
 | Route | Account (EasyPost `ca_…`) | Service | Currency | Drop-off finder | Customs / import |
 |---|---|---|---|---|---|
 | CH → CH lab, CH lab → CH | Apollon Care AG's carrier account connected in EasyPost (Swiss Post, if EasyPost supports it for this contract; otherwise the carrier Apollon contracts) | exact EasyPost service name | CHF | the carrier's location finder | — |
-| US → CH lab, CH lab → US (optional return) | Swiss-billed import account (e.g. UPS / DHL Express import via EasyPost) | exact international service | CHF (or the account's) | carrier finder for US drop-off | procedure, payer, estimate; for the return, US import of the originals (e.g. American goods returned) |
-| DE → CH lab, CH lab → DE | Swiss-billed import account (e.g. UPS / DHL Express import via EasyPost) | exact service | CHF (or the account's) | carrier finder | procedure, payer, estimate |
-| FR → CH lab, CH lab → FR | as DE | | | | procedure, payer, estimate |
-| GB → CH lab, CH lab → GB | as DE | | | | procedure, payer, estimate |
+| US → CH lab, CH lab → US (optional return) | Swiss-billed import account (e.g. UPS / DHL Express import via EasyPost) | exact international service | CHF (or the account's) | carrier finder for US drop-off | inbound: Swiss treatment for RETURN and NO_RETURN; return: US re-entry (9801.00.10 only with its conditions evidenced, else duty) |
+| DE → CH lab, CH lab → DE | Swiss-billed import account (e.g. UPS / DHL Express import via EasyPost) | exact service | CHF (or the account's) | carrier finder | inbound: RETURN and NO_RETURN; return: EU re-import (e.g. returned goods relief, VAT on the service value) |
+| FR → CH lab, CH lab → FR | as DE | | | | as DE |
+| GB → CH lab, CH lab → GB | as DE | | | | inbound as DE; return: UK re-import (returned goods relief) |
 
 Plus: the EasyPost LIVE key (Admin → API keys) and webhook; the lab parcel presets (box sizes and weights) and lab addresses.
 
 ### Status of the five routes (draft PR, 2026-12-12)
-All five are **off** and unverified. Covered with fixtures only (fake EasyPost, fake Stripe, real database): CH → CH end to end; DE → CH and US → CH with customs forms and import charges (US: blocked until customs procedure, payer and estimate are set; optional CH → US return with import charges paid on delivery); FR/GB stay closed. The US lab is no longer used by any route; older courier orders keep theirs. Per route, still to do live with separate authorization: account rate vs carrier portal, correct checkout amount, printable label, drop-off scan, final invoice.
+All five are **off** and unverified. Covered with fixtures only (fake EasyPost, fake Stripe, real database): CH → CH end to end; DE → CH and US → CH with customs forms, separate duty/tax and brokerage lines, and both customs cases (returned vs kept: different declaration, procedure and charges); US blocked until both treatments are set and verified; the optional CH → US return refused without the 9801.00.10 conditions or with duty above the estimate; FR/GB configured for admin trials but off. Apollon as seller for DE, FR, GB and US as admin test orders (terms, Stripe session in EUR/GBP/USD, webhook, refunds). Per route, still to do live with separate authorization: account rate vs carrier portal, correct checkout amount, printable label, drop-off scan, final invoice reconciliation, and a customs clearance per case.
 
 ## What exists and will be reused
 - **Library items:** `LibraryItem` with `source: UPLOAD` and `uploadedById`; content-addressed Garage store `storeLibraryObject` (`apps/api/src/lib/libraryMediaStore.ts`).
