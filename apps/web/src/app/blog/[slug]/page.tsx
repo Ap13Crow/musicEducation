@@ -8,6 +8,7 @@ import { BlogMarkdown } from '@/components/blog/BlogMarkdown';
 import { AuthorAvatar } from '@/components/blog/AuthorAvatar';
 import { PostCard } from '@/components/blog/PostCard';
 import { ShareButton } from '@/components/blog/ShareButton';
+import { Comments } from '@/components/blog/Comments';
 
 // One post or article. Server-rendered with Open Graph / Twitter card data
 // (link previews on Facebook, WhatsApp, LinkedIn, X ...) and Article
@@ -111,6 +112,7 @@ export default async function BlogPostPage({ params }: { params: Promise<{ slug:
                 {formatBlogDate(post.publishedAt)}
                 {post.kind === 'ARTICLE' && <> · {post.readingMinutes} min read</>}
                 {post.contentUpdatedAt && <> · Updated {formatBlogDate(post.contentUpdatedAt)}</>}
+                {post.commentCount > 0 && <> · <a href="#comments" className="hover:text-primary-700">{post.commentCount} {post.commentCount === 1 ? 'comment' : 'comments'}</a></>}
               </p>
             </div>
           </div>
@@ -145,6 +147,8 @@ export default async function BlogPostPage({ params }: { params: Promise<{ slug:
             <Link href="/teachers" className="btn-primary inline-flex shrink-0 items-center gap-2"><CalendarCheck className="h-4 w-4" /> Find a teacher</Link>
           )}
         </aside>
+
+        <Comments postId={post.id} initialCount={post.commentCount} />
       </article>
 
       {related.length > 0 && (

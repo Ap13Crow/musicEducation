@@ -4,6 +4,7 @@ import Link from 'next/link';
 import { useState } from 'react';
 import { gql, useMutation, useQuery } from '@apollo/client';
 import { AlertTriangle, CheckCircle2, ExternalLink, PenLine, Trash2 } from 'lucide-react';
+import { BlogCommentsSection, CommentBansSection, COMMENT_QUEUE_COUNTS, ModerationRulesSection } from './BlogModerationAdmin';
 import { BLOG_KIND_LABELS, BLOG_POST_FIELDS, BLOG_STATUS_LABELS, formatBlogDate } from '@/lib/blog';
 
 // Admin > Blog: every post and article. Posts the content filter held wait
@@ -27,7 +28,7 @@ const FILTERS = [
   { id: '', label: 'All' },
 ];
 
-export function BlogAdminTab() {
+function BlogPostsSection() {
   const [status, setStatus] = useState('HELD');
   const [page, setPage] = useState(0);
   const { data, loading, refetch } = useQuery(POSTS, { variables: { status: status || null, limit: 25, offset: page * 25 }, fetchPolicy: 'cache-and-network' });
@@ -52,20 +53,6 @@ export function BlogAdminTab() {
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-wrap items-start justify-between gap-4">
-        <div>
-          <h2 className="text-xl font-semibold text-ink">Blog</h2>
-          <p className="mt-1 max-w-2xl text-sm text-gray-600">
-            Teachers and admins publish directly. The content filter holds posts that need a look (unknown links, insults, spam) and refuses threats and hate speech.
-            Release held posts or remove any post - the author sees your reason.
-          </p>
-        </div>
-        <div className="flex gap-2">
-          <Link href="/blog" target="_blank" className="btn-secondary inline-flex items-center gap-1.5 text-sm"><ExternalLink className="h-4 w-4" /> /blog</Link>
-          <Link href="/dashboard/blog/new" className="btn-primary inline-flex items-center gap-1.5 text-sm"><PenLine className="h-4 w-4" /> Write a post</Link>
-        </div>
-      </div>
-
       <div className="flex flex-wrap gap-2">
         {FILTERS.map((filter) => (
           <button
@@ -138,6 +125,61 @@ export function BlogAdminTab() {
           <button type="button" disabled={(page + 1) * 25 >= total} onClick={() => setPage(page + 1)} className="btn-secondary">Next</button>
         </div>
       )}
+    </div>
+  );
+}
+
+const SECTIONS = [
+  { id: 'posts', label: 'Posts' },
+  { id: 'comments', label: 'Comments' },
+  { id: 'rules', label: 'Filter rules' },
+  { id: 'blocked', label: 'Blocked people' },
+] as const;
+
+export function BlogAdminTab() {
+  const [section, setSection] = useState<(typeof SECTIONS)[number]['id']>('posts');
+  const { data: heldPosts, refetch: refetchPosts } = useQuery(HELD_COUNT, { fetchPolicy: 'cache-and-network' });
+  const { data: commentCounts, refetch: refetchComments } = useQuery(COMMENT_QUEUE_COUNTS, { fetchPolicy: 'cache-and-network' });
+  const waiting: Record<string, number> = {
+    posts: heldPosts?.adminBlogPosts?.totalCount ?? 0,
+    comments: (commentCounts?.held?.totalCount ?? 0) + (commentCounts?.reported?.totalCount ?? 0),
+  };
+  return (
+    <div className="space-y-6">
+      <div className="flex flex-wrap items-start justify-between gap-4">
+        <div>
+          <h2 className="text-xl font-semibold text-ink">Blog</h2>
+          <p className="mt-1 max-w-2xl text-sm text-gray-600">
+            Teachers and admins publish directly. The content filter holds posts that need a look (unknown links, insults, spam) and refuses threats and hate speech.
+            Students comment and reply; 3 reports hide a comment until you decide. Release or remove posts and comments - the writer sees your reason.
+          </p>
+        </div>
+        <div className="flex gap-2">
+          <Link href="/blog" target="_blank" className="btn-secondary inline-flex items-center gap-1.5 text-sm"><ExternalLink className="h-4 w-4" /> /blog</Link>
+          <Link href="/dashboard/blog/new" className="btn-primary inline-flex items-center gap-1.5 text-sm"><PenLine className="h-4 w-4" /> Write a post</Link>
+        </div>
+      </div>
+
+
+      <div className="flex flex-wrap gap-1 border-b border-gray-200" role="tablist" aria-label="Blog moderation">
+        {SECTIONS.map((item) => (
+          <button
+            key={item.id}
+            type="button"
+            role="tab"
+            aria-selected={section === item.id}
+            onClick={() => { setSection(item.id); void refetchPosts(); void refetchComments(); }}
+            className={`-mb-px border-b-2 px-4 py-2 text-sm font-medium ${section === item.id ? 'border-primary-600 text-primary-700' : 'border-transparent text-gray-600 hover:text-ink'}`}
+          >
+            {item.label}
+            {waiting[item.id] ? <span className="ml-1.5 rounded-full bg-amber-100 px-1.5 text-xs text-amber-900">{waiting[item.id]}</span> : null}
+          </button>
+        ))}
+      </div>
+      {section === 'posts' && <BlogPostsSection />}
+      {section === 'comments' && <BlogCommentsSection onChange={() => void refetchComments()} />}
+      {section === 'rules' && <ModerationRulesSection />}
+      {section === 'blocked' && <CommentBansSection />}
     </div>
   );
 }

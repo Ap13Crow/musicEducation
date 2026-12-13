@@ -63,7 +63,7 @@ suite('Blog (database)', () => {
     expect(await Q.blogPost(null, { slug }, ctx('admin'))).toMatchObject({ status: 'DRAFT' });
     await expect(Q.myBlogPost(null, { id: postId }, ctx('otherTeacher'))).rejects.toThrow('Post not found');
     await expect(M.publishBlogPost(null, { id: postId }, ctx('otherTeacher'))).rejects.toThrow('Post not found');
-    expect((await Q.blogPosts(null, {}, ctx(null))).totalCount).toBe(0);
+    expect((await Q.blogPosts(null, { filter: { authorId: users.teacher.id } }, ctx(null))).totalCount).toBe(0);
   });
 
   it('publishes a clean post at once, with a fixed address and a short link', async () => {
@@ -72,7 +72,7 @@ suite('Blog (database)', () => {
     expect(result.post.publishedAt).toBeTruthy();
     expect(result.post.url).toMatch(/\/blog\/practising-with-a-metronome$/);
     expect(result.post.shareUrl).toMatch(/\/b\/[0-9a-f]{8}$/);
-    const list = await Q.blogPosts(null, {}, ctx(null));
+    const list = await Q.blogPosts(null, { filter: { authorId: users.teacher.id } }, ctx(null));
     expect(list.totalCount).toBe(1);
     const shown = list.nodes[0];
     expect(shown.author).toEqual({ id: users.teacher.id, displayName: 'Helene Bruneau', imageUrl: null, isTeacher: true, teacherProfileId: expect.any(String), headline: 'Piano and violin teacher' });
@@ -81,8 +81,8 @@ suite('Blog (database)', () => {
     expect(await Q.blogPostByShortId(null, { shortId: result.post.shortId }, ctx(null))).toMatchObject({ slug });
     expect(await Q.blogAuthor(null, { id: users.teacher.id }, ctx(null))).toMatchObject({ displayName: 'Helene Bruneau' });
     expect(await Q.blogAuthor(null, { id: users.student.id }, ctx(null))).toBeNull();
-    expect((await Q.blogPosts(null, { filter: { tag: 'Metronome' } }, ctx(null))).totalCount).toBe(1);
-    expect((await Q.blogPosts(null, { filter: { category: 'THEORY' } }, ctx(null))).totalCount).toBe(0);
+    expect((await Q.blogPosts(null, { filter: { tag: 'Metronome', authorId: users.teacher.id } }, ctx(null))).totalCount).toBe(1);
+    expect((await Q.blogPosts(null, { filter: { category: 'THEORY', authorId: users.teacher.id } }, ctx(null))).totalCount).toBe(0);
     const decisions = await (prisma as any).moderationDecision.findMany({ where: { targetId: postId } });
     expect(decisions.map((d: any) => d.outcome)).toEqual(['ALLOW']);
   });
@@ -100,7 +100,7 @@ suite('Blog (database)', () => {
     expect(result.messages).toEqual(['Links to other websites are checked by an admin first. (my-teaching-site.ch)']);
     expect(result.post.heldReasons).toEqual(result.messages);
     expect(await Q.blogPost(null, { slug }, ctx(null))).toBeNull();
-    expect((await Q.blogPosts(null, {}, ctx(null))).totalCount).toBe(0);
+    expect((await Q.blogPosts(null, { filter: { authorId: users.teacher.id } }, ctx(null))).totalCount).toBe(0);
     await expect(M.releaseBlogPost(null, { id: postId }, ctx('teacher'))).rejects.toThrow('FORBIDDEN');
     expect((await Q.adminBlogPosts(null, { status: 'HELD' }, ctx('admin'))).nodes.map((p: any) => p.id)).toEqual([postId]);
 

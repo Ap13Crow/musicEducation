@@ -57,3 +57,47 @@ test('students read the blog but cannot write', async ({ page, context }) => {
   await page.goto('/blog');
   await expect(page.getByTestId('blog-write')).toHaveCount(0);
 });
+
+test('admins see held and reported comments, release them and add filter rules', async ({ page, context }) => {
+  await signInAs(context, { roles: ['ADMIN'] });
+  const sent: any[] = [];
+  const held = {
+    id: 'c1', postId: 'post-1', parentId: null, body: 'Cheap lessons at https://cheap.example', status: 'HELD', createdAt: '2026-12-13T10:00:00.000Z', editedAt: null,
+    heldReasons: ['Links to other websites are checked by an admin first. (cheap.example)'], removedReason: null, reportCount: 3,
+    author: { id: 'u9', displayName: 'Dan' }, post: { id: 'post-1', title: 'Metronome practice', slug: 'metronome-practice' },
+    reports: [{ reason: 'SPAM', createdAt: '2026-12-13T10:01:00.000Z' }, { reason: 'SPAM', createdAt: '2026-12-13T10:02:00.000Z' }, { reason: 'HATE', createdAt: '2026-12-13T10:03:00.000Z' }],
+  };
+  await page.route('**/graphql', async (route) => {
+    const body = route.request().postDataJSON();
+    sent.push(body);
+    const op = body?.operationName;
+    const data: Record<string, unknown> | null =
+      op === 'AdminBlogHeldCount' ? { adminBlogPosts: { totalCount: 0 } }
+        : op === 'AdminBlogPosts' ? { adminBlogPosts: { totalCount: 0, nodes: [] } }
+          : op === 'AdminBlogCommentCounts' ? { held: { totalCount: 1 }, reported: { totalCount: 0 } }
+            : op === 'AdminBlogComments' ? { adminBlogComments: { totalCount: 1, nodes: [held] } }
+              : op === 'ReleaseBlogComment' ? { releaseBlogComment: { id: 'c1', status: 'VISIBLE' } }
+                : op === 'AdminModerationRules' ? { adminModerationRules: [] }
+                  : op === 'SaveModerationRule' ? { saveModerationRule: { id: 'r1' } }
+                    : null;
+    if (data) await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ data }) });
+    else await route.continue();
+  });
+
+  await page.goto('/admin?tab=blog');
+  await page.getByRole('tab', { name: /Comments/ }).click();
+  const item = page.getByTestId('admin-blog-comment');
+  await expect(item).toContainText('Cheap lessons at https://cheap.example');
+  await expect(item).toContainText('Reported: 2× spam, 1× hate');
+  await expect(item.getByRole('link', { name: 'Metronome practice' })).toHaveAttribute('href', '/blog/metronome-practice#comment-c1');
+  await item.getByRole('button', { name: 'Release' }).click();
+  await expect(page.getByRole('status')).toContainText('Released');
+  expect(sent.some((body) => body?.operationName === 'ReleaseBlogComment' && body.variables.id === 'c1')).toBe(true);
+
+  await page.getByRole('tab', { name: 'Filter rules' }).click();
+  await page.getByLabel('Pattern').fill('cheap lessons');
+  await page.getByRole('button', { name: 'Add' }).click();
+  await expect(page.getByRole('status')).toContainText('Rule added');
+  const saved = sent.find((body) => body?.operationName === 'SaveModerationRule');
+  expect(saved.variables.input).toMatchObject({ kind: 'TEXT', pattern: 'cheap lessons', action: 'HOLD', category: 'SPAM' });
+});

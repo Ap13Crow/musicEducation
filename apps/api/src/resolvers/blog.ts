@@ -7,6 +7,7 @@ import {
 import { filterMessages, runContentFilter, type AdminRule, type FilterResult } from '../lib/contentFilter.js';
 import { isOwnedUploadUrl, storageConfigured } from '../lib/storage.js';
 import { libraryShareUrl } from '../lib/libraryLinks.js';
+import { BLOG_MAIL_USER_SELECT, queueRemovalMail } from '../lib/blogMail.js';
 import type { GraphQLContext } from '../types.js';
 
 // Blog (docs/plans/blog.md): posts and articles by teachers and admins.
@@ -21,8 +22,8 @@ import type { GraphQLContext } from '../types.js';
 type Prisma = GraphQLContext['prisma'];
 type Viewer = { id: string; role: string } | null;
 
-const appUrl = () => (process.env.FRONTEND_URL ?? 'https://mymusic.coach').replace(/\/$/, '');
-const ownDomains = () => {
+export const appUrl = () => (process.env.FRONTEND_URL ?? 'https://mymusic.coach').replace(/\/$/, '');
+export const ownDomains = () => {
   const host = (() => {
     try {
       return new URL(appUrl()).hostname;
@@ -33,7 +34,7 @@ const ownDomains = () => {
   return [...new Set([host, 'mymusic.coach'])];
 };
 
-const AUTHOR_SELECT = {
+export const AUTHOR_SELECT = {
   id: true,
   role: true,
   status: true,
@@ -42,7 +43,10 @@ const AUTHOR_SELECT = {
   teacherProfile: { select: { id: true, isPublic: true, publicImageUrl: true, instruments: true } },
 } as const;
 
-const POST_INCLUDE = { author: { select: AUTHOR_SELECT } } as const;
+const POST_INCLUDE = {
+  author: { select: AUTHOR_SELECT },
+  _count: { select: { comments: { where: { status: 'VISIBLE' } } } },
+} as const;
 
 const badInput = (message: string): never => {
   throw new GraphQLError(message, { extensions: { code: 'BAD_USER_INPUT' } });
@@ -96,6 +100,7 @@ export function presentPost(post: any, viewer: Viewer) {
     language: post.language,
     status: post.status,
     readingMinutes: post.readingMinutes,
+    commentCount: post._count?.comments ?? 0,
     publishedAt: post.publishedAt,
     contentUpdatedAt: post.contentUpdatedAt,
     createdAt: post.createdAt,
@@ -110,7 +115,7 @@ export function presentPost(post: any, viewer: Viewer) {
 }
 
 // What anyone may see: published posts by active authors.
-const PUBLIC_WHERE = { status: 'PUBLISHED', author: { status: 'ACTIVE' } } as const;
+export const PUBLIC_WHERE = { status: 'PUBLISHED', author: { status: 'ACTIVE' } } as const;
 
 function canSee(post: any, viewer: Viewer): boolean {
   if (post.status === 'PUBLISHED' && post.author?.status === 'ACTIVE') return true;
@@ -394,6 +399,10 @@ export const blogResolvers = {
         await tx.moderationDecision.create({
           data: { targetType: 'BLOG_POST', targetId: post.id, outcome: 'REMOVE', stage: 'ADMIN', reasons: [{ code: 'ADMIN', outcome: 'BLOCK', message: text }], actorId: user!.id },
         });
+        const author = await tx.user.findUnique({ where: { id: post.authorId }, select: BLOG_MAIL_USER_SELECT });
+        if (author && post.status !== 'DRAFT') {
+          await queueRemovalMail(tx, { author, what: 'POST', postTitle: post.title, reason: text, url: `${appUrl()}/dashboard/blog` });
+        }
         return tx.blogPost.update({
           where: { id: post.id },
           data: { status: 'REMOVED', removedAt: now, removedById: user!.id, removedReason: text },
