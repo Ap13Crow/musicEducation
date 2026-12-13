@@ -188,6 +188,7 @@ model User {
   checkoutOrders     CheckoutOrder[]
   digitisationOrders DigitisationOrder[]
   supportTickets     SupportTicket[]
+  blogPosts          BlogPost[]
   bookingCarts       BookingCart[]
   assessments        Assessment[]
   feedPosts          FeedPost[]
@@ -2356,4 +2357,98 @@ model TicketEvent {
   ticket    SupportTicket @relation(fields: [ticketId], references: [id], onDelete: Restrict)
 
   @@index([ticketId, createdAt])
+}
+
+// Blog (docs/plans/blog.md; deploy/database/identity/069-blog.sql): posts
+// (short) and articles (long) by teachers and admins. Published directly -
+// the content filter (apps/api/src/lib/contentFilter.ts) checks every
+// publish; admins can remove. Status: DRAFT, PUBLISHED, HELD, REMOVED,
+// DELETED.
+model BlogPost {
+  id               String         @id @default(cuid())
+  // POST or ARTICLE
+  kind             String
+  // Fixed once first published, so shared links keep working.
+  slug             String         @unique
+  // Short share link /b/<shortId>.
+  shortId          String         @unique @default(dbgenerated("substr(md5(random()::text || clock_timestamp()::text), 1, 8)"))
+  authorId         String
+  title            String
+  summary          String?
+  body             String
+  coverImageUrl    String?
+  coverImageAlt    String?
+  category         String
+  tags             String[]       @default([])
+  language         String         @default("en")
+  status           String         @default("DRAFT")
+  readingMinutes   Int            @default(1)
+  version          Int            @default(1)
+  // Why the filter held the post (shown to the author and admins).
+  heldReasons      String[]       @default([])
+  publishedAt      DateTime?
+  // Last change to the public text after the first publish ("Updated on").
+  contentUpdatedAt DateTime?
+  removedAt        DateTime?
+  removedById      String?
+  removedReason    String?
+  createdAt        DateTime       @default(now())
+  updatedAt        DateTime       @default(now()) @updatedAt
+  author           User           @relation(fields: [authorId], references: [id], onDelete: Restrict)
+  revisions        BlogRevision[]
+
+  @@index([status, publishedAt])
+  @@index([authorId, status])
+}
+
+// Every saved version of a post. Append-only (database trigger).
+model BlogRevision {
+  id            String   @id @default(cuid())
+  postId        String
+  version       Int
+  editorId      String?
+  title         String
+  summary       String?
+  body          String
+  coverImageUrl String?
+  category      String
+  tags          String[] @default([])
+  createdAt     DateTime @default(now())
+  post          BlogPost @relation(fields: [postId], references: [id], onDelete: Restrict)
+
+  @@unique([postId, version])
+}
+
+// Every content-filter or admin decision (targetType BLOG_POST, later
+// BLOG_COMMENT). outcome: ALLOW, HOLD, BLOCK (filter), RELEASE, REMOVE
+// (admin). stage: REGEX, PYTHON, ADMIN. Append-only (database trigger).
+model ModerationDecision {
+  id         String   @id @default(cuid())
+  targetType String
+  targetId   String
+  outcome    String
+  stage      String
+  // [{ code, message, detail? }]
+  reasons    Json     @default("[]")
+  actorId    String?
+  createdAt  DateTime @default(now())
+
+  @@index([targetType, targetId, createdAt], map: "ModerationDecision_target_idx")
+}
+
+// Admin-defined filter rules on top of the built-in ones. kind TEXT: a
+// regular expression on the normalised text; DOMAIN: a link domain
+// (subdomains included). action: HOLD, BLOCK, or ALLOW (DOMAIN only: adds
+// the domain to the allowlist).
+model ModerationRule {
+  id          String   @id @default(cuid())
+  kind        String
+  pattern     String
+  action      String
+  category    String
+  note        String?
+  enabled     Boolean  @default(true)
+  createdById String?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @default(now()) @updatedAt
 }

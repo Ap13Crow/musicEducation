@@ -56,6 +56,8 @@ enum UploadPurpose {
   POLICY_DOCUMENT
   # Signed-in: a photo or PDF for a support ticket message.
   SUPPORT_ATTACHMENT
+  # TEACHER/ADMIN: an image in a blog post or article (cover or inline).
+  BLOG_IMAGE
 }
 
 type UploadTarget {
@@ -3177,6 +3179,118 @@ input SupportSettingsInput {
   cannedReplies: [SupportCannedReplyInput!]!
 }
 
+# --- Blog (docs/plans/blog.md) ---------------------------------------------
+# Posts (short) and articles (long) by teachers and admins, published
+# directly; the content filter checks every publish, admins can remove.
+
+enum BlogKind {
+  POST
+  ARTICLE
+}
+
+enum BlogStatus {
+  DRAFT
+  PUBLISHED
+  # Held by the content filter until an admin releases it or the author edits.
+  HELD
+  # Taken down by an admin.
+  REMOVED
+  # Deleted by its author.
+  DELETED
+}
+
+type BlogCategoryInfo {
+  id: String!
+  label: String!
+}
+
+type BlogAuthor {
+  # The author's user id (/blog/author/<id>).
+  id: ID!
+  displayName: String!
+  imageUrl: String
+  isTeacher: Boolean!
+  # Public teacher profile (/teachers/<id>), when the author has one.
+  teacherProfileId: ID
+  # e.g. "Piano and violin teacher" (from the teacher profile).
+  headline: String
+}
+
+type BlogPost {
+  id: ID!
+  kind: BlogKind!
+  slug: String!
+  shortId: String!
+  title: String!
+  summary: String
+  # The summary, or the first sentences of the text.
+  excerpt: String!
+  body: String!
+  coverImageUrl: String
+  coverImageAlt: String
+  category: String!
+  categoryLabel: String!
+  tags: [String!]!
+  language: String!
+  status: BlogStatus!
+  readingMinutes: Int!
+  publishedAt: DateTime
+  # The last change to the text after the first publish ("Updated on").
+  contentUpdatedAt: DateTime
+  createdAt: DateTime!
+  updatedAt: DateTime!
+  # https://mymusic.coach/blog/<slug>
+  url: String!
+  # https://mymusic.coach/b/<shortId>
+  shareUrl: String!
+  author: BlogAuthor!
+  # The viewer wrote it (and may edit it).
+  isMine: Boolean!
+  # Author and admins: why the filter held it, why an admin removed it.
+  heldReasons: [String!]!
+  removedReason: String
+}
+
+type BlogPostPage {
+  nodes: [BlogPost!]!
+  totalCount: Int!
+}
+
+input BlogPostFilter {
+  kind: BlogKind
+  category: String
+  # A user id.
+  authorId: ID
+  tag: String
+}
+
+input BlogPostInput {
+  kind: BlogKind!
+  # Required for an article; a post without one takes its first words.
+  title: String
+  summary: String
+  body: String!
+  coverImageUrl: String
+  coverImageAlt: String
+  category: String!
+  tags: [String!]
+  language: String
+}
+
+type BlogSaveResult {
+  post: BlogPost
+  # SAVED (draft), PUBLISHED, HELD (waiting for an admin), BLOCKED (not
+  # saved / not published - see messages).
+  outcome: String!
+  messages: [String!]!
+}
+
+# One public page for sitemap.xml.
+type SitemapEntry {
+  path: String!
+  lastModified: DateTime
+}
+
 type Query {
   # Auth
   me: User
@@ -3343,6 +3457,23 @@ type Query {
   # The viewer's private recordings: their own uploads and the recordings
   # of their digitisation orders; orderNumber narrows to one order.
   myPrivateLibraryItems(page: Int, limit: Int, orderNumber: String): LibraryItemConnection!
+
+  # Blog
+  blogCategories: [BlogCategoryInfo!]!
+  # Published posts and articles, newest first.
+  blogPosts(filter: BlogPostFilter, limit: Int, offset: Int): BlogPostPage!
+  # Published - or, for its author and admins, any status.
+  blogPost(slug: String!): BlogPost
+  blogPostByShortId(shortId: String!): BlogPost
+  blogAuthor(id: ID!): BlogAuthor
+  # TEACHER/ADMIN: the viewer's own posts, every status but DELETED.
+  myBlogPosts: [BlogPost!]!
+  # TEACHER/ADMIN: one of the viewer's own posts, to edit.
+  myBlogPost(id: ID!): BlogPost
+  # ADMIN: every post, optionally of one status.
+  adminBlogPosts(status: BlogStatus, limit: Int, offset: Int): BlogPostPage!
+  # Public pages for sitemap.xml: courses, teachers, blog, Library items.
+  sitemapEntries: [SitemapEntry!]!
   # Public (no sign-in): the digitisation service's offer and an exact quote.
   digitisationOffer: DigitisationOffer!
   digitisationQuote(input: DigitisationQuoteInput!): DigitisationQuote!
@@ -3399,6 +3530,20 @@ type Query {
 # ── Mutations ──────────
 
 type Mutation {
+  # Blog (TEACHER/ADMIN). Without id: a new draft. A published post is
+  # checked by the content filter again before the change goes live.
+  saveBlogPost(id: ID, input: BlogPostInput!): BlogSaveResult!
+  # Runs the content filter: published, held for an admin, or blocked.
+  publishBlogPost(id: ID!): BlogSaveResult!
+  # Back to draft (off the site).
+  unpublishBlogPost(id: ID!): BlogPost!
+  # Author: delete (kept for the record, never shown again).
+  deleteBlogPost(id: ID!): Boolean!
+  # ADMIN: take a post down, with the reason the author sees.
+  removeBlogPost(id: ID!, reason: String!): BlogPost!
+  # ADMIN: publish a post the filter held.
+  releaseBlogPost(id: ID!): BlogPost!
+
   # Users
   updateProfile(input: UpdateProfileInput!): User!
   applyAsTeacher(input: ApplyAsTeacherInput): TeacherProfile!

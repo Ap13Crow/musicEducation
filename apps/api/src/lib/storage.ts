@@ -106,7 +106,8 @@ export type UploadPurpose =
   | 'COURSE_LESSON_AUDIO'
   | 'LIBRARY_RECORDING'
   | 'POLICY_DOCUMENT'
-  | 'SUPPORT_ATTACHMENT';
+  | 'SUPPORT_ATTACHMENT'
+  | 'BLOG_IMAGE';
 
 // Matches the instrument/style/level vocabulary elsewhere in the codebase:
 // keep the allowed content types narrow and purpose-specific rather than a
@@ -140,6 +141,8 @@ const PURPOSES: Record<UploadPurpose, { prefix: string; allowedContentTypes: str
   // ADMIN: a PDF version of a digitisation policy document (resolvers/
   // digitisationAdmin.ts savePolicyDraft moves it into the Library store).
   POLICY_DOCUMENT: { prefix: 'policy-documents', allowedContentTypes: ['application/pdf'] },
+  // Blog post and article images (public once the post is published).
+  BLOG_IMAGE: { prefix: 'blog-images', allowedContentTypes: ['image/png', 'image/jpeg', 'image/webp', 'image/gif'] },
   // A photo or PDF attached to a support ticket message (resolvers/
   // support.ts moves it into the Library store, served only signed).
   SUPPORT_ATTACHMENT: {
