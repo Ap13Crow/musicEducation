@@ -192,6 +192,7 @@ model User {
   blogComments       BlogComment[]
   blogCommentReports BlogCommentReport[]
   blogCommentBan     BlogCommentBan?
+  storageBonus       UserStorageBonus?
   bookingCarts       BookingCart[]
   assessments        Assessment[]
   feedPosts          FeedPost[]
@@ -1673,6 +1674,7 @@ model LibraryItem {
   @@index([year])
   @@index([uploadedById])
   @@index([visibility])
+  @@index([uploadedById, visibility])
   @@index([digitisationOrderId])
 }
 
@@ -2512,4 +2514,15 @@ model BlogCommentBan {
   createdById String
   createdAt   DateTime @default(now())
   user        User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+// Extra recording space an admin gives one person (migration 071,
+// lib/recordingStorage.ts), on top of the free space for their role.
+model UserStorageBonus {
+  userId    String   @id
+  bytes     BigInt
+  note      String?
+  setById   String
+  updatedAt DateTime @default(now()) @updatedAt
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
 }

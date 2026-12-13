@@ -2,6 +2,7 @@ import { GraphQLError } from 'graphql';
 import { requireAuth, requireRole } from '../middleware/auth.js';
 import {
   RIGHTS_GRANT,
+  canDeleteUpload,
   canUseInTeaching,
   createLibraryRecording,
   deleteLibraryRecording,
@@ -10,6 +11,8 @@ import {
 } from '../lib/libraryRecordings.js';
 import type { GraphQLContext } from '../types.js';
 import { isPrivateItem } from '../lib/libraryVisibility.js';
+import { GB, itemBytes, largestPrivateRecordings, storageAccount, storageOverview } from '../lib/recordingStorage.js';
+import { auditAdminChange } from '../lib/adminAudit.js';
 
 // Recordings uploaded by teachers and admins (lib/libraryRecordings.ts), and
 // recordings presented on platform events. Same rule as for lessons
@@ -51,8 +54,14 @@ export const libraryRecordingResolvers = {
       !isPrivateItem(item) && canUseInTeaching(user, item),
     canEditRecording: (item: { source: string; uploadedById?: string | null }, _: unknown, { user }: GraphQLContext) =>
       item.source === 'UPLOAD' && isOwnerOrAdmin(user, item),
-    // Only admins remove Library items - never the uploader.
-    canDeleteRecording: (item: { source: string }, _: unknown, { user }: GraphQLContext) => item.source === 'UPLOAD' && user?.role === 'ADMIN',
+    // The uploader while it is private; admins always.
+    canDeleteRecording: (item: { source: string; uploadedById?: string | null; visibility?: string | null; digitisationOrderId?: string | null }, _: unknown, { user }: GraphQLContext) =>
+      canDeleteUpload(user, item),
+    // Size of the recording's own files (uploader and admins only).
+    async storageBytes(item: { id: string; source: string; uploadedById?: string | null }, _: unknown, { prisma, user }: GraphQLContext) {
+      if (item.source !== 'UPLOAD' || !isOwnerOrAdmin(user, item)) return null;
+      return (await itemBytes(prisma, [item.id])).get(item.id) ?? 0;
+    },
     rightsGrant: (item: { rightsGrant?: string | null; uploadedById?: string | null }, _: unknown, { user }: GraphQLContext) =>
       isOwnerOrAdmin(user, item) ? item.rightsGrant ?? null : null,
     rightsGrantedAt: (item: { rightsGrantedAt?: Date | null; uploadedById?: string | null }, _: unknown, { user }: GraphQLContext) =>
@@ -86,9 +95,53 @@ export const libraryRecordingResolvers = {
       return teachingRecordings(prisma, user!, query, limit ?? 20);
     },
     libraryRecordingRightsGrant: () => RIGHTS_GRANT,
+    // The caller's recording space: used by private and pending uploads.
+    async myRecordingStorage(_: unknown, __: unknown, { prisma, user }: GraphQLContext) {
+      requireRole(user, 'TEACHER', 'ADMIN');
+      const account = await storageAccount(prisma, user!);
+      return {
+        usedBytes: account.usedBytes,
+        limitBytes: account.limitBytes,
+        freeBytes: account.freeBytes,
+        bonusBytes: account.bonusBytes,
+        largest: await largestPrivateRecordings(prisma, user!.id),
+      };
+    },
+    async adminRecordingStorage(_: unknown, __: unknown, { prisma, user }: GraphQLContext) {
+      requireRole(user, 'ADMIN');
+      return storageOverview(prisma);
+    },
   },
 
   Mutation: {
+    // Extra space for one teacher, in GB (0 removes it), with a note.
+    async setRecordingStorageBonus(_: unknown, { userId, gigabytes, note }: { userId: string; gigabytes: number; note?: string | null }, { prisma, user }: GraphQLContext) {
+      requireRole(user, 'ADMIN');
+      if (!Number.isFinite(gigabytes) || gigabytes < 0 || gigabytes > 10_000) {
+        throw new GraphQLError('Give the extra space in GB, between 0 and 10,000.', { extensions: { code: 'BAD_USER_INPUT' } });
+      }
+      const target = await prisma.user.findUnique({ where: { id: String(userId) }, select: { id: true } });
+      if (!target) notFound('User not found.');
+      const cleanNote = typeof note === 'string' && note.trim() ? note.trim().slice(0, 300) : null;
+      const before = await (prisma as any).userStorageBonus.findUnique({ where: { userId: target!.id } });
+      const bytes = BigInt(Math.round(gigabytes * GB));
+      if (bytes === 0n) await (prisma as any).userStorageBonus.deleteMany({ where: { userId: target!.id } });
+      else {
+        await (prisma as any).userStorageBonus.upsert({
+          where: { userId: target!.id },
+          create: { userId: target!.id, bytes, note: cleanNote, setById: user!.id },
+          update: { bytes, note: cleanNote, setById: user!.id },
+        });
+      }
+      await auditAdminChange(prisma as any, user!.id, {
+        area: 'recordings',
+        action: 'set-storage-bonus',
+        target: target!.id,
+        before: before ? { gigabytes: Number(before.bytes) / GB, note: before.note } : null,
+        after: { gigabytes, note: cleanNote },
+      });
+      return (await storageOverview(prisma)).find((row) => row.userId === target!.id) ?? null;
+    },
     async createLibraryRecording(_: unknown, { input }: any, { prisma, user }: GraphQLContext) {
       requireRole(user, 'TEACHER', 'ADMIN');
       return createLibraryRecording(prisma, user!, input);
@@ -98,7 +151,7 @@ export const libraryRecordingResolvers = {
       return updateLibraryRecording(prisma, user!, id, input);
     },
     async deleteLibraryRecording(_: unknown, { id }: { id: string }, { prisma, user }: GraphQLContext) {
-      requireRole(user, 'ADMIN');
+      requireRole(user, 'TEACHER', 'ADMIN');
       return deleteLibraryRecording(prisma, user!, id);
     },
 

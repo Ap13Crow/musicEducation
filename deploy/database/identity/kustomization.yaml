@@ -75,3 +75,4 @@ configMapGenerator:
       - 068-support-recordings.sql
       - 069-blog.sql
       - 070-blog-comments.sql
+      - 071-recording-storage.sql

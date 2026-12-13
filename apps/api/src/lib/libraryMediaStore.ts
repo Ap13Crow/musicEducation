@@ -35,6 +35,14 @@ function s3(): S3Client {
 
 const bucket = () => process.env.LIBRARY_MEDIA_S3_BUCKET!;
 
+export type ObjectStore = { bucket: string; send(command: any): Promise<unknown> };
+
+// The store itself, for maintenance such as removing unused files.
+export function libraryObjectStore(): ObjectStore {
+  const store = s3();
+  return { bucket: bucket(), send: (command) => store.send(command) };
+}
+
 export function sha256Hex(bytes: Buffer): string {
   return createHash('sha256').update(bytes).digest('hex');
 }

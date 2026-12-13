@@ -2,6 +2,7 @@ import { GraphQLError } from 'graphql';
 import { requireAuth, requireRole } from '../middleware/auth.js';
 import { createUploadTarget, storageConfigured, type UploadPurpose } from '../lib/storage.js';
 import type { GraphQLContext } from '../types.js';
+import { assertStorageLeft } from '../lib/recordingStorage.js';
 
 // Any signed-in caller may request one of these for themselves. Applying to
 // become a teacher (including the public photo) is a student action, taken
@@ -33,11 +34,13 @@ export const uploadResolvers = {
     async requestUploadUrl(
       _: unknown,
       { purpose, filename, contentType }: { purpose: UploadPurpose; filename: string; contentType: string },
-      { user }: GraphQLContext,
+      { prisma, user }: GraphQLContext,
     ) {
       requireAuth(user);
       if (purpose === 'COURSE_SLIDE' || purpose === 'LIBRARY_RECORDING' || purpose === 'BLOG_IMAGE') {
         requireRole(user, 'TEACHER', 'ADMIN');
+        // A full recording space: say so now, not after a long upload.
+        if (purpose === 'LIBRARY_RECORDING' && user.role === 'TEACHER') await assertStorageLeft(prisma, user);
       } else if (purpose === 'POLICY_DOCUMENT') {
         requireRole(user, 'ADMIN');
       } else if (!SELF_SERVICE_PURPOSES.has(purpose)) {
