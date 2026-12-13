@@ -2,6 +2,7 @@
 
 import { Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
+import Link from 'next/link';
 import { gql, useQuery } from '@apollo/client';
 import { CassetteTape, Disc3, Folder, Library as LibraryIcon, Lock, PanelLeft, Package, Settings2, Star } from 'lucide-react';
 import { childFolders, folderPath, useLibraryCollections } from '@/components/library/LibraryCollections';
@@ -101,19 +102,21 @@ const GET_FOLDER_ITEMS = gql`
 `;
 
 const GET_MY_RECORDINGS = gql`
-  query MyPrivateLibraryItems($page: Int, $limit: Int) {
-    myPrivateLibraryItems(page: $page, limit: $limit) {
+  query MyPrivateLibraryItems($page: Int, $limit: Int, $orderNumber: String) {
+    myPrivateLibraryItems(page: $page, limit: $limit, orderNumber: $orderNumber) {
       nodes { ${CARD_FIELDS} }
       pageInfo { hasNextPage hasPreviousPage totalCount }
     }
   }
 `;
 
-// The signed-in user's own private recordings - e.g. the cassettes, CDs and
-// records we digitised for them. Nobody else sees these.
+// The signed-in user's own private recordings: their uploads and the
+// cassettes, CDs and records we digitised for them (each linked to its
+// order). Nobody else sees these. ?order=MMC-D-… shows one order's.
 function MyRecordingsView() {
   const [page, setPage] = useState(1);
-  const { data, loading } = useQuery(GET_MY_RECORDINGS, { variables: { page, limit: PAGE_SIZE }, fetchPolicy: 'cache-and-network' });
+  const orderNumber = useSearchParams().get('order') || null;
+  const { data, loading } = useQuery(GET_MY_RECORDINGS, { variables: { page, limit: PAGE_SIZE, orderNumber }, fetchPolicy: 'cache-and-network' });
   const items: any[] = data?.myPrivateLibraryItems?.nodes ?? [];
   return (
     <>
@@ -121,6 +124,13 @@ function MyRecordingsView() {
       <p className="mb-4 flex items-center gap-1.5 text-sm text-gray-600">
         <Lock className="h-4 w-4" /> Private - only you can see and play these recordings.
       </p>
+      {orderNumber && (
+        <p className="mb-4 flex flex-wrap items-center gap-x-4 gap-y-1 rounded-lg bg-primary-50 px-4 py-3 text-sm text-primary-900" data-testid="recordings-order-filter">
+          <span>Recordings of order <strong>{orderNumber}</strong></span>
+          <Link href={`/library/digitise/orders/${encodeURIComponent(orderNumber)}`} className="text-primary-700 underline">View order</Link>
+          <Link href="/library?view=mine" className="text-primary-700 underline">Show all my recordings</Link>
+        </p>
+      )}
       {loading && !data ? (
         <LoadingGrid />
       ) : items.length > 0 ? (

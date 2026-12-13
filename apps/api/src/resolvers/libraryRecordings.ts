@@ -70,10 +70,13 @@ export const libraryRecordingResolvers = {
   },
 
   Query: {
+    // The teacher's (or admin's) own recordings - never anybody else's, and
+    // never the private recordings of a digitisation order (those are in
+    // the customer's Library > My recordings, linked to the order).
     async myLibraryRecordings(_: unknown, __: unknown, { prisma, user }: GraphQLContext) {
       requireRole(user, 'TEACHER', 'ADMIN');
       return prisma.libraryItem.findMany({
-        where: { source: 'UPLOAD', ...(user!.role === 'ADMIN' ? {} : { uploadedById: user!.id }) } as any,
+        where: { source: 'UPLOAD', uploadedById: user!.id, digitisationOrderId: null } as any,
         orderBy: { ingestedAt: 'desc' },
         take: 500,
       });

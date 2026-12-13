@@ -14,6 +14,7 @@ import { libraryMediaStoreConfigured } from '../lib/libraryMediaStore.js';
 import { SHORT_ID_PATTERN, libraryShareUrl } from '../lib/libraryLinks.js';
 import { relinkLibraryWorksSoon } from '../lib/libraryWorkLinks.js';
 import { PUBLIC_ITEM_WHERE, canViewItem, isPrivateItem, itemMediaUrl } from '../lib/libraryVisibility.js';
+import { STATUS_LABELS } from '../lib/digitisationOrders.js';
 import type { GraphQLContext } from '../types.js';
 
 // Library - public, no-login browsing of the persisted LibraryItem catalogue
@@ -64,6 +65,15 @@ export const libraryResolvers = {
   LibraryItem: {
     shareUrl: (item: { shortId: string }) => libraryShareUrl(item.shortId),
     visibility: (item: { visibility?: string | null }) => item.visibility ?? 'PUBLIC',
+    // The order a digitised recording was made for - its owner and admins
+    // only, so the order number never shows to anyone else.
+    async fromOrder(item: { digitisationOrderId?: string | null; uploadedById?: string | null }, _: unknown, { prisma, user }: GraphQLContext) {
+      if (!item.digitisationOrderId || !user) return null;
+      if (user.role !== 'ADMIN' && item.uploadedById !== user.id) return null;
+      const order = await prisma.digitisationOrder.findUnique({ where: { id: item.digitisationOrderId }, select: { number: true, status: true, userId: true } });
+      if (!order || (user.role !== 'ADMIN' && order.userId !== user.id)) return null;
+      return { number: order.number, statusLabel: (STATUS_LABELS as Record<string, string>)[order.status] ?? order.status };
+    },
     // True for the viewer who owns a non-public item (e.g. their digitised
     // records); public items are nobody's to manage here.
     isMine: (item: { uploadedById?: string | null }, _: unknown, { user }: GraphQLContext) =>
@@ -164,12 +174,22 @@ export const libraryResolvers = {
 
     // The viewer's own non-public items (e.g. their digitised records),
     // newest first - the "My recordings" view of /library.
-    async myPrivateLibraryItems(_: unknown, { page = 1, limit = 24 }: any, { prisma, user }: GraphQLContext) {
+    async myPrivateLibraryItems(_: unknown, { page = 1, limit = 24, orderNumber }: any, { prisma, user }: GraphQLContext) {
       requireAuth(user);
       const take = Math.min(Math.max(Math.trunc(limit) || 24, 1), 100);
       const safePage = Math.max(Math.trunc(page) || 1, 1);
       const skip = (safePage - 1) * take;
+      // Only the viewer's own: their uploads and the recordings of their own
+      // digitisation orders (both carry uploadedById = the viewer).
       const where = { uploadedById: user.id, hiddenAt: null, visibility: { not: 'PUBLIC' } } as any;
+      if (orderNumber) {
+        const order = await prisma.digitisationOrder.findFirst({
+          where: { number: String(orderNumber).trim().toUpperCase(), userId: user.id },
+          select: { id: true },
+        });
+        if (!order) return { nodes: [], pageInfo: { hasNextPage: false, hasPreviousPage: false, totalCount: 0 } };
+        where.digitisationOrderId = order.id;
+      }
       const [nodes, totalCount] = await Promise.all([
         prisma.libraryItem.findMany({ where, skip, take, orderBy: { ingestedAt: 'desc' } }),
         prisma.libraryItem.count({ where }),
