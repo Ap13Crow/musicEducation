@@ -99,6 +99,58 @@ Status: **plan, not built.** Today `/blog` is a placeholder with three hard-code
 - Server-side view counts and clicks on the closing call to action, with no cookies and no third-party analytics, in line with the privacy policy.
 - An admin view: views per article, readers who went on to a course, teacher or Library item, and articles that have not been updated for 12 months.
 
+## 7a. Technology
+
+Everything runs in the stack we already operate. No new service, no external CMS, no third-party scripts.
+
+| Part | Technology | Notes |
+|---|---|---|
+| Storage | **PostgreSQL** via Prisma: `BlogPost`, `BlogRevision`, `BlogReviewEvent` | Idempotent SQL in `deploy/database/identity/`. Revisions and review events are append-only, with database triggers as for `OrderEvent`. |
+| API | The existing **GraphQL API** (Express/Apollo) | Public: `blogPosts(filter, page)` and `blogPost(slug)`. Authors: `saveBlogDraft`, `submitBlogPost`. Editors: `sendBackBlogPost`, `publishBlogPost` (now or scheduled), `archiveBlogPost`. Roles come from Keycloak: ADMIN = editor, TEACHER = author. Every action goes to the admin audit log. |
+| Pages | **Next.js 15 App Router, rendered on the server** | `/blog` and `/blog/[slug]` are server components with `generateMetadata` (title, description, canonical, Open Graph), like `/library/[id]` today. Cached pages are refreshed when an article is published or updated, so readers and search engines get finished HTML that loads fast. |
+| Article text | **Markdown**, rendered on the server with **unified/remark** (`remark-parse`, `remark-gfm`, `rehype-sanitize`, `rehype-react`) | Headings, lists, quotes, tables and images. Raw HTML is never rendered, so articles cannot inject scripts. Today's `MiniMarkdown` is too small for articles. |
+| Short codes | A small remark plugin | `[[library:shortId]]`, `[[course:slug]]`, `[[teacher:id]]`, `[[event:id]]` and `[[youtube:id]]` become live cards, loaded on the server (current titles and prices). YouTube uses youtube-nocookie.com. |
+| Editor | **Markdown with a formatting toolbar and side-by-side preview** (CodeMirror 6), plus buttons that insert the short codes | Safe, light, and revisions stay readable. If teachers find Markdown too technical, a WYSIWYG editor (TipTap) that saves Markdown can replace it without changing anything else. |
+| Images | The existing **signed upload**, stored in our **Garage S3** store (content-addressed, like Library media) | Served at several sizes through Next.js `<Image>`. Alt text is required before an article can be submitted. Maximum 10 MB per image. |
+| Link previews | `opengraph-image.tsx` (Next.js `ImageResponse`) | An automatic share image with title, author and category, unless the article has its own cover. |
+| SEO | `Article` JSON-LD (author, dates, image), **`sitemap.xml` and `robots.txt` for the whole site** (neither exists today), RSS at `/blog/rss.xml` | The sitemap also lists courses, teachers, events and public Library items, which helps every page, not only the blog. |
+| Scheduling | A job in the existing **worker** scheduler | Publishes scheduled articles on time and refreshes the pages. |
+| Search | The existing **site search** (Postgres full-text) | Articles appear in the site search next to courses, teachers and Library items. |
+| E-mails | The existing **mail outbox** | An editor is told when an article is submitted, and the author when it is sent back or published. New articles go into the weekly student digest (slice 4). |
+| Measuring | Server-side counters in Postgres | One view per article per day per visitor (IP hash with daily salt, no cookie), bots excluded by user agent. Clicks on the closing call to action are counted the same way. |
+| Tests | Jest unit tests, database tests, Playwright | Unit: slugs, reading time, short codes, sanitising. Database: the draft → review → publish workflow, permissions, revisions. Playwright: blog pages, rendered for search engines. |
+
+### How it works, step by step
+
+**A teacher writes** (slice 2):
+1. Dashboard → My articles → New. They choose a category and tags, and write in the editor with a live preview.
+2. They insert a Library recording or one of their courses with a button.
+3. Every save creates a revision.
+4. "Submit for review" locks the article for the teacher. Editors get an e-mail, and the article appears in Admin → Blog → Review.
+
+**An editor reviews:**
+1. They read the article in the preview, exactly as it will look.
+2. They can edit it, which creates a revision shown as "edited by the editor".
+3. Then they either send it back with a note, which reopens it for the teacher with an e-mail, or publish it now or schedule it for a date.
+
+**Publishing:**
+- The article gets its URL and appears on `/blog`, the author's page, the teacher profile, the sitemap and RSS.
+- The page is generated on the server.
+- Later corrections go through the same flow, and the article shows "Updated on …".
+
+**A reader:**
+1. They find the article through search, a shared link or the site.
+2. They read it with the embedded players and cards.
+3. They see the author box ("Book a lesson with …") and an offer that matches the topic, for example a course, the digitisation service or the Library.
+
+### Effort (rough)
+
+- Slice 1 (editor, public blog, SEO, sitemap/robots): about 3 to 4 working days.
+- Slice 2 (teacher contributions, review, e-mails, legal updates): about 2 days.
+- Slice 3 (embeds): about 1 to 2 days.
+- Slice 4 (digest and measuring): about 1 day.
+- Each slice is a separate PR with tests and screenshots.
+
 ## 8. Slices
 
 1. **Editor and public blog.**
