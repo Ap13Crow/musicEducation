@@ -96,10 +96,9 @@ suite('Recording space (database)', () => {
     expect((await storageAccount(prisma, users.teacher)).bonusBytes).toBe(0);
   });
 
-  it('lets the owner delete a private recording, never a published one or someone else’s', async () => {
-    await expect(M.deleteLibraryRecording(null, { id: items.published }, ctx('teacher'))).rejects.toThrow('Only an admin can remove a published recording');
-    await expect(M.deleteLibraryRecording(null, { id: items.other }, ctx('teacher'))).rejects.toThrow('Only the teacher who uploaded');
-    await expect(M.deleteLibraryRecording(null, { id: items.second }, ctx('teacher'))).resolves.toBe(true);
+  it('only admins delete at once (owners have 30 days: recordingRelease.db.test.ts); shared files stay', async () => {
+    await expect(M.deleteLibraryRecording(null, { id: items.second }, ctx('teacher'))).rejects.toThrow('Requires role ADMIN');
+    await expect(M.deleteLibraryRecording(null, { id: items.second }, ctx('admin'))).resolves.toBe(true);
     // File a is still used by the first recording: kept, and still counted once.
     expect(await prisma.libraryMediaObject.count({ where: { sha256: sha('a') } })).toBe(1);
     expect((await storageAccount(prisma, users.teacher)).usedBytes).toBe(3000);

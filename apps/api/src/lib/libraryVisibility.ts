@@ -22,7 +22,9 @@ export function isAdmin(viewer: Viewer): boolean {
 // Prisma where-fragment for items this viewer may see.
 export function visibleItemWhere(viewer: Viewer): Record<string, unknown> {
   if (isAdmin(viewer)) return { hiddenAt: null };
-  if (viewer?.id) return { hiddenAt: null, OR: [{ visibility: 'PUBLIC' }, { uploadedById: viewer.id }] };
+  // An owner's own non-public recording, unless they deleted it (it is in
+  // their Deleted recordings until restored - lib/recordingDeletion.ts).
+  if (viewer?.id) return { hiddenAt: null, OR: [{ visibility: 'PUBLIC' }, { uploadedById: viewer.id, deleteAfter: null, ownerRemovedAt: null }] };
   return { ...PUBLIC_ITEM_WHERE };
 }
 
@@ -31,19 +33,19 @@ export function visibleItemSql(viewer: Viewer, alias = ''): Prisma.Sql {
   const col = (name: string) => Prisma.raw(alias ? `${alias}."${name}"` : `"${name}"`);
   if (isAdmin(viewer)) return Prisma.sql`${col('hiddenAt')} IS NULL`;
   if (viewer?.id) {
-    return Prisma.sql`${col('hiddenAt')} IS NULL AND (${col('visibility')} = 'PUBLIC' OR ${col('uploadedById')} = ${viewer.id})`;
+    return Prisma.sql`${col('hiddenAt')} IS NULL AND (${col('visibility')} = 'PUBLIC' OR (${col('uploadedById')} = ${viewer.id} AND ${col('deleteAfter')} IS NULL AND ${col('ownerRemovedAt')} IS NULL))`;
   }
   return Prisma.sql`${col('hiddenAt')} IS NULL AND ${col('visibility')} = 'PUBLIC'`;
 }
 
 export function canViewItem(
   viewer: Viewer,
-  item: { hiddenAt?: Date | null; visibility?: string | null; uploadedById?: string | null } | null | undefined,
+  item: { hiddenAt?: Date | null; visibility?: string | null; uploadedById?: string | null; deleteAfter?: Date | null; ownerRemovedAt?: Date | null } | null | undefined,
 ): boolean {
   if (!item || item.hiddenAt) return false;
   if ((item.visibility ?? 'PUBLIC') === 'PUBLIC') return true;
   if (isAdmin(viewer)) return true;
-  return Boolean(viewer?.id && item.uploadedById === viewer.id);
+  return Boolean(viewer?.id && item.uploadedById === viewer.id && !item.deleteAfter && !item.ownerRemovedAt);
 }
 
 export function isPrivateItem(item: { visibility?: string | null } | null | undefined): boolean {

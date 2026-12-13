@@ -23,28 +23,31 @@ describe('who may use a recording in teaching', () => {
     expect(canUseInTeaching(teacher, otherUpload)).toBe(false);
   });
 
-  it('lets the uploader delete a private upload, and only admins a published one', async () => {
-    const privateOwn = { ...ownUpload, visibility: 'PRIVATE' };
+  it('lets only admins delete at once; owners go through the 30-day deletion', async () => {
     const publicOwn = { ...ownUpload, visibility: 'PUBLIC' };
     const prisma = {
       libraryItem: { findUnique: jest.fn(async () => publicOwn), delete: jest.fn(async () => ({})) },
       libraryItemMedia: { findMany: jest.fn(async () => []) },
       libraryAudioRestoration: { findMany: jest.fn(async () => []) },
     } as any;
-    await expect(deleteLibraryRecording(prisma, teacher, 'i1')).rejects.toThrow('Only an admin');
+    await expect(deleteLibraryRecording(prisma, teacher, 'i1')).rejects.toThrow('restore it for 30 days');
     expect(prisma.libraryItem.delete).not.toHaveBeenCalled();
     await expect(deleteLibraryRecording(prisma, admin, 'i1')).resolves.toBe(true);
-    prisma.libraryItem.findUnique.mockImplementation(async () => privateOwn);
-    await expect(deleteLibraryRecording(prisma, teacher, 'i1')).resolves.toBe(true);
-    await expect(deleteLibraryRecording(prisma, otherTeacher, 'i1')).rejects.toThrow('Only the teacher who uploaded');
+    await expect(r.Mutation.deleteLibraryRecording(null, { id: 'i1' }, { prisma, user: teacher } as any)).rejects.toThrow();
     await expect(r.Mutation.deleteLibraryRecording(null, { id: 'i1' }, { prisma, user: student } as any)).rejects.toThrow();
   });
 
-  it('never lets an owner delete a digitised record through this rule', () => {
-    expect(canDeleteUpload(teacher, { ...ownUpload, visibility: 'PRIVATE', digitisationOrderId: 'order-1' })).toBe(false);
-    expect(canDeleteUpload(admin, { ...ownUpload, visibility: 'PRIVATE', digitisationOrderId: 'order-1' })).toBe(true);
-    expect(canDeleteUpload(teacher, { ...ownUpload, visibility: 'RELEASE_PENDING' })).toBe(true);
+  it('lets the owner delete any recording of theirs - digitised records and published ones too - while it is in their account', () => {
+    expect(canDeleteUpload(teacher, ownUpload)).toBe(true);
+    expect(canDeleteUpload(student, { source: 'UPLOAD', uploadedById: 'student-1' })).toBe(true);
+    expect(canDeleteUpload(teacher, { ...ownUpload, ownerRemovedAt: new Date() })).toBe(false);
+    expect(canDeleteUpload(otherTeacher, ownUpload)).toBe(false);
+    expect(canDeleteUpload(admin, ownUpload)).toBe(false);
     expect(canDeleteUpload(teacher, open78)).toBe(false);
+  });
+
+  it('no longer counts a recording removed from its uploader\'s account as theirs', () => {
+    expect(canUseInTeaching(teacher, { ...ownUpload, ownerRemovedAt: new Date() } as any)).toBe(false);
   });
 
   it('never lets students or visitors', () => {

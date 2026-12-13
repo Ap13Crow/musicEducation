@@ -15,6 +15,8 @@ Status: decisions taken (2026-12-13) - see "Decisions" below.
 3. **When a plan ends,** the teacher downloads their private recordings as a .zip file to their computer. They have a **10-day grace period with 3 e-mail reminders**. After that, private recordings above the free 5 GB are deleted.
 4. **CHF is the baseline price.** Each user sees and pays it converted into their own currency, rounded.
 5. **Yes:** private recordings can be used in the teacher's own lessons and courses. Enrolled students play them there; they don't appear in the Library.
+6. **Deleting your own recording (2026-12-13, during step 2):** every owner can delete their recordings (teacher uploads and digitised records), **confirmed twice**, with **30 days to restore** them. After 30 days a private recording is deleted for good, its files included. A **published** recording is only removed from the owner's account; it stays in the Library (the rights grant).
+   - My choices, to confirm: a deleted private recording keeps using the space until it is gone (its files are still stored); the owner gets one e-mail with the date and a Restore link; the uploader's name is no longer shown on a published recording removed from their account.
 
 ## What exists today
 | Piece | Where | State |
@@ -62,7 +64,8 @@ This builds digitisation slice 6 once, for both digitised items and teacher uplo
   - While pending, it keeps counting towards the quota.
   - Approved means PUBLIC: it is no longer counted, Library work links are made, and it can be used in teaching under today's rules.
 - **Admins publish their own recordings directly,** with the same check but no approval step.
-- **Unpublishing** is not possible for the owner: the rights grant is permanent. Admins can hide or delete, as today.
+- **Unpublishing** is not possible for the owner: the rights grant is permanent. They can remove it from their account (decision 6); it stays in the Library. Admins can hide or delete, as today.
+- **Built (step 2):** `lib/digitisationRights.ts` (rule), `lib/recordingRelease.ts` (requests, approval, e-mails), `lib/recordingDeletion.ts` (30 days, hourly purge in the API), migration 072. Web: `components/library/RecordingActions.tsx` (publish form, two-step delete, Deleted recordings) on My recordings, the item page and Library > My recordings; Admin > Library use > Requests to publish. Rights grant version `2026-12-13.1`.
 
 ### 4. Storage plans (Stripe, monthly)
 | Plan | Extra space | Total for a teacher | Price |

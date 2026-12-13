@@ -67,7 +67,7 @@ export const libraryEngagementResolvers = {
     async recordLibraryEngagement(_: unknown, { input }: { input: any }, { prisma, user }: GraphQLContext) {
       requireAuth(user);
       const mode: EngagementMode = input.mode === 'LISTEN' ? 'LISTEN' : 'READ';
-      const item = await prisma.libraryItem.findUnique({ where: { id: input.itemId }, select: { id: true, files: true, hiddenAt: true, visibility: true, uploadedById: true } });
+      const item = await prisma.libraryItem.findUnique({ where: { id: input.itemId }, select: { id: true, files: true, hiddenAt: true, visibility: true, uploadedById: true, deleteAfter: true, ownerRemovedAt: true } });
       if (!item || !canViewItem(user, item)) throw new GraphQLError('Library item not found.', { extensions: { code: 'NOT_FOUND' } });
 
       const now = new Date();

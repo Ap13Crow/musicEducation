@@ -13,6 +13,9 @@ import type { GraphQLContext } from '../types.js';
 import { isPrivateItem } from '../lib/libraryVisibility.js';
 import { GB, itemBytes, largestPrivateRecordings, storageAccount, storageOverview } from '../lib/recordingStorage.js';
 import { auditAdminChange } from '../lib/adminAudit.js';
+import { decideRecordingRelease, requestRecordingRelease, withdrawRecordingRelease } from '../lib/recordingRelease.js';
+import { deletedRecordings, restoreRecording, scheduleRecordingDeletion } from '../lib/recordingDeletion.js';
+import { readRightsSettings, releaseLimits } from '../lib/digitisationRights.js';
 
 // Recordings uploaded by teachers and admins (lib/libraryRecordings.ts), and
 // recordings presented on platform events. Same rule as for lessons
@@ -34,13 +37,30 @@ async function loadEditableEvent(prisma: any, user: { id: string; role: string }
   return event;
 }
 
-const isOwnerOrAdmin = (user: GraphQLContext['user'], item: { uploadedById?: string | null }) =>
-  Boolean(user && (user.role === 'ADMIN' || (item.uploadedById && item.uploadedById === user.id)));
+const isOwnerOrAdmin = (user: GraphQLContext['user'], item: { uploadedById?: string | null; ownerRemovedAt?: Date | null }) =>
+  Boolean(user && (user.role === 'ADMIN' || (item.uploadedById && item.uploadedById === user.id && !item.ownerRemovedAt)));
+
+type OwnedItem = { id: string; source: string; uploadedById?: string | null; visibility?: string | null; deleteAfter?: Date | null; ownerRemovedAt?: Date | null; hiddenAt?: Date | null };
+const isOwner = (user: GraphQLContext['user'], item: OwnedItem) => Boolean(user && item.source === 'UPLOAD' && item.uploadedById === user.id && !item.ownerRemovedAt);
+
+const releaseRequestResolvers = {
+  async item(request: { itemId: string }, _: unknown, { prisma }: GraphQLContext) {
+    return prisma.libraryItem.findUnique({ where: { id: request.itemId } });
+  },
+  // Admins see who asked; the owner sees their own request.
+  async requester(request: { requesterId: string | null }, _: unknown, { prisma, user }: GraphQLContext) {
+    if (!request.requesterId || user?.role !== 'ADMIN') return null;
+    const person = await prisma.user.findUnique({ where: { id: request.requesterId }, select: { id: true, email: true, role: true, profile: { select: { displayName: true } } } });
+    return person ? { id: person.id, email: person.email, role: person.role, name: person.profile?.displayName ?? null } : null;
+  },
+  composers: (request: { composers: unknown }) => (Array.isArray(request.composers) ? request.composers : []),
+};
 
 export const libraryRecordingResolvers = {
   LibraryItem: {
-    async uploadedBy(item: { uploadedById?: string | null }, _: unknown, { prisma }: GraphQLContext) {
-      if (!item.uploadedById) return null;
+    async uploadedBy(item: { uploadedById?: string | null; ownerRemovedAt?: Date | null }, _: unknown, { prisma }: GraphQLContext) {
+      // Removed from the uploader's account: no longer shown as theirs.
+      if (!item.uploadedById || item.ownerRemovedAt) return null;
       const user = await prisma.user.findUnique({
         where: { id: item.uploadedById },
         select: { id: true, email: true, profile: { select: { displayName: true } } },
@@ -52,11 +72,21 @@ export const libraryRecordingResolvers = {
     // A private item (e.g. digitised records) never goes into a lesson or event.
     canUseInTeaching: (item: { source: string; uploadedById?: string | null; visibility?: string | null }, _: unknown, { user }: GraphQLContext) =>
       !isPrivateItem(item) && canUseInTeaching(user, item),
-    canEditRecording: (item: { source: string; uploadedById?: string | null }, _: unknown, { user }: GraphQLContext) =>
-      item.source === 'UPLOAD' && isOwnerOrAdmin(user, item),
-    // The uploader while it is private; admins always.
-    canDeleteRecording: (item: { source: string; uploadedById?: string | null; visibility?: string | null; digitisationOrderId?: string | null }, _: unknown, { user }: GraphQLContext) =>
-      canDeleteUpload(user, item),
+    canEditRecording: (item: OwnedItem, _: unknown, { user }: GraphQLContext) =>
+      item.source === 'UPLOAD' && (user?.role === 'ADMIN' || (isOwner(user, item) && !item.deleteAfter)),
+    // The owner, while it is in their account (30 days to restore).
+    canDeleteRecording: (item: OwnedItem, _: unknown, { user }: GraphQLContext) => canDeleteUpload(user, item),
+    // Owner and admins: when a deleted recording goes for good.
+    deleteAfter: (item: OwnedItem, _: unknown, { user }: GraphQLContext) =>
+      isOwnerOrAdmin(user, item) ? item.deleteAfter ?? null : null,
+    // The owner may ask to publish a private recording of theirs.
+    canRequestRelease: (item: OwnedItem, _: unknown, { user }: GraphQLContext) =>
+      isOwner(user, item) && item.visibility === 'PRIVATE' && !item.deleteAfter && !item.hiddenAt,
+    // Owner and admins: the latest request to publish it.
+    async releaseRequest(item: OwnedItem, _: unknown, { prisma, user }: GraphQLContext) {
+      if (item.source !== 'UPLOAD' || !isOwnerOrAdmin(user, item)) return null;
+      return (prisma as any).libraryReleaseRequest.findFirst({ where: { itemId: item.id }, orderBy: { createdAt: 'desc' } });
+    },
     // Size of the recording's own files (uploader and admins only).
     async storageBytes(item: { id: string; source: string; uploadedById?: string | null }, _: unknown, { prisma, user }: GraphQLContext) {
       if (item.source !== 'UPLOAD' || !isOwnerOrAdmin(user, item)) return null;
@@ -67,6 +97,8 @@ export const libraryRecordingResolvers = {
     rightsGrantedAt: (item: { rightsGrantedAt?: Date | null; uploadedById?: string | null }, _: unknown, { user }: GraphQLContext) =>
       isOwnerOrAdmin(user, item) ? item.rightsGrantedAt ?? null : null,
   },
+
+  LibraryReleaseRequest: releaseRequestResolvers,
 
   Event: {
     async recordings(event: { id: string }, _: unknown, { prisma }: GraphQLContext) {
@@ -85,7 +117,8 @@ export const libraryRecordingResolvers = {
     async myLibraryRecordings(_: unknown, __: unknown, { prisma, user }: GraphQLContext) {
       requireRole(user, 'TEACHER', 'ADMIN');
       return prisma.libraryItem.findMany({
-        where: { source: 'UPLOAD', uploadedById: user!.id, digitisationOrderId: null } as any,
+        // Deleted ones are listed separately (myDeletedRecordings).
+        where: { source: 'UPLOAD', uploadedById: user!.id, digitisationOrderId: null, deleteAfter: null, ownerRemovedAt: null } as any,
         orderBy: { ingestedAt: 'desc' },
         take: 500,
       });
@@ -95,6 +128,26 @@ export const libraryRecordingResolvers = {
       return teachingRecordings(prisma, user!, query, limit ?? 20);
     },
     libraryRecordingRightsGrant: () => RIGHTS_GRANT,
+    // Any signed-in owner (teacher uploads, digitised records): recordings
+    // they deleted, restorable until deleteAfter.
+    async myDeletedRecordings(_: unknown, __: unknown, { prisma, user }: GraphQLContext) {
+      requireAuth(user);
+      return deletedRecordings(prisma, user!);
+    },
+    // What the publish form checks as you type (the server checks again).
+    async recordingReleaseRules(_: unknown, __: unknown, { prisma }: GraphQLContext) {
+      const limits = releaseLimits(await readRightsSettings(prisma as any));
+      return { ...limits, rightsGrant: RIGHTS_GRANT };
+    },
+    async adminRecordingReleaseRequests(_: unknown, { status }: { status?: string | null }, { prisma, user }: GraphQLContext) {
+      requireRole(user, 'ADMIN');
+      const wanted = ['PENDING', 'APPROVED', 'REJECTED', 'WITHDRAWN'].includes(String(status)) ? String(status) : 'PENDING';
+      return (prisma as any).libraryReleaseRequest.findMany({
+        where: { status: wanted },
+        orderBy: { createdAt: wanted === 'PENDING' ? 'asc' : 'desc' },
+        take: 200,
+      });
+    },
     // The caller's recording space: used by private and pending uploads.
     async myRecordingStorage(_: unknown, __: unknown, { prisma, user }: GraphQLContext) {
       requireRole(user, 'TEACHER', 'ADMIN');
@@ -150,9 +203,39 @@ export const libraryRecordingResolvers = {
       requireRole(user, 'TEACHER', 'ADMIN');
       return updateLibraryRecording(prisma, user!, id, input);
     },
+    // Admins: delete at once.
     async deleteLibraryRecording(_: unknown, { id }: { id: string }, { prisma, user }: GraphQLContext) {
-      requireRole(user, 'TEACHER', 'ADMIN');
+      requireRole(user, 'ADMIN');
       return deleteLibraryRecording(prisma, user!, id);
+    },
+    // The owner (any role): deleted for good in 30 days, restorable until then.
+    async deleteMyRecording(_: unknown, { id }: { id: string }, { prisma, user }: GraphQLContext) {
+      requireAuth(user);
+      return scheduleRecordingDeletion(prisma, user!, id);
+    },
+    async restoreMyRecording(_: unknown, { id }: { id: string }, { prisma, user }: GraphQLContext) {
+      requireAuth(user);
+      return restoreRecording(prisma, user!, id);
+    },
+    async requestRecordingRelease(_: unknown, { itemId, input }: { itemId: string; input: any }, { prisma, user }: GraphQLContext) {
+      requireAuth(user);
+      return requestRecordingRelease(prisma, user!, itemId, input ?? {});
+    },
+    async withdrawRecordingRelease(_: unknown, { itemId }: { itemId: string }, { prisma, user }: GraphQLContext) {
+      requireAuth(user);
+      return withdrawRecordingRelease(prisma, user!, itemId);
+    },
+    async decideRecordingRelease(_: unknown, { id, approve, reason }: { id: string; approve: boolean; reason?: string | null }, { prisma, user }: GraphQLContext) {
+      requireRole(user, 'ADMIN');
+      const decided = await decideRecordingRelease(prisma, user!, id, approve, reason);
+      await auditAdminChange(prisma as any, user!.id, {
+        area: 'recordings',
+        action: approve ? 'approve-release' : 'reject-release',
+        target: decided.itemId,
+        before: { status: 'PENDING' },
+        after: { status: decided.status, reason: decided.reason },
+      });
+      return decided;
     },
 
     async addEventRecording(_: unknown, { eventId, itemId }: { eventId: string; itemId: string }, { prisma, user }: GraphQLContext) {

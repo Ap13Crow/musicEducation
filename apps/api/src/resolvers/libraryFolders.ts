@@ -82,7 +82,7 @@ async function itemState(prisma: GraphQLContext['prisma'], userId: string, itemI
 }
 
 async function requireVisibleItem(prisma: GraphQLContext['prisma'], itemId: string, user: Viewer) {
-  const item = await prisma.libraryItem.findUnique({ where: { id: itemId }, select: { hiddenAt: true, visibility: true, uploadedById: true } });
+  const item = await prisma.libraryItem.findUnique({ where: { id: itemId }, select: { hiddenAt: true, visibility: true, uploadedById: true, deleteAfter: true, ownerRemovedAt: true } });
   if (!canViewItem(user, item)) throw new GraphQLError('Library item not found.', { extensions: { code: 'NOT_FOUND' } });
 }
 

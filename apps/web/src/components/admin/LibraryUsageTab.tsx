@@ -1,6 +1,7 @@
 'use client';
 
 import { RecordingStorageCard } from './RecordingStorageCard';
+import { RecordingReleaseRequests } from './RecordingReleaseRequests';
 import { useState } from 'react';
 import Link from 'next/link';
 import { gql, useQuery } from '@apollo/client';
@@ -275,6 +276,7 @@ export function LibraryUsageTab() {
         </div>
       )}
 
+      <RecordingReleaseRequests />
       <RecordingStorageCard />
 
       <div className="card overflow-hidden p-0">

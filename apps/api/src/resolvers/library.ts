@@ -181,7 +181,8 @@ export const libraryResolvers = {
       const skip = (safePage - 1) * take;
       // Only the viewer's own: their uploads and the recordings of their own
       // digitisation orders (both carry uploadedById = the viewer).
-      const where = { uploadedById: user.id, hiddenAt: null, visibility: { not: 'PUBLIC' } } as any;
+      // Deleted ones are listed separately (myDeletedRecordings).
+      const where = { uploadedById: user.id, hiddenAt: null, visibility: { not: 'PUBLIC' }, deleteAfter: null, ownerRemovedAt: null } as any;
       if (orderNumber) {
         const order = await prisma.digitisationOrder.findFirst({
           where: { number: String(orderNumber).trim().toUpperCase(), userId: user.id },
@@ -227,7 +228,7 @@ export const libraryResolvers = {
       if (!SHORT_ID_PATTERN.test(shortId)) return null;
       const item = await prisma.libraryItem.findUnique({
         where: { shortId },
-        select: { id: true, shortId: true, title: true, hiddenAt: true, visibility: true, uploadedById: true },
+        select: { id: true, shortId: true, title: true, hiddenAt: true, visibility: true, uploadedById: true, deleteAfter: true, ownerRemovedAt: true },
       });
       if (!item) return null;
       if (isPrivateItem(item) && !canViewItem(user, item)) {
