@@ -35,6 +35,15 @@ async function tapCard(card: import('@playwright/test').Locator, x: number, y: n
   await card.page().mouse.click(box.x + x, box.y + y);
 }
 
+// Courses, Teachers and Events load nothing when the site is built with
+// the live API off (playwright.config.ts, CI) - there is no card to tap.
+// Those tests then skip; they run against builds with the live API on
+// (production: npx playwright test -c prod.config.ts card-click).
+async function skipWithoutLiveApi(page: Page, sent: any[], operation: string) {
+  await page.waitForLoadState('networkidle');
+  test.skip(!sent.some((body) => body?.operationName === operation), 'This build has the live API turned off.');
+}
+
 async function mockApi(page: Page, sent: any[] = []) {
   await page.route('**/graphql', async (route) => {
     const body = route.request().postDataJSON();
@@ -68,16 +77,20 @@ test('a Library card opens from its picture; its buttons keep working', async ({
 });
 
 test('a course card opens from anywhere on it', async ({ page }) => {
-  await mockApi(page);
+  const sent: any[] = [];
+  await mockApi(page, sent);
   await page.goto('/courses');
+  await skipWithoutLiveApi(page, sent, 'GetCourses');
   const card = page.getByTestId('course-card').first();
   await tapCard(card, 30, 30);
   await expect(page).toHaveURL(/\/courses\/scales-for-beginners$/);
 });
 
 test('a teacher card opens from anywhere on it', async ({ page }) => {
-  await mockApi(page);
+  const sent: any[] = [];
+  await mockApi(page, sent);
   await page.goto('/teachers');
+  await skipWithoutLiveApi(page, sent, 'GetTeachers');
   const card = page.getByTestId('teacher-card').first();
   // On the teaching bio, which used to be plain text.
   const bio = (await card.getByText('Twenty years of teaching').boundingBox())!;
@@ -88,8 +101,10 @@ test('a teacher card opens from anywhere on it', async ({ page }) => {
 
 test('a platform event card opens the ticket shop from anywhere on it', async ({ page, context }) => {
   await context.route('https://tickets.mymusic.coach/**', (route) => route.fulfill({ status: 200, contentType: 'text/html', body: '<title>Tickets</title>' }));
-  await mockApi(page);
+  const sent: any[] = [];
+  await mockApi(page, sent);
   await page.goto('/events');
+  await skipWithoutLiveApi(page, sent, 'GetEvents');
   const card = page.getByTestId('event-card').first();
   const [shop] = await Promise.all([context.waitForEvent('page'), tapCard(card, 30, 30)]);
   expect(shop.url()).toMatch(/mymusic-coach\/?$/);
@@ -97,8 +112,10 @@ test('a platform event card opens the ticket shop from anywhere on it', async ({
 });
 
 test('each card is still one link for screen readers', async ({ page }) => {
-  await mockApi(page);
+  const sent: any[] = [];
+  await mockApi(page, sent);
   await page.goto('/courses');
+  await skipWithoutLiveApi(page, sent, 'GetCourses');
   await expect(page.getByTestId('course-card').first().getByRole('link')).toHaveCount(1);
   await expect(page.getByRole('link', { name: 'Scales for beginners' })).toBeVisible();
 });
