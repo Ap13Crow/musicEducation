@@ -13,7 +13,8 @@
 
 export type FilterOutcome = 'ALLOW' | 'HOLD' | 'BLOCK';
 export type FilterReason = { code: string; outcome: Exclude<FilterOutcome, 'ALLOW'>; message: string; detail?: string };
-export type FilterResult = { outcome: FilterOutcome; stage: 'REGEX'; reasons: FilterReason[] };
+// stage: REGEX, REGEX+MODEL, or 'REGEX (stage 2 unavailable)' (lib/moderation.ts).
+export type FilterResult = { outcome: FilterOutcome; stage: string; reasons: FilterReason[] };
 
 // Admin rules from the ModerationRule table.
 export type AdminRule = { id: string; kind: 'TEXT' | 'DOMAIN' | string; pattern: string; action: 'HOLD' | 'BLOCK' | 'ALLOW' | string; category: string; enabled?: boolean };
@@ -101,6 +102,33 @@ export const BUILT_IN_RULES: BuiltInRule[] = [
       phrase('bring dich um'), phrase('ich bringe dich um'), phrase('ich bring dich um'), phrase('stirb'), phrase('verreck'), phrase('ich finde dich'),
       phrase('je vais te tuer'), phrase('va mourir'), phrase('creve'), phrase('je te tue'),
       phrase('ti ammazzo'), phrase('ti uccido'), phrase('muori'), phrase('devi morire'),
+      // Calls to hurt someone's body - the classifier scores these low.
+      String.raw`(?:break|smash|crush) (?:your|ur|his|her) (?:hands?|fingers?|legs?|arms?|neck|bones|face|skull)`,
+      String.raw`(?:dir|ihm|ihr|euch) (?:die|alle|den) (?:haende|finger|beine|arme|knochen|hals|schaedel) (?:brechen|zertruemmern|abhacken)`,
+      String.raw`(?:breche|brech) (?:dir|ihm|ihr) (?:die|alle|den) (?:haende|finger|beine|arme|knochen|hals)`,
+      String.raw`(?:te|lui|vous) (?:casser|peter|briser|ecraser) (?:les|la|le) (?:mains?|doigts?|jambes?|bras|gueule|figure|nuque|crane)`,
+      String.raw`(?:spezzarti|romperti|spaccarti|spezzargli|rompergli|spaccargli) (?:le|la|il|i) (?:mani|dita|gambe|braccia|faccia|testa|collo|ossa)`,
+    ),
+  },
+  {
+    // Veiled threats: harmless words, intimidating together. Held, because
+    // "I know where you teach - I'd love to visit!" is fine.
+    code: 'THREAT_HINT',
+    outcome: 'HOLD',
+    message: 'This reads like a threat - an admin checks it before it appears.',
+    pattern: any(
+      String.raw`i know where you (?:live|teach|work|study|sleep)`,
+      String.raw`wait (?:un)?till? i (?:find|catch|get) you`,
+      String.raw`you(?:'ll| will) (?:regret|pay for) (?:this|it)`,
+      String.raw`ich weiss,? wo du (?:wohnst|unterrichtest|arbeitest|lebst|schlaefst)`,
+      String.raw`warte (?:nur,? )?bis ich dich (?:erwische|finde|kriege|treffe)`,
+      String.raw`das wirst du (?:bereuen|buessen)`,
+      String.raw`je sais ou tu (?:habites|vis|travailles|enseignes|dors|donnes tes cours)`,
+      String.raw`attends? (?:que|qu'a ce que) je te (?:trouve|chope|retrouve|croise)`,
+      String.raw`tu vas (?:le regretter|me le payer)`,
+      String.raw`so dove (?:abiti|vivi|lavori|insegni|dormi)`,
+      String.raw`aspetta (?:che|finche) ti (?:trovi|becchi|prenda|incontri)`,
+      String.raw`(?:te la faro|la pagherai) pagare`,
     ),
   },
   {
@@ -121,9 +149,9 @@ export const BUILT_IN_RULES: BuiltInRule[] = [
     message: INSULT_MESSAGE,
     pattern: any(
       phrase('fuck you'), phrase('fuck off'), phrase('piece of shit'), phrase('son of a bitch'), 'retards?', 'cunts?', 'whores?', 'motherfuckers?',
-      phrase('fick dich'), 'hurensohn', 'wichser', 'missgeburt', 'arschloch', 'fotze',
-      phrase('va te faire foutre'), phrase('ta gueule'), 'connard', 'salope', 'encule', phrase('fils de pute'), 'pede',
-      'vaffanculo', 'stronzo', 'puttana', phrase('figlio di puttana'), 'coglione',
+      phrase('fick dich'), 'hurensohn', 'wichser', 'missgeburt', 'arschl(?:och|oecher)', 'fotze',
+      phrase('va te faire foutre'), phrase('ta gueule'), 'conn(?:ard|arde|asse|e)s?', 'salop(?:e|es|ard|ards)', 'encule', phrase('fils de pute'), 'pede',
+      'vaffanculo', 'stronz[aoie]', 'puttan[ae]', phrase('figlio di puttana'), 'coglione',
     ),
   },
   {

@@ -14,6 +14,7 @@ const ADMIN_COMMENT_FIELDS = `
   author { id displayName }
   post { id title slug }
   reports { reason createdAt }
+  checkDetails
 `;
 const COMMENTS = gql`
   query AdminBlogComments($status: String, $limit: Int, $offset: Int) {
@@ -34,6 +35,8 @@ const UNBLOCK = gql`mutation UnblockBlogCommenter($userId: ID!) { unblockBlogCom
 const RULES = gql`query AdminModerationRules { adminModerationRules { id kind pattern action category note enabled createdAt } }`;
 const SAVE_RULE = gql`mutation SaveModerationRule($id: ID, $input: ModerationRuleInput!) { saveModerationRule(id: $id, input: $input) { id } }`;
 const DELETE_RULE = gql`mutation DeleteModerationRule($id: ID!) { deleteModerationRule(id: $id) }`;
+const STATUS = gql`query AdminModerationStatus { adminModerationStatus { enabled ready model revision holdThreshold error } }`;
+const SET_THRESHOLD = gql`mutation SetModerationHoldThreshold($value: Float!) { setModerationHoldThreshold(value: $value) { enabled ready model revision holdThreshold error } }`;
 const BANS = gql`query AdminBlogCommentBans { adminBlogCommentBans { reason createdAt user { id displayName } } }`;
 
 const REPORT_LABELS: Record<string, string> = { HATE: 'hate', HARASSMENT: 'insult or harassment', SPAM: 'spam', OFF_TOPIC: 'off topic', OTHER: 'other' };
@@ -51,6 +54,65 @@ const errorText = (error: any) => error?.graphQLErrors?.[0]?.message ?? error?.m
 function NoticeLine({ notice }: { notice: Notice }) {
   if (!notice) return null;
   return <p className={`rounded-lg px-4 py-3 text-sm ${notice.ok ? 'bg-emerald-50 text-emerald-800' : 'bg-red-50 text-red-800'}`} role="status">{notice.text}</p>;
+}
+
+// What the automatic check found last time (stage, rule, score or match).
+export function CheckDetails({ lines }: { lines?: string[] }) {
+  if (!lines?.length) return null;
+  return (
+    <details className="text-xs text-gray-600" data-testid="check-details">
+      <summary className="cursor-pointer select-none">Check details</summary>
+      <ul className="mt-1 space-y-0.5 font-mono">{lines.map((line, index) => <li key={index} className="break-words">{line}</li>)}</ul>
+    </details>
+  );
+}
+
+function TextAnalysisCard() {
+  const { data, refetch } = useQuery(STATUS, { fetchPolicy: 'cache-and-network' });
+  const [save, { loading }] = useMutation(SET_THRESHOLD);
+  const [value, setValue] = useState<string>('');
+  const [notice, setNotice] = useState<Notice>(null);
+  const status = data?.adminModerationStatus;
+  const current = status?.holdThreshold ?? 0.8;
+  const state = !status ? 'Checking…' : !status.enabled ? 'Off (development)' : status.ready ? 'Running' : `Not available${status.error ? ` (${status.error})` : ''}`;
+  return (
+    <div className="card space-y-3 p-4" data-testid="text-analysis">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <p className="font-medium text-ink">Text analysis</p>
+          <p className="mt-0.5 max-w-2xl text-sm text-gray-600">
+            After the word rules, an open-source classifier on our own server scores every post and comment for hurtful language (it never sends text elsewhere) and follows links to where they really lead.
+            It can only hold a text for you - never refuse it. While it is not available, texts with links to other websites are held.
+          </p>
+        </div>
+        <span className={`rounded-full px-2.5 py-0.5 text-xs font-medium ${status?.ready ? 'bg-emerald-50 text-emerald-700' : status?.enabled ? 'bg-red-50 text-red-700' : 'bg-gray-100 text-gray-600'}`} data-testid="text-analysis-state">{state}</span>
+      </div>
+      <form
+        className="flex flex-wrap items-end gap-3"
+        onSubmit={async (event) => {
+          event.preventDefault();
+          setNotice(null);
+          try {
+            await save({ variables: { value: Number(value) } });
+            setNotice({ ok: true, text: 'Saved.' });
+            setValue('');
+            await refetch();
+          } catch (error) {
+            setNotice({ ok: false, text: errorText(error) });
+          }
+        }}
+      >
+        <label className="text-sm">
+          <span className="text-gray-600">Hold from score (now {current.toFixed(2)})</span>
+          <input type="number" min={0.5} max={0.99} step={0.05} value={value} onChange={(event) => setValue(event.target.value)} placeholder={current.toFixed(2)} className="input mt-1 w-28" aria-label="Hold threshold" />
+        </label>
+        <button type="submit" className="btn-secondary text-sm" disabled={loading || !value}>Save</button>
+        <span className="text-xs text-muted">Lower holds more (0.50 strict, 0.99 lenient). 0.80 held no harmless text in our tests.</span>
+      </form>
+      {status?.model && <p className="text-xs text-muted">Model: {status.model} ({status.revision?.slice(0, 7)})</p>}
+      <NoticeLine notice={notice} />
+    </div>
+  );
 }
 
 export function reportSummary(reports: Array<{ reason: string }>): string {
@@ -116,6 +178,7 @@ export function BlogCommentsSection({ onChange }: { onChange?: () => void }) {
               <p className="whitespace-pre-wrap break-words rounded-lg bg-gray-50 px-3 py-2 text-sm text-gray-800">{comment.body}</p>
               {comment.heldReasons.length > 0 && <p className="text-sm text-amber-900">Held: {comment.heldReasons.join(' ')}</p>}
               {comment.reports.length > 0 && <p className="text-sm text-red-800">Reported: {reportSummary(comment.reports)}</p>}
+              <CheckDetails lines={comment.checkDetails} />
               {comment.status === 'REMOVED' && <p className="text-sm text-red-800">Reason: {comment.removedReason}</p>}
               <div className="flex flex-wrap gap-2">
                 {comment.status === 'HELD' && (
@@ -191,12 +254,13 @@ export function ModerationRulesSection() {
 
   return (
     <div className="space-y-4">
+      <TextAnalysisCard />
       <p className="max-w-3xl text-sm text-gray-600">
         Extra rules on top of the built-in checks for threats, hate speech, insults, spam and unsafe links. They apply to new and changed posts and comments.
         A word rule matches whole text (use plain words or a regular expression); a domain rule matches a link&apos;s website and its subdomains.
       </p>
       <form
-        className="card grid gap-3 p-4 sm:grid-cols-[8rem_minmax(0,1fr)_8rem_9rem_auto] sm:items-end"
+        className="card grid gap-3 p-4 sm:grid-cols-[minmax(11rem,auto)_minmax(0,1fr)_minmax(11rem,auto)_8rem_auto] sm:items-end"
         onSubmit={async (event) => {
           event.preventDefault();
           const ok = await run(() => save({ variables: { input: { ...form, note: form.note || null } } }), 'Rule added.');
@@ -205,7 +269,7 @@ export function ModerationRulesSection() {
       >
         <label className="text-sm">
           <span className="text-gray-600">Type</span>
-          <select className="input mt-1 w-full" value={form.kind} onChange={(event) => setForm({ ...form, kind: event.target.value, action: event.target.value === 'TEXT' && form.action === 'ALLOW' ? 'HOLD' : form.action })}>
+          <select className="input mt-1 w-full" aria-label="Rule type" value={form.kind} onChange={(event) => setForm({ ...form, kind: event.target.value, action: event.target.value === 'TEXT' && form.action === 'ALLOW' ? 'HOLD' : form.action })}>
             <option value="TEXT">Word or phrase</option>
             <option value="DOMAIN">Website</option>
           </select>
@@ -216,7 +280,7 @@ export function ModerationRulesSection() {
         </label>
         <label className="text-sm">
           <span className="text-gray-600">Then</span>
-          <select className="input mt-1 w-full" value={form.action} onChange={(event) => setForm({ ...form, action: event.target.value })}>
+          <select className="input mt-1 w-full" aria-label="Rule action" value={form.action} onChange={(event) => setForm({ ...form, action: event.target.value })}>
             <option value="HOLD">Hold for a check</option>
             <option value="BLOCK">Refuse</option>
             {form.kind === 'DOMAIN' && <option value="ALLOW">Allow</option>}

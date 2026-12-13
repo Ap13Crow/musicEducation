@@ -1,0 +1,157 @@
+# Moderation service - stage 2 of the blog's content filter (apps/moderation,
+# docs/plans/blog.md). An open-source toxicity classifier on our own CPU,
+# plus a redirect check for links. Internal only: no route from outside,
+# only the API may call it, and it may reach only public web addresses
+# (never cluster-internal ones). Production only: in development the API
+# runs without it (MODERATION_URL unset -> regex rules only).
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: moderation
+  labels: &moderationLabels
+    app.kubernetes.io/name: moderation
+    app.kubernetes.io/component: content-moderation
+    app.kubernetes.io/part-of: mymusic-coach
+spec:
+  replicas: 1
+  revisionHistoryLimit: 3
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: moderation
+  template:
+    metadata:
+      labels: *moderationLabels
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      imagePullSecrets:
+        - name: ghcr-pull
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: moderation
+          image: mymusiccoach/moderation:dev
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: http
+              containerPort: 8000
+          env:
+            - name: MODERATION_THREADS
+              value: '2'
+            - name: OMP_NUM_THREADS
+              value: '2'
+          startupProbe:
+            httpGet:
+              path: /readyz
+              port: http
+            periodSeconds: 5
+            failureThreshold: 36
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: http
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            periodSeconds: 20
+            timeoutSeconds: 5
+          resources:
+            requests:
+              cpu: 200m
+              memory: 1536Mi
+            limits:
+              cpu: '2'
+              memory: 3Gi
+          securityContext:
+            runAsUser: 1000
+            runAsGroup: 1000
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ['ALL']
+            readOnlyRootFilesystem: true
+          volumeMounts:
+            - name: temporary
+              mountPath: /tmp
+      volumes:
+        - name: temporary
+          emptyDir:
+            sizeLimit: 512Mi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: moderation
+  labels:
+    app.kubernetes.io/name: moderation
+    app.kubernetes.io/part-of: mymusic-coach
+spec:
+  selector:
+    app.kubernetes.io/name: moderation
+  ports:
+    - name: http
+      port: 8000
+      targetPort: http
+---
+# Only the API may call the service.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: moderation-ingress
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: moderation
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: api
+      ports:
+        - protocol: TCP
+          port: 8000
+---
+# The service follows links' redirects: DNS, and web ports on public
+# addresses only - never the cluster, the node or private networks (the
+# service checks this too, at every hop).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: moderation-egress
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: moderation
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except:
+              - 10.0.0.0/8
+              - 100.64.0.0/10
+              - 127.0.0.0/8
+              - 169.254.0.0/16
+              - 172.16.0.0/12
+              - 192.168.0.0/16
+      ports:
+        - protocol: TCP
+          port: 80
+        - protocol: TCP
+          port: 443

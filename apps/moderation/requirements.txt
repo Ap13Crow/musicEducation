@@ -1,0 +1,8 @@
+# Runtime (torch is installed separately from the CPU wheel index, see Dockerfile).
+fastapi==0.115.6
+uvicorn==0.32.1
+pydantic==2.10.3
+transformers==4.46.3
+sentencepiece==0.2.0
+langdetect==1.0.9
+httpx==0.28.1

@@ -4,7 +4,8 @@ import { auditAdminChange } from '../lib/adminAudit.js';
 import {
   BLOG_CATEGORIES, BLOG_LIMITS, blogCategoryLabel, blogPostUrl, blogShortUrl, excerpt, readingMinutes, slugify, uniqueSlug, validateBlogDraft,
 } from '../lib/blog.js';
-import { filterMessages, runContentFilter, type AdminRule, type FilterResult } from '../lib/contentFilter.js';
+import { filterMessages, type AdminRule, type FilterResult } from '../lib/contentFilter.js';
+import { latestCheckDetails, moderate } from '../lib/moderation.js';
 import { isOwnedUploadUrl, storageConfigured } from '../lib/storage.js';
 import { libraryShareUrl } from '../lib/libraryLinks.js';
 import { BLOG_MAIL_USER_SELECT, queueRemovalMail } from '../lib/blogMail.js';
@@ -111,6 +112,7 @@ export function presentPost(post: any, viewer: Viewer) {
     isMine: mine,
     heldReasons: insider ? post.heldReasons ?? [] : [],
     removedReason: insider ? post.removedReason ?? null : null,
+    checkDetails: [] as string[],
   };
 }
 
@@ -236,7 +238,8 @@ export const blogResolvers = {
         (prisma as any).blogPost.findMany({ where, include: POST_INCLUDE, orderBy: { updatedAt: 'desc' }, take, skip }),
         (prisma as any).blogPost.count({ where }),
       ]);
-      return { nodes: rows.map((post: any) => presentPost(post, user)), totalCount };
+      const details = await latestCheckDetails(prisma, 'BLOG_POST', rows.map((post: any) => post.id));
+      return { nodes: rows.map((post: any) => ({ ...presentPost(post, user), checkDetails: details.get(post.id) ?? [] })), totalCount };
     },
 
     // Public pages for sitemap.xml (apps/web/src/app/sitemap.ts).
@@ -320,7 +323,7 @@ export const blogResolvers = {
       }
 
       // A live post: the change goes through the filter before it is public.
-      const result = runContentFilter(filterText(draft), await filterContext(prisma, viewer.id, post.id));
+      const result = await moderate(prisma, filterText(draft), await filterContext(prisma, viewer.id, post.id));
       const messages = filterMessages(result);
       if (result.outcome === 'BLOCK') {
         await recordDecision(prisma as any, post.id, result, viewer.id);
@@ -352,7 +355,7 @@ export const blogResolvers = {
       const post = await loadOwnPost(prisma, viewer, id);
       if (post.status === 'REMOVED') badInput('An admin removed this post - it cannot be published again.');
       if (post.status === 'PUBLISHED') return { post: presentPost(post, viewer), outcome: 'PUBLISHED', messages: [] };
-      const result = runContentFilter(filterText(post), await filterContext(prisma, viewer.id, post.id));
+      const result = await moderate(prisma, filterText(post), await filterContext(prisma, viewer.id, post.id));
       const messages = filterMessages(result);
       if (result.outcome === 'BLOCK') {
         await recordDecision(prisma as any, post.id, result, viewer.id);

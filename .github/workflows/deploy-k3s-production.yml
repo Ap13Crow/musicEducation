@@ -99,6 +99,9 @@ jobs:
           grep -Fq '035-booking-cart-entitlements.sql:' "$database_manifest"
           grep -Fq 'for migration in /schema/[0-9][0-9][0-9]-*.sql; do' "$database_manifest"
           grep -Fq 'CLASSICTIC_API_TOKEN' "$RUNNER_TEMP/deploy-overlays-prod-application.yaml"
+          # The moderation image is pinned to the git tree hash of apps/moderation.
+          grep -Eq 'image: ghcr.io/ap13crow/mymusiccoach-moderation:[0-9a-f]{40}$' "$RUNNER_TEMP/deploy-overlays-prod-application.yaml"
+          grep -Fq 'value: http://moderation:8000' "$RUNNER_TEMP/deploy-overlays-prod-application.yaml"
           if grep -Eq '^[[:space:]]*kind:[[:space:]]+Secret[[:space:]]*$' "${manifests[@]}"; then
             echo 'Rendered manifests must not contain Secret resources.' >&2
             exit 1

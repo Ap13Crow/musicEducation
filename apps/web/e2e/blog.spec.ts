@@ -66,7 +66,9 @@ test('admins see held and reported comments, release them and add filter rules',
     heldReasons: ['Links to other websites are checked by an admin first. (cheap.example)'], removedReason: null, reportCount: 3,
     author: { id: 'u9', displayName: 'Dan' }, post: { id: 'post-1', title: 'Metronome practice', slug: 'metronome-practice' },
     reports: [{ reason: 'SPAM', createdAt: '2026-12-13T10:01:00.000Z' }, { reason: 'SPAM', createdAt: '2026-12-13T10:02:00.000Z' }, { reason: 'HATE', createdAt: '2026-12-13T10:03:00.000Z' }],
+    checkDetails: ['REGEX+MODEL · LINK_UNKNOWN · cheap.example', 'REGEX+MODEL · MODEL_TOXIC · toxicity 0.91 (threshold 0.80, en)'],
   };
+  const status = { enabled: true, ready: true, model: 'textdetox/xlmr-large-toxicity-classifier-v2', revision: '38ab1b77bd3f', holdThreshold: 0.8, error: null };
   await page.route('**/graphql', async (route) => {
     const body = route.request().postDataJSON();
     sent.push(body);
@@ -79,6 +81,8 @@ test('admins see held and reported comments, release them and add filter rules',
               : op === 'ReleaseBlogComment' ? { releaseBlogComment: { id: 'c1', status: 'VISIBLE' } }
                 : op === 'AdminModerationRules' ? { adminModerationRules: [] }
                   : op === 'SaveModerationRule' ? { saveModerationRule: { id: 'r1' } }
+                    : op === 'AdminModerationStatus' ? { adminModerationStatus: status }
+                      : op === 'SetModerationHoldThreshold' ? { setModerationHoldThreshold: { ...status, holdThreshold: 0.7 } }
                     : null;
     if (data) await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ data }) });
     else await route.continue();
@@ -90,14 +94,36 @@ test('admins see held and reported comments, release them and add filter rules',
   await expect(item).toContainText('Cheap lessons at https://cheap.example');
   await expect(item).toContainText('Reported: 2× spam, 1× hate');
   await expect(item.getByRole('link', { name: 'Metronome practice' })).toHaveAttribute('href', '/blog/metronome-practice#comment-c1');
+  await item.getByText('Check details').click();
+  await expect(item.getByTestId('check-details')).toContainText('MODEL_TOXIC · toxicity 0.91');
   await item.getByRole('button', { name: 'Release' }).click();
   await expect(page.getByRole('status')).toContainText('Released');
   expect(sent.some((body) => body?.operationName === 'ReleaseBlogComment' && body.variables.id === 'c1')).toBe(true);
 
   await page.getByRole('tab', { name: 'Filter rules' }).click();
+  await expect(page.getByTestId('text-analysis-state')).toHaveText('Running');
+  await page.getByLabel('Hold threshold').fill('0.7');
+  await page.getByTestId('text-analysis').getByRole('button', { name: 'Save' }).click();
+  await expect(page.getByTestId('text-analysis')).toContainText('Saved.');
+  expect(sent.find((body) => body?.operationName === 'SetModerationHoldThreshold').variables).toEqual({ value: 0.7 });
+  // The dropdowns show their whole text (no clipped options).
+  for (const name of ['Rule type', 'Rule action']) {
+    const fits = await page.getByLabel(name).evaluate((select: HTMLSelectElement) => {
+      const probe = document.createElement('span');
+      probe.style.cssText = `position:absolute;visibility:hidden;white-space:nowrap;font:${getComputedStyle(select).font}`;
+      probe.textContent = select.options[select.selectedIndex].text;
+      document.body.appendChild(probe);
+      const style = getComputedStyle(select);
+      const room = select.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+      const needed = probe.getBoundingClientRect().width;
+      probe.remove();
+      return needed <= room;
+    });
+    expect(fits, name).toBe(true);
+  }
   await page.getByLabel('Pattern').fill('cheap lessons');
   await page.getByRole('button', { name: 'Add' }).click();
-  await expect(page.getByRole('status')).toContainText('Rule added');
+  await expect(page.getByRole('status').filter({ hasText: 'Rule added' })).toBeVisible();
   const saved = sent.find((body) => body?.operationName === 'SaveModerationRule');
   expect(saved.variables.input).toMatchObject({ kind: 'TEXT', pattern: 'cheap lessons', action: 'HOLD', category: 'SPAM' });
 });

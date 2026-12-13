@@ -7,6 +7,7 @@ on:
       - 'apps/api/**'
       - 'apps/web/**'
       - 'apps/worker/**'
+      - 'apps/moderation/**'
       - 'packages/database/**'
       - 'packages/external-events/**'
       - 'packages/bnf-gallica/**'
@@ -114,6 +115,24 @@ jobs:
             echo 'Worker runtime image exceeds the 450 MiB development ceiling.' >&2
             exit 1
           fi
+
+  moderation:
+    name: Moderation service tests (pytest)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: apps/moderation
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      # Without the model weights: the decision logic, the API and the link
+      # sandbox. The real model runs in the image's test stage.
+      - name: Install dependencies
+        run: pip install -r requirements-dev.txt
+      - name: Run pytest
+        run: python -m pytest
 
   e2e-web:
     name: Web end-to-end tests (Playwright)

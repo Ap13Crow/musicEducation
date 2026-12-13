@@ -4,7 +4,7 @@ import Link from 'next/link';
 import { useState } from 'react';
 import { gql, useMutation, useQuery } from '@apollo/client';
 import { AlertTriangle, CheckCircle2, ExternalLink, PenLine, Trash2 } from 'lucide-react';
-import { BlogCommentsSection, CommentBansSection, COMMENT_QUEUE_COUNTS, ModerationRulesSection } from './BlogModerationAdmin';
+import { BlogCommentsSection, CheckDetails, CommentBansSection, COMMENT_QUEUE_COUNTS, ModerationRulesSection } from './BlogModerationAdmin';
 import { BLOG_KIND_LABELS, BLOG_POST_FIELDS, BLOG_STATUS_LABELS, formatBlogDate } from '@/lib/blog';
 
 // Admin > Blog: every post and article. Posts the content filter held wait
@@ -13,7 +13,7 @@ import { BLOG_KIND_LABELS, BLOG_POST_FIELDS, BLOG_STATUS_LABELS, formatBlogDate 
 
 const POSTS = gql`
   query AdminBlogPosts($status: BlogStatus, $limit: Int, $offset: Int) {
-    adminBlogPosts(status: $status, limit: $limit, offset: $offset) { totalCount nodes { ${BLOG_POST_FIELDS} } }
+    adminBlogPosts(status: $status, limit: $limit, offset: $offset) { totalCount nodes { ${BLOG_POST_FIELDS} checkDetails } }
   }
 `;
 const HELD_COUNT = gql`query AdminBlogHeldCount { adminBlogPosts(status: HELD, limit: 1) { totalCount } }`;
@@ -108,6 +108,7 @@ function BlogPostsSection() {
                 <p className="flex items-start gap-2 rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-900"><AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" /> {post.heldReasons.join(' ')}</p>
               )}
               {post.status === 'REMOVED' && post.removedReason && <p className="text-sm text-red-800">Reason: {post.removedReason}</p>}
+              {(post.status === 'HELD' || post.status === 'PUBLISHED') && <CheckDetails lines={post.checkDetails} />}
               {(post.status === 'HELD' || post.status === 'DRAFT') && (
                 <details className="rounded-lg bg-gray-50 px-3 py-2 text-sm">
                   <summary className="cursor-pointer text-gray-700">Read the text</summary>
