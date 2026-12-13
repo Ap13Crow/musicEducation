@@ -123,7 +123,12 @@ export function plainText(markdown: string): string {
     .replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1')
     .replace(/\[([^\]]*)\]\([^)]*\)/g, '$1')
     .replace(/\[\[[^\]]*\]\]/g, ' ')
-    .replace(/[#>*_`~|-]+/g, ' ')
+    // List markers and rules at the start of a line; hyphens inside words
+    // and links ("helene-piano.ch") stay.
+    .replace(/^\s*(?:[-*+]|\d+\.)\s+/gm, '')
+    .replace(/^\s*(?:-{3,}|\*{3,})\s*$/gm, ' ')
+    .replace(/[#>*`~|]+/g, ' ')
+    .replace(/(^|\s)_+|_+(\s|$)/g, '$1$2')
     .replace(/\s+/g, ' ')
     .trim();
 }

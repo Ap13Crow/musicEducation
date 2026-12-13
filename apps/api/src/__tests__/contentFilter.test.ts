@@ -91,6 +91,10 @@ describe('links', () => {
     expect(run('https://bit.ly/abc').outcome).toBe('BLOCK');
   });
 
+  it('reads a hyphenated domain as one link', () => {
+    expect(extractLinks('My site: https://helene-piano.ch and helene-piano.ch/dates').map((link) => link.host)).toEqual(['helene-piano.ch', 'helene-piano.ch']);
+  });
+
   it('holds unknown domains, many links and links from new accounts', () => {
     const unknown = run('My site: https://my-teaching-site.ch');
     expect(unknown.outcome).toBe('HOLD');

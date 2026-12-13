@@ -15,6 +15,7 @@ describe('blog helpers', () => {
 
   it('reads Markdown as plain text for reading time and excerpts', () => {
     expect(plainText('# Title\n\nSome **bold** [link](https://x.y) ![alt](/a.png) [[library:abc]]')).toBe('Title Some bold link alt');
+    expect(plainText('- one\n- two-part item\n1. three\n\n---\n\nSee https://helene-piano.ch and _this_')).toBe('one two-part item three See https://helene-piano.ch and this');
     expect(readingMinutes('word '.repeat(10))).toBe(1);
     expect(readingMinutes('word '.repeat(1100))).toBe(5);
     expect(excerpt('Short text.', null)).toBe('Short text.');

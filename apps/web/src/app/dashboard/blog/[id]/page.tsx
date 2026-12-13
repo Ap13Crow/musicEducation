@@ -2,7 +2,7 @@
 
 import Link from 'next/link';
 import { useEffect, useRef, useState } from 'react';
-import { useParams, useRouter } from 'next/navigation';
+import { useParams } from 'next/navigation';
 import { gql, useMutation, useQuery } from '@apollo/client';
 import {
   ArrowLeft, Bold, Heading2, Heading3, ImagePlus, Italic, Link2, List, ListOrdered, Loader2, Quote, Upload, X,
@@ -45,11 +45,13 @@ const EMPTY: Form = { kind: 'ARTICLE', title: '', summary: '', body: '', coverIm
 
 function Editor() {
   const params = useParams<{ id: string }>();
-  const router = useRouter();
-  const isNew = params.id === 'new';
-  const [postId, setPostId] = useState<string | null>(isNew ? null : params.id);
+  // The post this editor opened with; after the first save of a new post the
+  // address bar shows its id, but the editor (and its messages) stays.
+  const [initialId] = useState(params.id);
+  const isNew = initialId === 'new';
+  const [postId, setPostId] = useState<string | null>(isNew ? null : initialId);
   const { data: context } = useQuery(CONTEXT);
-  const { data: loaded, loading } = useQuery(LOAD, { variables: { id: params.id }, skip: isNew });
+  const { data: loaded, loading } = useQuery(LOAD, { variables: { id: initialId }, skip: isNew });
   const [save, { loading: saving }] = useMutation(SAVE);
   const [publish, { loading: publishing }] = useMutation(PUBLISH);
   const [requestUpload] = useMutation(UPLOAD);
@@ -142,7 +144,7 @@ function Editor() {
       setSlug(post.slug);
       if (!postId) {
         setPostId(post.id);
-        router.replace(`/dashboard/blog/${post.id}`);
+        window.history.replaceState(null, '', `/dashboard/blog/${post.id}`);
       }
       if (andPublish && result.outcome === 'SAVED') {
         const published = (await publish({ variables: { id: post.id } })).data.publishBlogPost;

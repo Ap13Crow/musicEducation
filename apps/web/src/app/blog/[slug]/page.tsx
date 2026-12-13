@@ -97,7 +97,9 @@ export default async function BlogPostPage({ params }: { params: Promise<{ slug:
           <Link href={`/blog?category=${post.category}`} className="hover:underline">{post.categoryLabel}</Link>
           <span className="font-normal normal-case tracking-normal text-muted"> · {BLOG_KIND_LABELS[post.kind]}</span>
         </p>
-        <h1 className="mt-2 font-serif text-3xl font-bold leading-tight text-ink sm:text-4xl">{post.title}</h1>
+        {/* A post's title is its first words: kept for search engines and
+            screen readers, not shown twice. */}
+        <h1 className={post.kind === 'POST' ? 'sr-only' : 'mt-2 font-serif text-3xl font-bold leading-tight text-ink sm:text-4xl'}>{post.title}</h1>
         {post.summary && <p className="mt-4 text-lg text-gray-600">{post.summary}</p>}
 
         <div className="mt-6 flex flex-wrap items-center justify-between gap-4 border-y border-gray-100 py-4">
@@ -120,7 +122,7 @@ export default async function BlogPostPage({ params }: { params: Promise<{ slug:
           <img src={post.coverImageUrl} alt={post.coverImageAlt ?? ''} className="mt-8 h-auto w-full rounded-2xl" />
         )}
 
-        <BlogMarkdown body={post.body} className="mt-8" />
+        <BlogMarkdown body={post.body} className={post.kind === 'POST' ? 'mt-6 [&_p]:text-xl' : 'mt-8'} />
 
         {post.tags.length > 0 && (
           <ul className="mt-10 flex flex-wrap gap-2" aria-label="Tags">
