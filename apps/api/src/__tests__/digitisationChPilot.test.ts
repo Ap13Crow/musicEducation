@@ -4,6 +4,7 @@ import {
   MERCHANTS,
   checkDigitisationSession,
   apollonSharesAccount,
+  paymentNote,
   keyIsLive,
   liveCredentialFingerprint,
   merchantForNewOrder,
@@ -340,5 +341,16 @@ describe('Apollon on the shared Stripe account', () => {
     expect(checkDigitisationSession(session, order, 'APOLLON_CH', { accountId: 'acct_apollon', keyLive: true })).toEqual({ ok: true });
     expect(checkDigitisationSession(session, order, 'APOLLON_CH', { accountId: 'acct_other', keyLive: true }).ok).toBe(false);
     expect(checkDigitisationSession({ ...session, livemode: false }, order, 'APOLLON_CH', { accountId: 'acct_apollon', keyLive: true }).ok).toBe(false);
+  });
+});
+
+describe('Why Apollon Care AG is on the receipt', () => {
+  it('explains the intermediary on LLC orders paid into the shared Apollon account only', () => {
+    const shared = { STRIPE_APOLLON_CH_SHARED_ACCOUNT: 'true' } as any;
+    expect(paymentNote(MERCHANTS.LLC, shared)).toMatch(/brand of Bruneau Music & Media Group LLC.*handled for it by Apollon Care AG.*appears on your receipt/);
+    // Apollon's own pilot orders name Apollon as the seller already.
+    expect(paymentNote(MERCHANTS.APOLLON_CH, shared)).toBeNull();
+    // A separate LLC account: nothing to explain.
+    expect(paymentNote(MERCHANTS.LLC, {} as any)).toBeNull();
   });
 });

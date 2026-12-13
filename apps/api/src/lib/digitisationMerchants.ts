@@ -363,6 +363,19 @@ export function clearMerchantAccountCache() {
   verified.clear();
 }
 
+// Why the customer sees Apollon Care AG on the receipt (decided
+// 2026-12-13): mymusic.coach is a brand of the LLC, and Apollon Care AG
+// handles its payments and logistics. Shown at checkout, on the order
+// page, in the order e-mails and on Stripe's payment page whenever an
+// LLC order is paid into Apollon's (shared) Stripe account. Apollon's own
+// pilot orders name Apollon as the seller already: no note.
+export const PAYMENT_INTERMEDIARY_NOTE =
+  'mymusic.coach is a brand of Bruneau Music & Media Group LLC. Payments and shipping are handled for it by Apollon Care AG (Switzerland), which is why Apollon Care AG appears on your receipt.';
+
+export function paymentNote(merchant: Pick<Merchant, 'code'>, env: NodeJS.ProcessEnv = process.env): string | null {
+  return merchant.code === 'LLC' && apollonSharesAccount(env) ? PAYMENT_INTERMEDIARY_NOTE : null;
+}
+
 // What the order page and checkout show: the storefront, the legal seller
 // and the version of the seller's terms that applies.
 export function sellerInfo(merchant: Merchant, policies: Array<{ id: string; kind: string; version: number; title?: string | null }>, deliveryMethod: string = NEW_ORDER_DELIVERY) {
@@ -373,6 +386,7 @@ export function sellerInfo(merchant: Merchant, policies: Array<{ id: string; kin
     legalName: merchant.legalName,
     country: merchant.country,
     sellerLine: merchant.sellerLine,
+    paymentNote: paymentNote(merchant),
     deliveryMethod,
     policyKind: merchant.termsKind,
     policyId: terms?.id ?? null,

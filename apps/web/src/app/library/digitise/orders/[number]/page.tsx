@@ -20,6 +20,7 @@ const ORDER_FIELDS = `
   events { id type message createdAt }
   shipments { id direction label status statusLabel trackingCode trackingUrl labelUrl forms dropOff pickupConfirmation lastError createdAt }
   shippingError shippingAttempts
+  seller { legalName sellerLine paymentNote }
 `;
 const GET_ORDER = gql`query DigitisationOrder($number: String!) { digitisationOrder(number: $number) { ${ORDER_FIELDS} } }`;
 const RECONCILE = gql`mutation ReconcileDigitisationPayment($sessionId: String!) { reconcileDigitisationPayment(sessionId: $sessionId) { ${ORDER_FIELDS} } }`;
@@ -339,6 +340,11 @@ export default function DigitisationOrderPage() {
         <p className="mt-6">Originals afterwards: {ORIGINALS[order.originalsChoice]}</p>
         <p className="mt-8 text-sm">Please wrap each record and tape on its own, fill gaps so nothing moves, and keep this sheet on top inside the box.</p>
       </section>
+      {order.seller && (
+        <p className="mt-10 text-center text-xs text-muted print:hidden">
+          mymusic.coach - {order.seller.sellerLine}.{order.seller.paymentNote ? ` ${order.seller.paymentNote}` : ''}
+        </p>
+      )}
     </main>
   );
 }
