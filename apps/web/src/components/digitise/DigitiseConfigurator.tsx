@@ -91,6 +91,14 @@ const STEPS = [
   { icon: Lock, title: 'Listen privately', text: 'Your recordings appear in your Library, visible only to you. Download them any time.' },
 ];
 
+// One column layout for the whole page: the main column and the 22rem order
+// summary. The steps row uses the same template (three steps share the main
+// column, the fourth sits above the summary) and the same gap, and the
+// questions live inside the main column - so every block lines up at any
+// width, on the page and inside the Library tab.
+const PAGE_GRID = 'lg:grid lg:grid-cols-[minmax(0,1fr)_22rem] lg:gap-8';
+const STEPS_GRID = 'grid gap-4 sm:grid-cols-2 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_minmax(0,1fr)_22rem] lg:gap-8';
+
 const FAQ = [
   {
     q: 'Who can hear my recordings?',
@@ -216,9 +224,9 @@ export function DigitiseConfigurator({ embedded = false }: { embedded?: boolean 
     </p>
   );
   const steps = (
-    <ol className={`grid gap-4 sm:grid-cols-2 lg:grid-cols-4 ${embedded ? '' : 'mt-8'}`}>
+    <ol className={`${STEPS_GRID} ${embedded ? '' : 'mt-8'}`}>
       {STEPS.map((step, index) => (
-        <li key={step.title} className={`flex gap-3 rounded-xl border border-line p-4 ${embedded ? 'bg-white' : 'bg-surface'}`}>
+        <li key={step.title} data-testid={`digitise-step-${index + 1}`} className={`flex gap-3 rounded-xl border border-line p-4 ${embedded ? 'bg-white' : 'bg-surface'}`}>
           <step.icon className="mt-0.5 h-5 w-5 shrink-0 text-primary-600" />
           <div>
             <p className="text-sm font-semibold text-ink">{index + 1}. {step.title}</p>
@@ -264,13 +272,39 @@ export function DigitiseConfigurator({ embedded = false }: { embedded?: boolean 
     </div>
   );
 
+  const questions = (
+        <section className="pt-6" aria-labelledby="digitise-questions-title" data-testid="digitise-questions">
+          <h2 id="digitise-questions-title" className="mb-4 text-2xl font-bold text-ink">Questions</h2>
+          <div className="divide-y divide-gray-200 rounded-xl border border-gray-200 bg-white">
+            {FAQ.map((entry) => (
+              <details key={entry.q} className="group px-5 py-4">
+                <summary className="cursor-pointer list-none font-medium text-ink">{entry.q}</summary>
+                <p className="mt-2 text-sm leading-relaxed text-muted">{entry.a}</p>
+              </details>
+            ))}
+          </div>
+          <p className="mt-6 text-sm text-muted">
+            Another question? <Link href="/support/new" className="text-primary-700 underline">Ask us</Link> - we answer within one working day.
+          </p>
+          {policies.length > 0 && (
+            <nav className="mt-6 flex flex-wrap gap-x-5 gap-y-2 text-sm" aria-label="Terms and policies">
+              {policies.map((policy) => (
+                <Link key={policy.id} href={`/library/digitise/policies/${policySlug(policy.kind)}`} className="text-primary-700 hover:underline">
+                  {policy.title}
+                </Link>
+              ))}
+            </nav>
+          )}
+        </section>
+  );
+
   const body = (
       <>
         {(offerLoading || !draft) && !offer ? (
           <p className="text-gray-500">Loading prices…</p>
         ) : offer && draft ? (
-          <div className="lg:grid lg:grid-cols-[minmax(0,1fr)_22rem] lg:gap-8">
-            <div className="space-y-6">
+          <div className={PAGE_GRID}>
+            <div className="space-y-6" data-testid="digitise-main">
               {/* Country */}
               <div className="card p-5">
                 <label htmlFor="country" className="text-sm font-semibold text-ink">Where are you sending from?</label>
@@ -409,10 +443,12 @@ export function DigitiseConfigurator({ embedded = false }: { embedded?: boolean 
                   </label>
                 ))}
               </fieldset>
+
+              {questions}
             </div>
 
             {/* Summary */}
-            <aside className="mt-6 lg:mt-0">
+            <aside className="mt-6 lg:mt-0" data-testid="digitise-summary-column">
               <div className="card space-y-4 p-5 lg:sticky lg:top-20" data-testid="digitise-summary">
                 <h2 className="text-lg font-semibold text-ink">Your order</h2>
                 {!quote ? (
@@ -461,29 +497,7 @@ export function DigitiseConfigurator({ embedded = false }: { embedded?: boolean 
           </div>
         ) : null}
 
-        <div className="mt-12 max-w-3xl">
-          <h2 className="mb-4 text-2xl font-bold text-ink">Questions</h2>
-          <div className="divide-y divide-gray-200 rounded-xl border border-gray-200 bg-white">
-            {FAQ.map((entry) => (
-              <details key={entry.q} className="group px-5 py-4">
-                <summary className="cursor-pointer list-none font-medium text-ink">{entry.q}</summary>
-                <p className="mt-2 text-sm leading-relaxed text-muted">{entry.a}</p>
-              </details>
-            ))}
-          </div>
-          <p className="mt-6 text-sm text-muted">
-            Another question? <Link href="/support/new" className="text-primary-700 underline">Ask us</Link> - we answer within one working day.
-          </p>
-          {policies.length > 0 && (
-            <nav className="mt-6 flex flex-wrap gap-x-5 gap-y-2 text-sm" aria-label="Terms and policies">
-              {policies.map((policy) => (
-                <Link key={policy.id} href={`/library/digitise/policies/${policySlug(policy.kind)}`} className="text-primary-700 hover:underline">
-                  {policy.title}
-                </Link>
-              ))}
-            </nav>
-          )}
-        </div>
+        {!(offer && draft) && questions}
       </>
   );
 
