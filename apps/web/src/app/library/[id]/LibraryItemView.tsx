@@ -2,9 +2,10 @@
 
 import { useState } from 'react';
 import Link from 'next/link';
-import { useParams } from 'next/navigation';
+import { useParams, useRouter } from 'next/navigation';
 import { gql, useQuery } from '@apollo/client';
-import { ArrowLeft, ExternalLink, FileText, Lock, Pencil } from 'lucide-react';
+import { ArrowLeft, ExternalLink, FileText, Globe2, Lock, Pencil, Trash2 } from 'lucide-react';
+import { DeleteRecordingDialog, OWN_RECORDING_FIELDS, ReleaseDialog, ReleaseStatus } from '@/components/library/RecordingActions';
 import { ScoreViewer } from '@/components/library/ScoreViewer';
 import { AudioPlayer } from '@/components/library/AudioPlayer';
 import { GallicaViewer } from '@/components/library/GallicaViewer';
@@ -26,6 +27,7 @@ const GET_LIBRARY_ITEM = gql`
       scoreUrl pagesUrl embedUrl audioUrl license attribution description thumbnailUrl instruments musicStyles skillLevels
       files { label url contentType durationSeconds shareUrl restored { mild medium strong profile } }
       uploadedBy { id name } canUseInTeaching canEditRecording
+      ${OWN_RECORDING_FIELDS}
       ${SAME_WORK_FIELDS}
     }
   }
@@ -35,8 +37,11 @@ export default function LibraryItemView() {
   const isAdmin = useIsAdmin();
   const params = useParams();
   const id = params.id as string;
-  const { data, loading, error } = useQuery(GET_LIBRARY_ITEM, { variables: { id } });
+  const router = useRouter();
+  const { data, loading, error, refetch } = useQuery(GET_LIBRARY_ITEM, { variables: { id } });
   const item = data?.libraryItem;
+  const [publishing, setPublishing] = useState(false);
+  const [deleting, setDeleting] = useState(false);
   useItemStates(item ? [item.id] : []);
   const source = item ? SOURCE_LABELS[item.source] ?? SOURCE_LABELS.BNF : null;
   // Private (e.g. the visitor's own digitised records): only they and admins
@@ -152,8 +157,36 @@ export default function LibraryItemView() {
                     <Pencil className="h-4 w-4" /> Edit recording
                   </Link>
                 )}
+                {item.canRequestRelease && (
+                  <button
+                    type="button"
+                    onClick={() => setPublishing(true)}
+                    className="inline-flex min-h-[2.75rem] items-center gap-1.5 rounded-full border border-gray-200 bg-white px-3 text-sm text-gray-600 shadow-sm hover:text-primary-700"
+                  >
+                    <Globe2 className="h-4 w-4" /> Publish in the Library
+                  </button>
+                )}
+                {item.canDeleteRecording && (
+                  <button
+                    type="button"
+                    onClick={() => setDeleting(true)}
+                    className="inline-flex min-h-[2.75rem] items-center gap-1.5 rounded-full border border-gray-200 bg-white px-3 text-sm text-red-700 shadow-sm hover:bg-red-50"
+                  >
+                    <Trash2 className="h-4 w-4" /> {isPrivate ? 'Delete' : 'Remove from my account'}
+                  </button>
+                )}
                 {!isPrivate && <ShareBar itemId={item.id} shareUrl={item.shareUrl} title={item.title} />}
               </div>
+              <div className="mt-2"><ReleaseStatus item={item} onChanged={() => void refetch()} /></div>
+              {publishing && <ReleaseDialog item={item} isAdmin={isAdmin} onClose={() => setPublishing(false)} onDone={() => void refetch()} />}
+              {deleting && (
+                <DeleteRecordingDialog
+                  item={item}
+                  onClose={() => setDeleting(false)}
+                  // Back to the owner's list, where Deleted recordings shows it.
+                  onDone={() => router.push(item.fromOrder || !item.canEditRecording ? '/library?view=mine' : '/dashboard/teacher/recordings')}
+                />
+              )}
               {item.description && (
                 <details className="mt-3 max-w-3xl text-sm text-gray-700">
                   <summary className="cursor-pointer select-none font-medium text-gray-800">About this work</summary>

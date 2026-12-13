@@ -71,10 +71,12 @@ export function RecordingSpace({ storage, onDelete }: { storage: RecordingStorag
 
 // The new files' total against the space left (a file you already have
 // counts nothing on the server, so this may refuse slightly early - never late).
-export function spaceProblem(storage: RecordingStorage | undefined, visibility: RecordingVisibility, bytes: number): string | null {
-  if (visibility !== 'PRIVATE' || !storage || storage.limitBytes === null) return null;
+// Every upload needs room - one to be published too, since it stays private
+// until an admin approves it (admins have no limit).
+export function spaceProblem(storage: RecordingStorage | undefined, _visibility: RecordingVisibility, bytes: number): string | null {
+  if (!storage || storage.limitBytes === null) return null;
   const left = storage.limitBytes - storage.usedBytes;
-  if (left <= 0) return 'Your recording space is full. Delete private recordings, publish some in the Library, or publish this one instead.';
+  if (left <= 0) return 'Your recording space is full. Delete private recordings, or publish some in the Library - published recordings use no space.';
   if (bytes > left) return `These files need ${formatBytes(bytes)}, but only ${formatBytes(left)} is left. Delete private recordings, publish some, or choose fewer files.`;
   return null;
 }

@@ -20,6 +20,7 @@ import { MUTOPIA_FTP_PREFIX } from './lib/openSources.js';
 import { scheduleNightlyLibraryImports, startLibraryImport } from './lib/libraryImports.js';
 import { scheduleMembershipSettlement } from './lib/membershipRevenue.js';
 import { scheduleSupportAutomation } from './lib/supportAutomation.js';
+import { scheduleRecordingPurge } from './lib/recordingDeletion.js';
 import { WebhookSignatureError, handleEasyPostWebhook, scheduleShippingBookings } from './lib/digitisationShippingService.js';
 import { verifyAttachmentToken } from './lib/supportTickets.js';
 import { handleDigitisationMerchantWebhook } from './resolvers/digitisationOrders.js';
@@ -774,6 +775,7 @@ async function main() {
   scheduleNightlyLibraryImports(prisma);
   scheduleMembershipSettlement(prisma);
   scheduleSupportAutomation(prisma);
+  scheduleRecordingPurge(prisma);
   scheduleShippingBookings(prisma);
   // Prepaid drop-off labels of paid orders (lib/digitisationDropOff.ts).
   scheduleDropOffLabels(prisma);

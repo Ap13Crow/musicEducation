@@ -42,10 +42,21 @@ describe('who may see a Library item', () => {
 
   it('builds matching Prisma and SQL filters', () => {
     expect(visibleItemWhere(null)).toEqual({ hiddenAt: null, visibility: 'PUBLIC' });
-    expect(visibleItemWhere(owner)).toEqual({ hiddenAt: null, OR: [{ visibility: 'PUBLIC' }, { uploadedById: 'owner' }] });
+    expect(visibleItemWhere(owner)).toEqual({ hiddenAt: null, OR: [{ visibility: 'PUBLIC' }, { uploadedById: 'owner', deleteAfter: null, ownerRemovedAt: null }] });
     expect(visibleItemWhere(admin)).toEqual({ hiddenAt: null });
     expect(visibleItemSql(owner, 'i').sql).toContain('i."uploadedById" = ?');
+    expect(visibleItemSql(owner, 'i').sql).toContain('i."deleteAfter" IS NULL');
     expect(visibleItemSql(null).values).toEqual([]);
+  });
+});
+
+describe('deleted recordings', () => {
+  it('hides an owner\'s deleted private recording from them until restored; a published one stays public', () => {
+    const own = { visibility: 'PRIVATE', uploadedById: 'owner', hiddenAt: null };
+    expect(canViewItem(owner, own)).toBe(true);
+    expect(canViewItem(owner, { ...own, deleteAfter: new Date() })).toBe(false);
+    expect(canViewItem(admin, { ...own, deleteAfter: new Date() })).toBe(true);
+    expect(canViewItem(null, { visibility: 'PUBLIC', uploadedById: 'owner', ownerRemovedAt: new Date() })).toBe(true);
   });
 });
 

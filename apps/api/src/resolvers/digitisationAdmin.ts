@@ -1,4 +1,5 @@
 import { createHmac, timingSafeEqual } from 'crypto';
+import { RIGHTS_SETTINGS, readRightsSettings } from '../lib/digitisationRights.js';
 import { GraphQLError } from 'graphql';
 import { requireRole } from '../middleware/auth.js';
 import type { GraphQLContext } from '../types.js';
@@ -109,26 +110,7 @@ function presentPolicy(doc: any, names?: Map<string, string>) {
   };
 }
 
-// ── Rights settings ─────────────────────────────────────────────────────────
-const RIGHTS_SETTINGS = {
-  historicCutoffYear: { key: 'library.historicRecordingsCutoffYear', fallback: '1925' },
-  composerDeathYears: { key: 'digitisation.rights.composerDeathYears', fallback: '71' },
-  commercialCdFromYear: { key: 'digitisation.rights.commercialCdFromYear', fallback: '1982' },
-  moderationRequired: { key: 'digitisation.rights.moderationRequired', fallback: 'true' },
-} as const;
-
-async function readRightsSettings(prisma: Prisma) {
-  const keys = Object.values(RIGHTS_SETTINGS).map((entry) => entry.key);
-  const rows = await prisma.adminSetting.findMany({ where: { key: { in: keys } } });
-  const value = (name: keyof typeof RIGHTS_SETTINGS) =>
-    rows.find((row: any) => row.key === RIGHTS_SETTINGS[name].key)?.value ?? RIGHTS_SETTINGS[name].fallback;
-  return {
-    historicCutoffYear: Number(value('historicCutoffYear')),
-    composerDeathYears: Number(value('composerDeathYears')),
-    commercialCdFromYear: Number(value('commercialCdFromYear')),
-    moderationRequired: value('moderationRequired') !== 'false',
-  };
-}
+// ── Rights settings: lib/digitisationRights.ts ───────────────────────────────
 
 // ── Credentials ─────────────────────────────────────────────────────────────
 function asProvider(provider: unknown): LogisticsProvider {

@@ -10,6 +10,7 @@ import { StorageBudget, freeUnusedObjects, itemObjectHashes, storageAccount } fr
 import { isOwnedUploadUrl, localKeyFromUrl } from './storage.js';
 import { libraryShareUrl } from './libraryLinks.js';
 import { relinkLibraryWorksSoon } from './libraryWorkLinks.js';
+import { checkReleaseInput, createReleaseRequest, type ReleaseInput } from './recordingRelease.js';
 import { logger } from '../utils/logger.js';
 
 // Recordings uploaded by teachers and admins (LibrarySource UPLOAD).
@@ -33,14 +34,20 @@ import { logger } from '../utils/logger.js';
 // public domain, every teacher may (canUseInTeaching). Public recordings
 // don't take the uploader's storage space.
 
-export const RIGHTS_GRANT_VERSION = '2026-10-14.2';
+// Accepted when publishing (teacher uploads and digitised records alike).
+// 2026-12-13.1: also covers public-domain recordings, and says that the
+// owner can remove a published recording from their account while it stays
+// in the Library.
+export const RIGHTS_GRANT_VERSION = '2026-12-13.1';
 export const RIGHTS_GRANT =
-  'I confirm that I made this recording myself, or that every rights holder has authorised me to upload it, and that it does ' +
-  'not violate any existing copyright, licence or other agreement - neither in the music, nor in the performance, nor in the ' +
-  'sound recording. By uploading it I grant mymusic.coach the unlimited and unrestricted right to use this recording: worldwide, ' +
-  'without time limit, free of charge and irrevocably, in any form and in any medium - including publishing it in the public ' +
-  'Library, using it in courses and at events, editing and processing it (for example noise reduction), and passing these ' +
-  'rights on. I understand that I cannot withdraw this permission or delete the recording; only mymusic.coach can remove it.'
+  'I confirm that I made this recording myself or that every rights holder has authorised me to publish it - or that both ' +
+  'the recording and the music are in the public domain - and that publishing it does not violate any existing copyright, ' +
+  'licence or other agreement - neither in the music, nor in the performance, nor in the sound recording. By publishing it I ' +
+  'grant mymusic.coach the unlimited and unrestricted right to use this recording: worldwide, without time limit, free of ' +
+  'charge and irrevocably, in any form and in any medium - including publishing it in the public Library, using it in courses ' +
+  'and at events, editing and processing it (for example noise reduction), and passing these rights on. I understand that I ' +
+  'cannot withdraw this permission: I can remove the recording from my account, but it stays in the Library; only ' +
+  'mymusic.coach can remove it from there.'
 
 const MAX_UPLOAD_BYTES = 150 * 1024 * 1024;
 const MAX_TRACKS = 30;
@@ -82,7 +89,7 @@ export interface RecordingLabels {
 
 export type RecordingVisibility = 'PRIVATE' | 'PUBLIC';
 
-export interface CreateRecordingInput extends RecordingLabels {
+export interface CreateRecordingInput extends RecordingLabels, Pick<ReleaseInput, 'basis' | 'firstPublishedYear' | 'composers'> {
   tracks: Array<{ fileUrl: string; label?: string | null }>;
   // PRIVATE when left out.
   visibility?: RecordingVisibility | null;
@@ -163,7 +170,9 @@ export function canUseInTeaching(
 ): boolean {
   if (!user || !['TEACHER', 'ADMIN'].includes(user.role)) return false;
   if (user.role === 'ADMIN') return true;
-  return item.source !== 'UPLOAD' || item.uploadedById === user.id || item.isPublicDomainWork === true;
+  // A recording removed from its uploader's account is no longer "theirs".
+  const own = item.uploadedById === user.id && !(item as { ownerRemovedAt?: Date | null }).ownerRemovedAt;
+  return item.source !== 'UPLOAD' || own || item.isPublicDomainWork === true;
 }
 
 export function requireRecordingOwner(user: User, item: { source: string; uploadedById: string | null } | null) {
@@ -258,11 +267,16 @@ export async function createLibraryRecording(prisma: PrismaClient, user: User, i
   if (input.visibility != null && input.visibility !== 'PRIVATE' && input.visibility !== 'PUBLIC') badInput('Choose private or public.');
   const isPrivate = input.visibility !== 'PUBLIC';
   if (isPrivate) return createPrivateRecording(prisma, user, input, labels);
-  const copyright: RecordingCopyright = input.copyright === 'PUBLIC_DOMAIN' ? 'PUBLIC_DOMAIN' : 'PROTECTED';
-  const rightsHolder = copyright === 'PROTECTED' ? text(input.rightsHolder, 'the rights holder', 200, true) : null;
-  if (input.rightsConfirmed !== true) {
-    badInput('Please confirm that you made this recording, that it violates no existing rights, and that you grant mymusic.coach the rights to use it.');
+  // Publishing: the copyright rule and the grant are checked before any
+  // file is stored. A teacher's upload is saved privately and waits for an
+  // admin (lib/recordingRelease.ts); an admin's goes public directly.
+  const release = await checkReleaseInput(prisma, input);
+  if (user.role !== 'ADMIN') {
+    const item = await createPrivateRecording(prisma, user, { ...input, rightsHolder: release.rightsHolder ?? input.rightsHolder }, labels);
+    return prisma.$transaction((tx) => createReleaseRequest(tx, user, item as any, release));
   }
+  const copyright = release.copyright;
+  const rightsHolder = release.rightsHolder;
   const files = await ingestUploadedTracks(prisma, user.id, input.tracks, labels.title);
 
   const grantedAt = new Date();
@@ -377,27 +391,26 @@ export async function updateLibraryRecording(prisma: PrismaClient, user: User, i
   return updated;
 }
 
-// Who may delete an upload: its uploader while it is private (they keep
-// every right to it), admins always. A published recording was granted to
-// mymusic.coach and cannot be taken back by its uploader. Digitised records
-// (digitisationOrderId) belong to their order and stay out of this rule.
+// Who may delete their own recording (lib/recordingDeletion.ts: 30 days to
+// restore it, then a private one is deleted for good and a published one
+// leaves their account but stays in the Library): its owner - teacher
+// uploads and digitised records alike - while it is still in their account.
 export function canDeleteUpload(
   user: User | null | undefined,
-  item: { source: string; uploadedById?: string | null; visibility?: string | null; digitisationOrderId?: string | null },
+  item: { source: string; uploadedById?: string | null; ownerRemovedAt?: Date | null },
 ): boolean {
   if (!user || item.source !== 'UPLOAD') return false;
-  if (user.role === 'ADMIN') return true;
-  return item.uploadedById === user.id && (item.visibility ?? 'PUBLIC') !== 'PUBLIC' && !item.digitisationOrderId;
+  return item.uploadedById === user.id && !item.ownerRemovedAt;
 }
 
-// Removes the recording from the Library and from every course and event
-// that used it; restored versions go with it, and the stored files nothing
-// else uses are deleted, so the space is really freed.
+// Admins only, at once: removes the recording from the Library and from
+// every course and event that used it; restored versions go with it, and
+// the stored files nothing else uses are deleted, so the space is freed.
 export async function deleteLibraryRecording(prisma: PrismaClient, user: User, id: string): Promise<boolean> {
-  const item = await prisma.libraryItem.findUnique({ where: { id }, select: { source: true, uploadedById: true, visibility: true, digitisationOrderId: true } as any });
-  requireRecordingOwner(user, item as any);
-  if (!canDeleteUpload(user, item as any)) {
-    throw new GraphQLError('Only an admin can remove a published recording from the Library.', { extensions: { code: 'FORBIDDEN' } });
+  const item = await prisma.libraryItem.findUnique({ where: { id }, select: { source: true, uploadedById: true } });
+  if (!item || item.source !== 'UPLOAD') throw new GraphQLError('Recording not found.', { extensions: { code: 'NOT_FOUND' } });
+  if (user.role !== 'ADMIN') {
+    throw new GraphQLError('Delete your recording from My recordings - you can restore it for 30 days.', { extensions: { code: 'FORBIDDEN' } });
   }
   const hashes = await itemObjectHashes(prisma, id);
   await prisma.libraryItem.delete({ where: { id } });
@@ -426,7 +439,7 @@ export async function teachingRecordings(prisma: PrismaClient, user: User, query
     where: {
       ...where,
       source: 'UPLOAD',
-      ...(user.role === 'ADMIN' ? {} : { OR: [{ uploadedById: user.id }, { isPublicDomainWork: true }] }),
+      ...(user.role === 'ADMIN' ? {} : { OR: [{ uploadedById: user.id, ownerRemovedAt: null }, { isPublicDomainWork: true }] }),
     },
     orderBy: { ingestedAt: 'desc' },
     take,

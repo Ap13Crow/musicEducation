@@ -16,6 +16,7 @@ import { useSession } from 'next-auth/react';
 import { hasRole } from '@/lib/roles';
 import { DigitiseConfigurator } from '@/components/digitise/DigitiseConfigurator';
 import { DigitisationOrdersList } from '@/components/digitise/DigitisationOrdersList';
+import { DeletedRecordings } from '@/components/library/RecordingActions';
 
 const PAGE_SIZE = 24;
 
@@ -116,7 +117,7 @@ const GET_MY_RECORDINGS = gql`
 function MyRecordingsView() {
   const [page, setPage] = useState(1);
   const orderNumber = useSearchParams().get('order') || null;
-  const { data, loading } = useQuery(GET_MY_RECORDINGS, { variables: { page, limit: PAGE_SIZE, orderNumber }, fetchPolicy: 'cache-and-network' });
+  const { data, loading, refetch } = useQuery(GET_MY_RECORDINGS, { variables: { page, limit: PAGE_SIZE, orderNumber }, fetchPolicy: 'cache-and-network' });
   const items: any[] = data?.myPrivateLibraryItems?.nodes ?? [];
   return (
     <>
@@ -140,6 +141,10 @@ function MyRecordingsView() {
           No private recordings yet. Cassettes, CDs and records we digitise for you will appear here.
         </p>
       )}
+      <p className="mt-6 text-xs text-gray-500">
+        Open a recording to publish it in the Library or to delete it. Deleted recordings can be restored for 30 days.
+      </p>
+      <div className="mt-6"><DeletedRecordings onRestored={() => void refetch()} /></div>
     </>
   );
 }

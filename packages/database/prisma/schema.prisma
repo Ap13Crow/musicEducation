@@ -204,6 +204,8 @@ model User {
   publishedEvents     Event[]
   // Recordings this teacher/admin uploaded to the Library (source UPLOAD).
   uploadedLibraryItems LibraryItem[] @relation("LibraryItemUploader")
+  libraryReleaseRequests LibraryReleaseRequest[] @relation("LibraryReleaseRequester")
+  libraryReleaseDecisions LibraryReleaseRequest[] @relation("LibraryReleaseDecider")
   studentAvailability StudentAvailability[]
   quizAttempts        QuizAttempt[]
   xpAwards            XpAward[]
@@ -1298,6 +1300,7 @@ enum MailOutboxKind {
   DIGITISATION
   SUPPORT
   BLOG
+  LIBRARY
 }
 
 // Durable transactional-email outbox (see 021-mail-outbox.sql). A booking
@@ -1665,6 +1668,14 @@ model LibraryItem {
   digitisationOrderId String?
   digitisationOrder  DigitisationOrder? @relation("DigitisationOrderRecordings", fields: [digitisationOrderId], references: [id], onDelete: SetNull)
   eventRecordings    EventRecording[]
+  // The owner deleted it (lib/recordingDeletion.ts): restorable until
+  // deleteAfter; then a private recording is deleted for good and a
+  // published one leaves the owner's account (ownerRemovedAt) but stays
+  // in the Library.
+  deletionRequestedAt DateTime?
+  deleteAfter        DateTime?
+  ownerRemovedAt     DateTime?
+  releaseRequests    LibraryReleaseRequest[]
   ingestedAt         DateTime @default(now())
   updatedAt          DateTime @updatedAt
 
@@ -1676,6 +1687,36 @@ model LibraryItem {
   @@index([visibility])
   @@index([uploadedById, visibility])
   @@index([digitisationOrderId])
+}
+
+// A request to publish a private recording (lib/recordingRelease.ts,
+// rule in lib/digitisationRights.ts). Approved by an admin, it makes the
+// item PUBLIC under the rights grant stored here.
+model LibraryReleaseRequest {
+  id                 String    @id @default(cuid())
+  itemId             String
+  item               LibraryItem @relation(fields: [itemId], references: [id], onDelete: Cascade)
+  requesterId        String?
+  requester          User?     @relation("LibraryReleaseRequester", fields: [requesterId], references: [id], onDelete: SetNull)
+  // PENDING | APPROVED | REJECTED | WITHDRAWN
+  status             String    @default("PENDING")
+  // OWN | HISTORIC
+  basis              String
+  firstPublishedYear Int?
+  // [{ name, deathYear, traditional }]
+  composers          Json      @default("[]")
+  // PROTECTED | PUBLIC_DOMAIN
+  copyright          String
+  rightsHolder       String?
+  rightsGrant        String
+  rightsGrantedAt    DateTime
+  reason             String?
+  decidedById        String?
+  decidedBy          User?     @relation("LibraryReleaseDecider", fields: [decidedById], references: [id], onDelete: SetNull)
+  decidedAt          DateTime?
+  createdAt          DateTime  @default(now())
+
+  @@index([status, createdAt])
 }
 
 enum LibraryVisibility {

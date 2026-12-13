@@ -775,6 +775,77 @@ input CreateLibraryRecordingInput {
   rightsHolder: String
   # Required for PUBLIC uploads.
   rightsConfirmed: Boolean
+  # PUBLIC: whose recording it is (OWN when left out) - the copyright rule
+  # (lib/digitisationRights.ts). A teacher's upload then waits for an admin.
+  basis: RecordingReleaseBasis
+  firstPublishedYear: Int
+  composers: [ReleaseComposerInput!]
+}
+
+enum RecordingReleaseBasis {
+  # The owner made it and holds every right (or the music is traditional
+  # or in the public domain).
+  OWN
+  # First published long ago, and every composer died long ago.
+  HISTORIC
+}
+
+input ReleaseComposerInput {
+  name: String
+  deathYear: Int
+  traditional: Boolean
+}
+
+# A request to publish a private recording in the Library.
+input RecordingReleaseInput {
+  basis: RecordingReleaseBasis!
+  firstPublishedYear: Int
+  composers: [ReleaseComposerInput!]
+  # PROTECTED when left out.
+  copyright: LibraryRecordingCopyright
+  # Required with PROTECTED.
+  rightsHolder: String
+  rightsConfirmed: Boolean!
+}
+
+type ReleaseComposer {
+  name: String!
+  deathYear: Int
+  traditional: Boolean!
+}
+
+type ReleaseRequester {
+  id: ID!
+  email: String
+  role: String
+  name: String
+}
+
+type LibraryReleaseRequest {
+  id: ID!
+  item: LibraryItem
+  # PENDING | APPROVED | REJECTED | WITHDRAWN
+  status: String!
+  # OWN | HISTORIC
+  basis: String!
+  firstPublishedYear: Int
+  composers: [ReleaseComposer!]!
+  # PROTECTED | PUBLIC_DOMAIN
+  copyright: String!
+  rightsHolder: String
+  # The admin's reason (always given when rejecting).
+  reason: String
+  # Admins only.
+  requester: ReleaseRequester
+  createdAt: DateTime!
+  decidedAt: DateTime
+}
+
+# What the publish form checks as you type.
+type RecordingReleaseRules {
+  latestPublishedYear: Int!
+  latestComposerDeathYear: Int!
+  rightsGrant: String!
 }
 
 input LibraryRecordingLabelsInput {
@@ -923,9 +994,16 @@ type LibraryItem {
   canUseInTeaching: Boolean!
   # The caller uploaded it, or is an admin: they may correct its labels.
   canEditRecording: Boolean!
-  # The uploader while the recording is private; admins always (a published
-  # upload belongs to mymusic.coach).
+  # Its owner, while it is in their account: deleteMyRecording (30 days to
+  # restore; a published recording stays in the Library).
   canDeleteRecording: Boolean!
+  # Owner and admins: the owner deleted it; it goes for good at this time
+  # (a published one only leaves the owner's account).
+  deleteAfter: DateTime
+  # The owner may ask to publish this private recording.
+  canRequestRelease: Boolean!
+  # Owner and admins: the latest request to publish it.
+  releaseRequest: LibraryReleaseRequest
   # Uploader and admins: bytes of the recording's own files.
   storageBytes: Float
   # Uploader and admins only: the confirmed rights grant, word for word.
@@ -3591,6 +3669,11 @@ type Query {
   teachingRecordings(query: String, limit: Int): [LibraryItem!]!
   # The rights grant an uploader confirms for a recording under copyright.
   libraryRecordingRightsGrant: String!
+  # Signed in: the caller's deleted recordings, restorable until deleteAfter.
+  myDeletedRecordings: [LibraryItem!]!
+  recordingReleaseRules: RecordingReleaseRules!
+  # Admins: requests to publish (PENDING when left out).
+  adminRecordingReleaseRequests(status: String): [LibraryReleaseRequest!]!
   libraryPermalink(shortId: String!): LibraryPermalink
   # Signed-in user's own favorites and folders (any role).
   myLibraryFolders: [LibraryFolder!]!
@@ -3904,8 +3987,18 @@ type Mutation {
   createLibraryRecording(input: CreateLibraryRecordingInput!): LibraryItem!
   # Its uploader or an admin (labels only).
   updateLibraryRecording(id: ID!, input: LibraryRecordingLabelsInput!): LibraryItem!
-  # ADMIN only.
+  # ADMIN only, at once.
   deleteLibraryRecording(id: ID!): Boolean!
+  # The owner: deleted for good after 30 days, restorable until then; a
+  # published recording only leaves their account and stays in the Library.
+  deleteMyRecording(id: ID!): LibraryItem!
+  restoreMyRecording(id: ID!): LibraryItem!
+  # The owner of a private recording: publish it (admins at once, everyone
+  # else after an admin approves).
+  requestRecordingRelease(itemId: ID!, input: RecordingReleaseInput!): LibraryItem!
+  withdrawRecordingRelease(itemId: ID!): LibraryItem!
+  # Admins: approve, or reject with a reason; the owner gets an e-mail.
+  decideRecordingRelease(id: ID!, approve: Boolean!, reason: String): LibraryReleaseRequest!
   # Admins: extra recording space for one teacher in GB (0 removes it).
   setRecordingStorageBonus(userId: ID!, gigabytes: Float!, note: String): RecordingStorageAccount
   reorderLessonLibraryReferences(lessonId: ID!, ids: [ID!]!): [LessonLibraryReference!]!
