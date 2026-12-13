@@ -145,3 +145,9 @@ describe('digitisation shipping', () => {
     expect(partial.shippingEstimated).toBe(true);
   });
 });
+
+describe('Carrier service names', () => {
+  it('writes Swiss Post products as Swiss Post does', () => {
+    expect(rateLabel('SwissPost', 'PostPacPriority')).toBe('Swiss Post PostPac Priority');
+  });
+});
