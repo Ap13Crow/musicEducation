@@ -749,7 +749,17 @@ input LibraryRecordingTrackInput {
   label: String
 }
 
+enum RecordingVisibilityChoice {
+  # Only the uploader (and admins) see it; the uploader keeps every right,
+  # may delete it, and it takes their recording space.
+  PRIVATE
+  # In the public Library, under the rights grant (rightsConfirmed).
+  PUBLIC
+}
+
 input CreateLibraryRecordingInput {
+  # PRIVATE when left out.
+  visibility: RecordingVisibilityChoice
   title: String!
   composer: String!
   performers: String!
@@ -759,10 +769,11 @@ input CreateLibraryRecordingInput {
   musicStyles: [String!]
   skillLevels: [String!]
   tracks: [LibraryRecordingTrackInput!]!
-  copyright: LibraryRecordingCopyright!
-  # PROTECTED only.
+  # PUBLIC only (PROTECTED when left out).
+  copyright: LibraryRecordingCopyright
+  # PUBLIC + PROTECTED: required. PRIVATE: optional credit line.
   rightsHolder: String
-  # Required for every upload.
+  # Required for PUBLIC uploads.
   rightsConfirmed: Boolean
 }
 
@@ -912,8 +923,11 @@ type LibraryItem {
   canUseInTeaching: Boolean!
   # The caller uploaded it, or is an admin: they may correct its labels.
   canEditRecording: Boolean!
-  # Admins only: uploads belong to mymusic.coach, the uploader can't delete.
+  # The uploader while the recording is private; admins always (a published
+  # upload belongs to mymusic.coach).
   canDeleteRecording: Boolean!
+  # Uploader and admins: bytes of the recording's own files.
+  storageBytes: Float
   # Uploader and admins only: the confirmed rights grant, word for word.
   rightsGrant: String
   rightsGrantedAt: DateTime
@@ -3567,6 +3581,10 @@ type Query {
   libraryItem(id: ID!): LibraryItem
   # TEACHER/ADMIN: recordings they uploaded (an admin: every upload).
   myLibraryRecordings: [LibraryItem!]!
+  # Teachers and admins: the caller's recording space.
+  myRecordingStorage: RecordingStorage!
+  # Admins: everyone with private recordings or extra space.
+  adminRecordingStorage: [RecordingStorageAccount!]!
   # TEACHER/ADMIN: recordings they may present in a course or on an event -
   # their uploads (an admin: every upload) first, then, when searching, the
   # open Library's recordings.
@@ -3888,6 +3906,8 @@ type Mutation {
   updateLibraryRecording(id: ID!, input: LibraryRecordingLabelsInput!): LibraryItem!
   # ADMIN only.
   deleteLibraryRecording(id: ID!): Boolean!
+  # Admins: extra recording space for one teacher in GB (0 removes it).
+  setRecordingStorageBonus(userId: ID!, gigabytes: Float!, note: String): RecordingStorageAccount
   reorderLessonLibraryReferences(lessonId: ID!, ids: [ID!]!): [LessonLibraryReference!]!
   importBnfAudio(lessonId: ID!, libraryItemId: ID!, page: Int): Lesson!
 
@@ -4008,4 +4028,35 @@ type Mutation {
   # ADMIN-only manual provider sync. The worker still owns the scheduled
   # six-hour sync; this is the "pull it now" control for production checks.
   runExternalEventIngest(provider: ExternalEventProvider!): ExternalEventIngestResult!
+}
+
+# Recording space (docs/plans/teacher-recordings.md): private and pending
+# uploads count, each file once; published recordings don't. Bytes, decimal
+# (1 GB = 10^9).
+type RecordingStorage {
+  usedBytes: Float!
+  # null = no limit (admins).
+  limitBytes: Float
+  # The free space of the role, and the admin's extra space.
+  freeBytes: Float!
+  bonusBytes: Float!
+  largest: [RecordingStorageItem!]!
+}
+
+type RecordingStorageItem {
+  id: ID!
+  title: String!
+  bytes: Float!
+}
+
+type RecordingStorageAccount {
+  userId: ID!
+  displayName: String!
+  email: String
+  role: String!
+  usedBytes: Float!
+  privateRecordings: Int!
+  limitBytes: Float
+  bonusBytes: Float!
+  bonusNote: String
 }

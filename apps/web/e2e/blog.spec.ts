@@ -212,6 +212,8 @@ for (const role of ['TEACHER', 'ADMIN']) {
 test('the + never hides the end of the footer', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto('/blog');
+  // The button tells the footer how much room to leave once it is on screen.
+  await expect.poll(() => page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--fixed-bottom-bar').trim())).not.toBe('');
   await page.evaluate(() => window.scrollTo(0, document.body.scrollHeight));
   const button = (await page.getByTestId('blog-add').boundingBox())!;
   for (const target of [page.getByTestId('site-footer-end'), page.getByTestId('site-footer').getByRole('link').last()]) {

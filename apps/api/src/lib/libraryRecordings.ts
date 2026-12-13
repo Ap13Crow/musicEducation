@@ -5,14 +5,21 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { GraphQLError } from 'graphql';
 import type { PrismaClient } from '@my-music-coach/database';
-import { deleteStoredUpload, libraryMediaStoreConfigured, readStoredUpload, storeLibraryObject } from './libraryMediaStore.js';
+import { deleteStoredUpload, libraryMediaStoreConfigured, readStoredUpload, sha256Hex, storeLibraryObject } from './libraryMediaStore.js';
+import { StorageBudget, freeUnusedObjects, itemObjectHashes, storageAccount } from './recordingStorage.js';
 import { isOwnedUploadUrl, localKeyFromUrl } from './storage.js';
 import { libraryShareUrl } from './libraryLinks.js';
 import { relinkLibraryWorksSoon } from './libraryWorkLinks.js';
 import { logger } from '../utils/logger.js';
 
-// Recordings uploaded by teachers and admins (LibrarySource UPLOAD). They
-// appear in the public Library like any other recording - the same player,
+// Recordings uploaded by teachers and admins (LibrarySource UPLOAD).
+//
+// PRIVATE (the default since docs/plans/teacher-recordings.md): only the
+// uploader and admins see it; the uploader keeps every right, needs no
+// rights grant, may delete it, and it takes their storage space
+// (lib/recordingStorage.ts - 5 GB free for teachers, no limit for admins).
+//
+// PUBLIC: in the public Library - the same player,
 // the same noise-reduction versions (lib/audioRestoration.ts) - and their
 // uploader can present them in courses and on event cards.
 //
@@ -23,7 +30,8 @@ import { logger } from '../utils/logger.js';
 // (bad quality, a licence problem, ...). Under copyright (the default) other
 // teachers may listen to it and share its link with students, but only the
 // uploader and admins may use it in courses and events; released into the
-// public domain, every teacher may (canUseInTeaching).
+// public domain, every teacher may (canUseInTeaching). Public recordings
+// don't take the uploader's storage space.
 
 export const RIGHTS_GRANT_VERSION = '2026-10-14.2';
 export const RIGHTS_GRANT =
@@ -72,9 +80,14 @@ export interface RecordingLabels {
   rightsHolder?: string | null;
 }
 
+export type RecordingVisibility = 'PRIVATE' | 'PUBLIC';
+
 export interface CreateRecordingInput extends RecordingLabels {
   tracks: Array<{ fileUrl: string; label?: string | null }>;
-  copyright: RecordingCopyright;
+  // PRIVATE when left out.
+  visibility?: RecordingVisibility | null;
+  // PUBLIC only.
+  copyright?: RecordingCopyright | null;
   rightsConfirmed?: boolean | null;
 }
 
@@ -119,6 +132,14 @@ export function cleanLabels(input: RecordingLabels) {
     instruments: tags(input.instruments, 'instruments'),
     musicStyles: tags(input.musicStyles, 'styles'),
     skillLevels,
+  };
+}
+
+// A private recording: the uploader keeps every right.
+export function privateRightsLabels(rightsHolder: string | null, year: string | null) {
+  return {
+    license: 'Private recording - all rights with the uploader',
+    attribution: `© ${[year?.match(/\d{4}/)?.[0], rightsHolder].filter(Boolean).join(' ')}`.trim(),
   };
 }
 
@@ -188,27 +209,43 @@ export type IngestedTrack = { label: string; sourceUrl: string; contentType: str
 // LIBRARY_RECORDING upload and real audio; it is then moved into the
 // content-addressed store. Shared by teacher uploads and the digitisation
 // lab (resolvers/digitisationLab.ts), whose masters belong to a customer.
-export async function ingestUploadedTracks(prisma: PrismaClient, uploaderId: string, rawTracks: unknown, title: string): Promise<IngestedTrack[]> {
+// With a budget (a private upload), each new file must fit into the
+// uploader's free space before it is stored; when one doesn't, the files
+// already stored for this recording are removed again.
+export async function ingestUploadedTracks(
+  prisma: PrismaClient,
+  uploaderId: string,
+  rawTracks: unknown,
+  title: string,
+  budget?: StorageBudget,
+): Promise<IngestedTrack[]> {
   const tracks: any[] = Array.isArray(rawTracks) ? rawTracks : [];
   if (tracks.length === 0) badInput('Add at least one audio file.');
   if (tracks.length > MAX_TRACKS) badInput(`A recording can have at most ${MAX_TRACKS} tracks.`);
 
   // Each upload: ours, real audio, then moved into the content-addressed store.
   const files: IngestedTrack[] = [];
-  for (const [index, track] of tracks.entries()) {
-    const key = typeof track?.fileUrl === 'string' ? localKeyFromUrl(track.fileUrl) : null;
-    if (!key || !isOwnedUploadUrl(track.fileUrl, 'LIBRARY_RECORDING', uploaderId)) {
-      badInput('Each file must come from requestUploadUrl(purpose: LIBRARY_RECORDING).');
+  try {
+    for (const [index, track] of tracks.entries()) {
+      const key = typeof track?.fileUrl === 'string' ? localKeyFromUrl(track.fileUrl) : null;
+      if (!key || !isOwnedUploadUrl(track.fileUrl, 'LIBRARY_RECORDING', uploaderId)) {
+        badInput('Each file must come from requestUploadUrl(purpose: LIBRARY_RECORDING).');
+      }
+      const { bytes, contentType: storedType } = await readStoredUpload(key!, MAX_UPLOAD_BYTES).catch(() =>
+        badInput(`File ${index + 1} was not uploaded completely - please upload it again.`),
+      );
+      const contentType = AUDIO_TYPES[storedType.toLowerCase()];
+      if (!contentType) badInput(`File ${index + 1} is not a supported audio format (MP3, M4A/AAC, WAV or FLAC).`);
+      const durationSeconds = await probeAudio(bytes).catch(() => badInput(`File ${index + 1} does not contain audio we can play.`));
+      budget?.take(sha256Hex(bytes), bytes.length, index + 1);
+      const sha256 = await storeLibraryObject(prisma, bytes, contentType);
+      const label = text(track.label, `the title of track ${index + 1}`, 200, false) ?? (tracks.length === 1 ? title : `Track ${index + 1}`);
+      files.push({ label, sourceUrl: track.fileUrl, contentType, durationSeconds, sha256, key: key! });
     }
-    const { bytes, contentType: storedType } = await readStoredUpload(key!, MAX_UPLOAD_BYTES).catch(() =>
-      badInput(`File ${index + 1} was not uploaded completely - please upload it again.`),
-    );
-    const contentType = AUDIO_TYPES[storedType.toLowerCase()];
-    if (!contentType) badInput(`File ${index + 1} is not a supported audio format (MP3, M4A/AAC, WAV or FLAC).`);
-    const durationSeconds = await probeAudio(bytes).catch(() => badInput(`File ${index + 1} does not contain audio we can play.`));
-    const sha256 = await storeLibraryObject(prisma, bytes, contentType);
-    const label = text(track.label, `the title of track ${index + 1}`, 200, false) ?? (tracks.length === 1 ? title : `Track ${index + 1}`);
-    files.push({ label, sourceUrl: track.fileUrl, contentType, durationSeconds, sha256, key: key! });
+  } catch (error) {
+    // Nothing references these yet: don't leave them on the disk.
+    await freeUnusedObjects(prisma, files.map((file) => file.sha256));
+    throw error;
   }
   return files;
 }
@@ -218,6 +255,9 @@ export async function createLibraryRecording(prisma: PrismaClient, user: User, i
     throw new GraphQLError('Recording uploads are not configured on this deployment yet.', { extensions: { code: 'STORAGE_NOT_CONFIGURED' } });
   }
   const labels = cleanLabels(input);
+  if (input.visibility != null && input.visibility !== 'PRIVATE' && input.visibility !== 'PUBLIC') badInput('Choose private or public.');
+  const isPrivate = input.visibility !== 'PUBLIC';
+  if (isPrivate) return createPrivateRecording(prisma, user, input, labels);
   const copyright: RecordingCopyright = input.copyright === 'PUBLIC_DOMAIN' ? 'PUBLIC_DOMAIN' : 'PROTECTED';
   const rightsHolder = copyright === 'PROTECTED' ? text(input.rightsHolder, 'the rights holder', 200, true) : null;
   if (input.rightsConfirmed !== true) {
@@ -268,10 +308,59 @@ export async function createLibraryRecording(prisma: PrismaClient, user: User, i
   return item;
 }
 
+// A private recording: no rights grant (the uploader keeps every right),
+// only the uploader and admins see it, and it must fit into their space.
+async function createPrivateRecording(prisma: PrismaClient, user: User, input: CreateRecordingInput, labels: ReturnType<typeof cleanLabels>) {
+  const rightsHolder = text(input.rightsHolder, 'the rights holder', 200, false);
+  const budget = new StorageBudget(await storageAccount(prisma, user));
+  const files = await ingestUploadedTracks(prisma, user.id, input.tracks, labels.title, budget);
+  const now = new Date();
+  const created = await prisma.libraryItem.create({
+    data: {
+      source: 'UPLOAD',
+      ark: randomUUID(),
+      category: 'AUDIO_RECORDING',
+      ...labels,
+      visibility: 'PRIVATE',
+      isPublicDomainWork: false,
+      permalink: '',
+      files: files.map(({ label, sourceUrl, contentType, durationSeconds }) => ({ label, sourceUrl, contentType, durationSeconds })),
+      ...privateRightsLabels(rightsHolder, labels.date),
+      classifiedAt: now,
+      mirroredAt: now,
+      uploadedById: user.id,
+      rightsHolder,
+      media: {
+        create: files.map((file, position) => ({
+          kind: 'FILE',
+          position,
+          label: file.label,
+          durationSeconds: file.durationSeconds,
+          sha256: file.sha256,
+          sourceUrl: file.sourceUrl,
+        })),
+      },
+    } as any,
+  });
+  const item = await prisma.libraryItem.update({ where: { id: created.id }, data: { permalink: libraryShareUrl(created.shortId) } });
+  for (const file of files) {
+    await deleteStoredUpload(file.key).catch((error) => logger.warn({ error, key: file.key }, 'Uploaded recording copy not removed'));
+  }
+  logger.info({ itemId: item.id, userId: user.id, tracks: files.length }, 'Private recording uploaded');
+  return item;
+}
+
 export async function updateLibraryRecording(prisma: PrismaClient, user: User, id: string, input: RecordingLabels) {
   const item = await prisma.libraryItem.findUnique({ where: { id } });
   requireRecordingOwner(user, item as any);
   const labels = cleanLabels(input);
+  if ((item as any).visibility !== 'PUBLIC') {
+    const rightsHolder = text(input.rightsHolder ?? item!.rightsHolder, 'the rights holder', 200, false);
+    return prisma.libraryItem.update({
+      where: { id },
+      data: { ...labels, rightsHolder, ...privateRightsLabels(rightsHolder, labels.date), classifiedAt: new Date() } as any,
+    });
+  }
   // The copyright choice is part of the grant and stays as uploaded.
   const isProtected = !item!.isPublicDomainWork;
   const rightsHolder = isProtected ? text(input.rightsHolder ?? item!.rightsHolder, 'the rights holder', 200, true) : null;
@@ -288,17 +377,32 @@ export async function updateLibraryRecording(prisma: PrismaClient, user: User, i
   return updated;
 }
 
-// ADMIN only - uploaders granted mymusic.coach the recording and cannot take
-// it back. Removes it from the Library and from every course and event that
-// used it; restored versions go with it.
+// Who may delete an upload: its uploader while it is private (they keep
+// every right to it), admins always. A published recording was granted to
+// mymusic.coach and cannot be taken back by its uploader. Digitised records
+// (digitisationOrderId) belong to their order and stay out of this rule.
+export function canDeleteUpload(
+  user: User | null | undefined,
+  item: { source: string; uploadedById?: string | null; visibility?: string | null; digitisationOrderId?: string | null },
+): boolean {
+  if (!user || item.source !== 'UPLOAD') return false;
+  if (user.role === 'ADMIN') return true;
+  return item.uploadedById === user.id && (item.visibility ?? 'PUBLIC') !== 'PUBLIC' && !item.digitisationOrderId;
+}
+
+// Removes the recording from the Library and from every course and event
+// that used it; restored versions go with it, and the stored files nothing
+// else uses are deleted, so the space is really freed.
 export async function deleteLibraryRecording(prisma: PrismaClient, user: User, id: string): Promise<boolean> {
-  if (user.role !== 'ADMIN') {
-    throw new GraphQLError('Only an admin can remove a recording from the Library.', { extensions: { code: 'FORBIDDEN' } });
-  }
-  const item = await prisma.libraryItem.findUnique({ where: { id }, select: { source: true, uploadedById: true } });
+  const item = await prisma.libraryItem.findUnique({ where: { id }, select: { source: true, uploadedById: true, visibility: true, digitisationOrderId: true } as any });
   requireRecordingOwner(user, item as any);
+  if (!canDeleteUpload(user, item as any)) {
+    throw new GraphQLError('Only an admin can remove a published recording from the Library.', { extensions: { code: 'FORBIDDEN' } });
+  }
+  const hashes = await itemObjectHashes(prisma, id);
   await prisma.libraryItem.delete({ where: { id } });
-  logger.info({ itemId: id, userId: user.id }, 'Library recording deleted');
+  const freed = await freeUnusedObjects(prisma, hashes);
+  logger.info({ itemId: id, userId: user.id, freed }, 'Library recording deleted');
   return true;
 }
 

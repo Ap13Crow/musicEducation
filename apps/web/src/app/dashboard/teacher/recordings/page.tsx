@@ -4,23 +4,28 @@ import { Suspense, useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { gql, useMutation, useQuery } from '@apollo/client';
-import { AudioLines, CheckCircle2, ExternalLink, Pencil, Trash2, Upload, X } from 'lucide-react';
+import { AudioLines, CheckCircle2, ExternalLink, Globe2, Lock, Pencil, Trash2, Upload, X } from 'lucide-react';
 import RoleGate from '@/components/auth/RoleGate';
 import { useIsAdmin } from '@/components/library/ShareBar';
 import { INSTRUMENTS, MUSIC_STYLES } from '@/lib/musicVocabulary';
+import { formatBytes } from '@/lib/bytes';
+import { RecordingSpace, spaceProblem, type RecordingStorage } from '@/components/library/RecordingSpace';
 
-// Teachers and admins upload their own recordings to the public Library
-// (API: lib/libraryRecordings.ts). Every recording is labelled (work,
-// composer, performers) and every uploader confirms the rights grant: they
-// made it, it violates no existing rights, and mymusic.coach may use it
-// without limits. Uploads can't be deleted by their uploader - only admins
-// remove Library items. Under the uploader's copyright other teachers may
-// only listen and share the link; released into the public domain, every
-// teacher may use it in courses and events.
+// Teachers and admins upload their own recordings (API:
+// lib/libraryRecordings.ts, docs/plans/teacher-recordings.md). Every
+// recording is labelled (work, composer, performers).
+//  - Private (the default): only the uploader sees it, keeps every right and
+//    may delete it; it takes their recording space (5 GB free for teachers,
+//    no limit for admins - lib/recordingStorage.ts).
+//  - Published: in the public Library under the rights grant (they made it,
+//    it violates no existing rights, mymusic.coach may use it without
+//    limits); only admins remove it. Under the uploader's copyright other
+//    teachers may only listen and share the link; released into the public
+//    domain, every teacher may use it in courses and events.
 
 const RECORDING_FIELDS = `
   id title creator performers date description instruments musicStyles skillLevels
-  license rightsHolder rightsGrantedAt isPublicDomainWork canDeleteRecording ingestedAt
+  license rightsHolder rightsGrantedAt isPublicDomainWork canDeleteRecording ingestedAt visibility storageBytes
   uploadedBy { id name }
   files { label durationSeconds restored { profile } }
 `;
@@ -29,6 +34,7 @@ const MY_RECORDINGS = gql`
     myLibraryRecordings { ${RECORDING_FIELDS} }
     libraryRecordingRightsGrant
     storageConfigured
+    myRecordingStorage { usedBytes limitBytes freeBytes bonusBytes largest { id title bytes } }
   }
 `;
 const REQUEST_UPLOAD = gql`
@@ -174,7 +180,10 @@ function LabelFields({ labels, setLabels }: { labels: Labels; setLabels(next: La
   );
 }
 
-function UploadForm({ grant, onDone }: { grant: string; onDone(itemId: string): void }) {
+type Visibility = 'PRIVATE' | 'PUBLIC';
+
+function UploadForm({ grant, storage, onDone }: { grant: string; storage?: RecordingStorage; onDone(itemId: string, visibility: Visibility): void }) {
+  const [visibility, setVisibility] = useState<Visibility>('PRIVATE');
   const [labels, setLabels] = useState<Labels>(EMPTY_LABELS);
   const [files, setFiles] = useState<Array<{ file: File; title: string; contentType: string }>>([]);
   const [copyright, setCopyright] = useState<'PROTECTED' | 'PUBLIC_DOMAIN'>('PROTECTED');
@@ -207,7 +216,9 @@ function UploadForm({ grant, onDone }: { grant: string; onDone(itemId: string): 
     event.preventDefault();
     setError('');
     if (files.length === 0) return setError('Add at least one audio file.');
-    if (!confirmed) return setError('Please confirm the rights grant below.');
+    const noRoom = spaceProblem(storage, visibility, files.reduce((sum, entry) => sum + entry.file.size, 0));
+    if (noRoom) return setError(noRoom);
+    if (visibility === 'PUBLIC' && !confirmed) return setError('Please confirm the rights grant below.');
     setBusy(true);
     try {
       const tracks = [];
@@ -218,23 +229,26 @@ function UploadForm({ grant, onDone }: { grant: string; onDone(itemId: string): 
         await putFile(data.requestUploadUrl.uploadUrl, entry.file, entry.contentType, (share) => setStatus(`${prefix}uploading… ${Math.round(share * 100)}%`));
         tracks.push({ fileUrl: data.requestUploadUrl.fileUrl, label: files.length > 1 ? entry.title.trim() || null : null });
       }
-      setStatus('Checking the audio and adding it to the Library…');
+      setStatus(visibility === 'PRIVATE' ? 'Checking the audio and saving it privately…' : 'Checking the audio and adding it to the Library…');
       const { data } = await create({
         variables: {
-          input: {
-            ...labelsInput(labels),
-            tracks,
-            copyright,
-            rightsHolder: copyright === 'PROTECTED' ? labels.rightsHolder.trim() : null,
-            rightsConfirmed: confirmed,
-          },
+          input: visibility === 'PRIVATE'
+            ? { ...labelsInput(labels), tracks, visibility }
+            : {
+                ...labelsInput(labels),
+                tracks,
+                visibility,
+                copyright,
+                rightsHolder: copyright === 'PROTECTED' ? labels.rightsHolder.trim() : null,
+                rightsConfirmed: confirmed,
+              },
         },
       });
       setLabels(EMPTY_LABELS);
       setFiles([]);
       setConfirmed(false);
       setStatus('');
-      onDone(data.createLibraryRecording.id);
+      onDone(data.createLibraryRecording.id, visibility);
     } catch (err) {
       setStatus('');
       setError(err instanceof Error ? err.message : 'The upload failed - please try again.');
@@ -248,10 +262,29 @@ function UploadForm({ grant, onDone }: { grant: string; onDone(itemId: string): 
       <div>
         <h2 className="text-xl font-semibold">Upload a recording</h2>
         <p className="mt-1 text-sm text-gray-600">
-          It appears in the public Library with the same player and noise-reduction choices as every other recording, and you can
-          use it in your courses and on your events.
+          Keep it private for yourself, or publish it in the public Library. Either way it gets the same player and noise-reduction
+          choices as every other recording.
         </p>
       </div>
+
+      <fieldset className="grid gap-3 sm:grid-cols-2" data-testid="recording-visibility">
+        <legend className="sr-only">Who can listen</legend>
+        {([
+          { value: 'PRIVATE', icon: Lock, title: 'Keep private', text: 'Only you can listen. You keep every right and can delete it at any time. Uses your recording space.' },
+          { value: 'PUBLIC', icon: Globe2, title: 'Publish in the Library', text: 'Everyone can listen. You grant mymusic.coach the rights to use it; only an admin can remove it. Uses no space.' },
+        ] as const).map((option) => (
+          <label
+            key={option.value}
+            className={`flex cursor-pointer gap-3 rounded-xl border p-4 text-sm ${visibility === option.value ? 'border-primary-500 bg-primary-50/60 ring-1 ring-primary-500' : 'border-gray-200 hover:border-primary-300'}`}
+          >
+            <input type="radio" name="visibility" value={option.value} checked={visibility === option.value} onChange={() => setVisibility(option.value)} className="mt-1" />
+            <span>
+              <span className="flex items-center gap-1.5 font-medium text-gray-900"><option.icon className="h-4 w-4 text-primary-600" /> {option.title}</span>
+              <span className="mt-0.5 block text-gray-600">{option.text}</span>
+            </span>
+          </label>
+        ))}
+      </fieldset>
 
       <section className="space-y-3">
         <label className="flex cursor-pointer flex-col items-center gap-2 rounded-xl border-2 border-dashed border-gray-200 px-4 py-6 text-center text-sm text-gray-600 hover:border-primary-300">
@@ -287,7 +320,8 @@ function UploadForm({ grant, onDone }: { grant: string; onDone(itemId: string): 
 
       <LabelFields labels={labels} setLabels={setLabels} />
 
-      <fieldset className="space-y-3 rounded-xl border border-gray-200 p-4">
+      {visibility === 'PUBLIC' && (
+      <fieldset className="space-y-3 rounded-xl border border-gray-200 p-4" data-testid="recording-rights">
         <legend className="px-1 text-sm font-semibold text-gray-800">Copyright and rights</legend>
         <label className="flex gap-3 text-sm">
           <input type="radio" name="copyright" checked={copyright === 'PROTECTED'} onChange={() => setCopyright('PROTECTED')} className="mt-1" />
@@ -320,11 +354,12 @@ function UploadForm({ grant, onDone }: { grant: string; onDone(itemId: string): 
           </label>
         </div>
       </fieldset>
+      )}
 
       {error && <p className="text-sm text-red-700">{error}</p>}
       {status && <p className="text-sm text-gray-600">{status}</p>}
       <button type="submit" className="btn-primary" disabled={busy}>
-        {busy ? 'Uploading…' : 'Upload to the Library'}
+        {busy ? 'Uploading…' : visibility === 'PRIVATE' ? 'Upload privately' : 'Upload to the Library'}
       </button>
     </form>
   );
@@ -343,7 +378,7 @@ function EditDialog({ recording, onClose }: { recording: any; onClose(): void })
     rightsHolder: recording.rightsHolder ?? '',
   });
   const [update, { loading, error }] = useMutation(UPDATE);
-  const isProtected = !recording.isPublicDomainWork;
+  const isProtected = recording.visibility === 'PUBLIC' && !recording.isPublicDomainWork;
 
   async function save(event: React.FormEvent) {
     event.preventDefault();
@@ -379,6 +414,15 @@ function EditDialog({ recording, onClose }: { recording: any; onClose(): void })
   );
 }
 
+function VisibilityBadge({ visibility }: { visibility: string }) {
+  const style = visibility === 'PUBLIC'
+    ? { label: 'Public', className: 'bg-emerald-50 text-emerald-700' }
+    : visibility === 'RELEASE_PENDING'
+      ? { label: 'Waiting for approval', className: 'bg-amber-50 text-amber-800' }
+      : { label: 'Private', className: 'bg-gray-100 text-gray-700' };
+  return <span className={`rounded-full px-2 py-0.5 text-xs font-medium ${style.className}`} data-testid="recording-visibility-badge">{style.label}</span>;
+}
+
 function restorationState(recording: any): string {
   const audio = recording.files ?? [];
   if (audio.length === 0) return '';
@@ -391,7 +435,7 @@ function RecordingsPage() {
   const params = useSearchParams();
   const { data, loading, error, refetch } = useQuery(MY_RECORDINGS, { fetchPolicy: 'cache-and-network' });
   const [remove] = useMutation(DELETE);
-  const [justAdded, setJustAdded] = useState<string | null>(null);
+  const [justAdded, setJustAdded] = useState<{ id: string; visibility: Visibility } | null>(null);
   const recordings: any[] = useMemo(() => data?.myLibraryRecordings ?? [], [data]);
   const [editing, setEditing] = useState<any | null>(null);
 
@@ -404,8 +448,12 @@ function RecordingsPage() {
   }, [params, recordings, editing]);
 
   async function deleteRecording(recording: any) {
-    if (!confirm(`Remove “${recording.title}” from the Library? It also disappears from every course and event that uses it.`)) return;
+    const question = recording.visibility === 'PUBLIC'
+      ? `Remove “${recording.title}” from the Library? It also disappears from every course and event that uses it.`
+      : `Delete “${recording.title}” for good? Its files are removed and the space is freed. This cannot be undone.`;
+    if (!confirm(question)) return;
     await remove({ variables: { id: recording.id } });
+    if (justAdded?.id === recording.id) setJustAdded(null);
     await refetch();
   }
 
@@ -416,32 +464,33 @@ function RecordingsPage() {
         <p className="mt-4 inline-block rounded-full bg-primary-50 px-3 py-1 text-xs font-semibold text-primary-700">Library</p>
         <h1 className="mt-3 font-serif text-3xl font-bold">My recordings</h1>
         <p className="mt-2 text-gray-600">
-          Share your own recordings in the public Library, then use them in your courses and on your events.
-          {isAdmin && ' As an admin you see every teacher’s uploads.'}
+          Keep your own recordings privately, or publish them in the public Library and use them in your courses and on your events.
         </p>
       </div>
 
       {data && !data.storageConfigured && <p className="card p-4 text-sm text-amber-700">Uploads are not configured on this deployment yet.</p>}
       {justAdded && (
-        <p className="card flex items-center gap-2 p-4 text-sm text-green-800">
-          <CheckCircle2 className="h-5 w-5" /> Your recording is in the Library.
-          <Link href={`/library/${justAdded}`} className="font-medium text-primary-700 underline">Open it</Link>
+        <p className="card flex flex-wrap items-center gap-2 p-4 text-sm text-green-800" role="status">
+          <CheckCircle2 className="h-5 w-5" /> {justAdded.visibility === 'PRIVATE' ? 'Your recording is saved privately.' : 'Your recording is in the Library.'}
+          <Link href={`/library/${justAdded.id}`} className="font-medium text-primary-700 underline">Open it</Link>
           <span className="text-gray-500">- the noise-reduction versions follow within the hour.</span>
         </p>
       )}
+      {data?.myRecordingStorage && <RecordingSpace storage={data.myRecordingStorage} />}
       <div className="grid items-start gap-8 lg:grid-cols-[2fr_1fr]">
         {data?.storageConfigured ? (
           <UploadForm
             grant={data.libraryRecordingRightsGrant}
-            onDone={(id) => {
-              setJustAdded(id);
+            storage={data.myRecordingStorage}
+            onDone={(id, visibility) => {
+              setJustAdded({ id, visibility });
               void refetch();
             }}
           />
         ) : <div />}
 
         <section className="card p-6" data-testid="recording-list">
-          <h2 className="text-xl font-semibold">{isAdmin ? 'Uploaded recordings' : 'Your recordings'}</h2>
+          <h2 className="text-xl font-semibold">Your recordings</h2>
           {error && <p className="mt-3 text-sm text-red-700">{error.message}</p>}
           {loading && !data && <p className="mt-3 text-sm text-gray-500">Loading…</p>}
           {data && recordings.length === 0 && <p className="mt-3 text-sm text-gray-500">No recordings yet - upload your first one with the form.</p>}
@@ -449,12 +498,16 @@ function RecordingsPage() {
             {recordings.map((recording) => (
               <li key={recording.id} className="flex flex-col gap-2 py-3">
                 <div className="min-w-0">
-                  <p className="font-medium text-gray-900">{recording.title}</p>
+                  <p className="flex flex-wrap items-center gap-2 font-medium text-gray-900">
+                    {recording.title}
+                    <VisibilityBadge visibility={recording.visibility} />
+                  </p>
                   <p className="text-sm text-gray-600">{[recording.creator, recording.performers, recording.date].filter(Boolean).join(' · ')}</p>
                   <p className="text-xs text-gray-500">
                     {[
                       `${recording.files.length} ${recording.files.length === 1 ? 'track' : 'tracks'}`,
-                      recording.isPublicDomainWork ? 'Public domain' : `© ${recording.rightsHolder}`,
+                      recording.visibility !== 'PUBLIC' && typeof recording.storageBytes === 'number' ? formatBytes(recording.storageBytes) : null,
+                      recording.visibility !== 'PUBLIC' ? null : recording.isPublicDomainWork ? 'Public domain' : `© ${recording.rightsHolder}`,
                       recording.rightsGrantedAt ? `rights granted ${new Date(recording.rightsGrantedAt).toLocaleDateString()}` : null,
                       restorationState(recording),
                       isAdmin && recording.uploadedBy ? `by ${recording.uploadedBy.name}` : null,
@@ -469,7 +522,7 @@ function RecordingsPage() {
                     <Pencil className="h-4 w-4" /> Edit
                   </button>
                   {recording.canDeleteRecording && (
-                    <button type="button" onClick={() => void deleteRecording(recording)} aria-label={`Remove ${recording.title}`} className="inline-flex h-10 w-10 items-center justify-center rounded-lg text-red-600 hover:bg-red-50">
+                    <button type="button" onClick={() => void deleteRecording(recording)} aria-label={`Delete ${recording.title}`} className="inline-flex h-10 w-10 items-center justify-center rounded-lg text-red-600 hover:bg-red-50">
                       <Trash2 className="h-4 w-4" />
                     </button>
                   )}
@@ -477,10 +530,10 @@ function RecordingsPage() {
               </li>
             ))}
           </ul>
-          {!isAdmin && recordings.length > 0 && (
+          {!isAdmin && recordings.some((recording) => recording.visibility === 'PUBLIC') && (
             <p className="mt-3 text-xs text-gray-500">
-              Uploaded recordings belong to mymusic.coach and can&rsquo;t be deleted - you can correct their details. Ask an admin if
-              one has to be removed.
+              Published recordings belong to mymusic.coach and can&rsquo;t be deleted - you can correct their details. Ask an admin if
+              one has to be removed. Private recordings you can delete at any time.
             </p>
           )}
         </section>
