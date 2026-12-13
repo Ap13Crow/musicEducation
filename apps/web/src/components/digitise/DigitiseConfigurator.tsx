@@ -156,6 +156,10 @@ export function DigitiseConfigurator({ embedded = false }: { embedded?: boolean 
   const itemOptions = (offer?.skus ?? []).filter((sku: any) => sku.kind === 'ITEM_OPTION' && priceOf(sku.sku) !== undefined);
   const longOption = offer?.skus.find((sku: any) => sku.sku === 'CASSETTE_LONG');
   const customHour = priceOf('CUSTOM_HOUR');
+  // Every parcel goes to our Swiss studio. Across a border delivery is
+  // digital-only (no USB stick or CD copies) until customs is confirmed -
+  // the server refuses them too.
+  const physicalCopies = draft?.country === 'CH';
 
   // Debounced quote input: only media the price list offers, only non-zero lines.
   const quoteInput = useMemo(() => {
@@ -164,8 +168,8 @@ export function DigitiseConfigurator({ embedded = false }: { embedded?: boolean 
       .filter(([sku, counts]) => counts.quantity > 0 && mediaSkus.some((entry: any) => entry.sku === sku))
       .map(([sku, counts]) => ({ sku, quantity: counts.quantity, restoration: counts.restoration, remaster: counts.remaster, long: counts.long }));
     if (lines.length === 0) return null;
-    return { country: draft.country, lines, usbStick: draft.usbStick, cdCopies: draft.cdCopies };
-  }, [draft, mediaSkus]);
+    return { country: draft.country, lines, usbStick: physicalCopies && draft.usbStick, cdCopies: physicalCopies ? draft.cdCopies : 0 };
+  }, [draft, mediaSkus, physicalCopies]);
   const [debounced, setDebounced] = useState(quoteInput);
   useEffect(() => {
     const timer = setTimeout(() => setDebounced(quoteInput), 250);
@@ -332,7 +336,10 @@ export function DigitiseConfigurator({ embedded = false }: { embedded?: boolean 
                 <p className="flex items-center gap-2 text-sm text-gray-700">
                   <Check className="h-4 w-4 text-emerald-600" /> Included: archive master, FLAC and MP3 files, download, private Library folder.
                 </p>
-                {priceOf('USB_STICK') !== undefined && (
+                {!physicalCopies && (priceOf('USB_STICK') !== undefined || priceOf('CD_COPY') !== undefined) && (
+                  <p className="text-sm text-muted">From outside Switzerland your recordings are delivered as downloads; USB sticks and CD copies are not available yet.</p>
+                )}
+                {physicalCopies && priceOf('USB_STICK') !== undefined && (
                   <label className="flex cursor-pointer items-start gap-3">
                     <input type="checkbox" checked={draft.usbStick} onChange={(event) => update({ usbStick: event.target.checked })} className="mt-1 h-4 w-4" />
                     <span className="text-sm">
@@ -341,7 +348,7 @@ export function DigitiseConfigurator({ embedded = false }: { embedded?: boolean 
                     </span>
                   </label>
                 )}
-                {priceOf('CD_COPY') !== undefined && (
+                {physicalCopies && priceOf('CD_COPY') !== undefined && (
                   <div className="flex flex-wrap items-start justify-between gap-3">
                     <label className="flex cursor-pointer items-start gap-3">
                       <input

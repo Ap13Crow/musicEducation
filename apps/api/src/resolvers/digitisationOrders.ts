@@ -21,6 +21,8 @@ import { SHIPMENT_STATUS_LABELS, ShippingInputError, rateLabel } from '../lib/di
 import { ShippingUnavailableError, buyReturnLabel, kickShippingBookings, runShippingBookings } from '../lib/digitisationShippingService.js';
 import {
   LabelTermsError,
+  legModeProblem,
+  sameParcel,
   chosenRouteQuote,
   claimQuotes,
   issueReturnLabel,
@@ -34,7 +36,6 @@ import {
   type RouteLab,
 } from '../lib/digitisationDropOff.js';
 import { customsCaseFor, customsCaseStatus, hasPhysicalCopies, hasWetCleaned, importChargesEstimate, isCrossBorder, type CustomsCase, type Route } from '../lib/digitisationRoutes.js';
-import { activeMode } from '../lib/logisticsCredentials.js';
 import { convertCents, fxTable } from '../lib/fxRates.js';
 import { DIGITISATION_COUNTRIES } from '../lib/digitisationPricing.js';
 import type { PostalAddress } from '../lib/digitisationOrders.js';
@@ -49,6 +50,7 @@ import {
   merchantForNewOrder,
   apollonKeyMode,
   apollonLiveMarkets,
+  apollonActiveLiveMarkets,
   apollonPilotMarkets,
   merchantOf,
   merchantSecretKey,
@@ -136,7 +138,9 @@ async function prepareCheckout(prisma: Prisma, input: any, user: GraphQLContext[
   const routing = merchantForNewOrder(quote.country, quote.currency, {
     pilotEnabled: await chPilotEnabled(prisma),
     pilotMarkets: await apollonPilotMarkets(prisma),
-    liveMarkets: await apollonLiveMarkets(prisma),
+    // Activated markets whose activation was made with the credentials
+    // installed now: a changed key or account never re-opens a market.
+    liveMarkets: await apollonActiveLiveMarkets(prisma),
     apollonKeyLive: keyMode == null ? null : keyMode === 'LIVE',
     isAdmin,
     marketCurrency: market?.currency,
@@ -150,6 +154,12 @@ async function prepareCheckout(prisma: Prisma, input: any, user: GraphQLContext[
     problems.push('Payment for Swiss orders is not available at the moment.');
   }
   if (quote.unavailable.length) problems.push(`Not available at the moment: ${quote.unavailable.join(', ')}.`);
+  // The Stripe mode the order is paid in (Apollon: by routing; LLC: its
+  // key). Every shipping leg is quoted and bought with the EasyPost key of
+  // the same mode: live with live, test with test.
+  const llcKey = process.env.STRIPE_SECRET_KEY?.trim();
+  const sellerMode = routing.mode ?? (merchant.code === 'LLC' && llcKey ? stripeKeyMode(llcKey) : null);
+  if (routing.merchant && !sellerMode) problems.push('Payment is not available at the moment.');
 
   const originals = String(input?.originals ?? 'RETURN') as OriginalsChoice;
   // Originals that stay with the lab are a definitive import, not a temporary one.
@@ -159,12 +169,12 @@ async function prepareCheckout(prisma: Prisma, input: any, user: GraphQLContext[
   const declaredValueCents = Math.trunc(Number(input?.declaredValueCents ?? 0));
 
   // The routes of this market. A route that has not passed its live checks
-  // is off: no checkout. Admins may try a configured route only while
-  // EasyPost runs on the TEST key (test labels, nothing is bought).
+  // is off: no checkout. Admins may try a configured route only on a test
+  // order (Stripe test payment, EasyPost test labels, nothing is bought).
   const inboundRoute = await loadRoute(prisma, quote.country, 'INBOUND');
   const returnRoute = wantReturn ? await loadRoute(prisma, quote.country, 'RETURN') : null;
   const lab: (RouteLab & { name: string; enabled: boolean }) | null = inboundRoute ? await prisma.digitisationLab.findUnique({ where: { code: inboundRoute.labCode } }) : null;
-  const adminTrial = isAdmin && (await activeMode(prisma, 'EASYPOST')) === 'TEST';
+  const adminTrial = isAdmin && sellerMode === 'TEST';
   const usable = (route: Route | null) => Boolean(route && (route.enabled || (adminTrial && route.carrier && route.service && route.carrierAccountIds.length)));
   const country = DIGITISATION_COUNTRIES.find((entry) => entry.code === quote.country)?.name ?? quote.country;
   if (!usable(inboundRoute) || !lab) problems.push(`We cannot send shipping labels in ${country} yet.`);
@@ -191,11 +201,15 @@ async function prepareCheckout(prisma: Prisma, input: any, user: GraphQLContext[
       // At least 31 minutes left: the payment page stays open 30.
       const checked = await chosenRouteQuote(prisma, { quoteId: id as string, userId: user.id, route, hash, now: new Date(Date.now() + 31 * 60_000) });
       if (checked.problem) problems.push(checked.problem);
+      else if (checked.row && legModeProblem(checked.row.mode, sellerMode)) {
+        problems.push('The shipping price was made in another payment mode - please review the price again.');
+        return null;
+      }
       return checked.row ? presentRouteQuote(checked.row) : null;
     }
     if (!id) return null;
     const row = await prisma.digitisationRateQuote.findUnique({ where: { id: String(id) } });
-    return row && row.userId === user.id && row.routeId === route.id && row.expiresAt > new Date() ? presentRouteQuote(row) : null;
+    return row && row.userId === user.id && row.routeId === route.id && row.mode === sellerMode && row.expiresAt > new Date() ? presentRouteQuote(row) : null;
   };
   const inboundQuote = await legQuote(inboundRoute, input?.inboundRateId, addresses?.sender ?? null);
   const returnQuote = wantReturn ? await legQuote(returnRoute, input?.returnRateId, addresses ? addresses.ret ?? addresses.sender : null) : null;
@@ -211,9 +225,10 @@ async function prepareCheckout(prisma: Prisma, input: any, user: GraphQLContext[
   // itself qualify them for temporary importation (or duty-free re-entry),
   // and wet-cleaned records need a treatment confirmed for them.
   const wetCleaned = hasWetCleaned(quote.lines);
-  // Pilot orders across a border are digital-only: no USB stick or CD copy
-  // until their customs treatment and charges are confirmed.
-  if (pilot && lab && quote.country !== lab.country && hasPhysicalCopies(quote.lines)) {
+  // Orders across a border are digital-only, whoever sells them: no USB
+  // stick or CD copy until their customs treatment and charges are
+  // confirmed. Physical originals go back only on a cleared return route.
+  if (lab && quote.country !== lab.country && hasPhysicalCopies(quote.lines)) {
     problems.push(`USB sticks and CD copies cannot be sent to ${country} yet - your files are delivered as downloads. Remove them to continue.`);
   }
   if (lab) {
@@ -247,8 +262,8 @@ async function prepareCheckout(prisma: Prisma, input: any, user: GraphQLContext[
       insured: input?.insured === true,
       rules: list.rules,
       shipping: {
-        inbound: inboundQuote ? { amountCents: inboundQuote.amountCents, label: inboundQuote.label } : null,
-        ret: returnQuote ? { amountCents: returnQuote.amountCents, label: returnQuote.label } : null,
+        inbound: inboundQuote ? { amountCents: inboundQuote.amountCents, label: inboundQuote.label, rawCents: inboundQuote.rawCents, rawCurrency: inboundQuote.rawCurrency } : null,
+        ret: returnQuote ? { amountCents: returnQuote.amountCents, label: returnQuote.label, rawCents: returnQuote.rawCents, rawCurrency: returnQuote.rawCurrency } : null,
       },
       importCharges: importCharges.filter((charge) => charge.charged),
     });
@@ -277,9 +292,8 @@ async function prepareCheckout(prisma: Prisma, input: any, user: GraphQLContext[
     pilot,
     // false: nobody sells to this country right now (Swiss pilot off).
     routed: Boolean(routing.merchant),
-    // The Stripe mode the order is sold in (Apollon: by routing; LLC: its key).
-    sellerMode: routing.mode ?? (merchant.code === 'LLC' && process.env.STRIPE_SECRET_KEY?.trim() ? stripeKeyMode(process.env.STRIPE_SECRET_KEY.trim()) : null),
-    bufferPercent: list.rules.shippingBufferPercent,
+    // The Stripe mode the order is sold in; its shipping legs share it.
+    sellerMode,
     priceVersionId: list.version.id,
     policies,
     problems,
@@ -412,7 +426,8 @@ async function refreshOrderQuotes(prisma: Prisma, order: any) {
   const legs = (['inbound', 'return'] as const).filter((leg) => shipping[leg] && new Date(shipping[leg].expiresAt).getTime() <= soon);
   if (!legs.length) return order;
   const lab = await prisma.digitisationLab.findUnique({ where: { code: order.labCode } });
-  const bufferPercent = (await currentPriceList(prisma)).rules.shippingBufferPercent;
+  const soldIn = orderSellerMode(order);
+  if (!soldIn) badInput('The payment mode of this order is unknown - please cancel it and order again. Nothing was charged.');
   const next = { ...shipping };
   for (const leg of legs) {
     const old = shipping[leg];
@@ -420,11 +435,21 @@ async function refreshOrderQuotes(prisma: Prisma, order: any) {
     if (!route?.enabled || !lab) badInput('Shipping for this order is paused - please cancel it and try again later. Nothing was charged.');
     const customer = leg === 'inbound' ? order.pickupAddress : order.returnAddress ?? order.pickupAddress;
     const media = (order.quote?.lines ?? []).map((line: any) => ({ sku: line.sku, quantity: line.quantity }));
-    const result = await quoteRoute(prisma, { userId: order.userId, route: route as any, lab: lab as any, currency: order.currency, itemCount: Number(order.quote?.itemCount ?? 1), media, customer, declaredValueCents: order.declaredValueCents, bufferPercent, customsCase: customsCaseFor(order.originalsChoice) });
+    // In the order's payment mode, on the route's current set-up; the new
+    // quote must match the old one exactly (account, service, currency,
+    // parcel) - nothing is guessed or substituted.
+    const result = await quoteRoute(prisma, { userId: order.userId, route: route as any, lab: lab as any, currency: order.currency, itemCount: Number(order.quote?.itemCount ?? 1), media, customer, declaredValueCents: order.declaredValueCents, mode: soldIn!, customsCase: leg === 'return' ? 'RETURN' : customsCaseFor(order.originalsChoice) });
     if (!result.quote) badInput(`${result.problem ?? 'Shipping could not be quoted again.'} Nothing was charged.`);
     const charged = (order.lines as any[]).find((line) => line.sku === (leg === 'inbound' ? 'SHIPPING_INBOUND' : 'SHIPPING_RETURN'))?.totalCents ?? old.amountCents;
     const row: any = await prisma.digitisationRateQuote.findUnique({ where: { id: result.quote!.id } });
-    const sameService = row.carrier === old.carrier && row.service === old.service;
+    const sameService =
+      row.mode === old.mode &&
+      row.carrier === old.carrier &&
+      row.service === old.service &&
+      Boolean(old.carrierAccountId) &&
+      row.carrierAccountId === old.carrierAccountId &&
+      row.rawCurrency === old.rawCurrency &&
+      sameParcel(row.parcel, old.parcel);
     const fx = await fxTable();
     if (!sameService || convertCents(row.rawCents, row.rawCurrency, order.currency, fx) > charged) {
       badInput('The shipping price has changed since you placed this order. Please cancel it and order again to see the new price. Nothing was charged.');
@@ -449,14 +474,24 @@ async function createStripeSession(prisma: Prisma, order: any, email: string | n
     const soldIn = order.quote?.sellerMode ?? null;
     if (!mode) badInput('Payment is not available at the moment - nothing was charged.');
     if (soldIn && soldIn !== mode) badInput(`This order was placed as a ${soldIn === 'TEST' ? 'test' : 'live'} order and cannot be paid in ${mode === 'TEST' ? 'test' : 'live'} mode - nothing was charged.`);
-    if (mode === 'LIVE' && !(await apollonLiveMarkets(prisma)).includes(order.country)) badInput('Orders from this country are paused at the moment - nothing was charged.');
+    if (mode === 'LIVE' && !(await apollonActiveLiveMarkets(prisma)).includes(order.country)) badInput('Orders from this country are paused at the moment - nothing was charged.');
     const account = await verifyMerchantAccount('APOLLON_CH');
     if (account !== order.merchantAccountRef) badInput('This order belongs to another payment account - please contact support.');
+  }
+  // Every quoted leg of a drop-off order must be in the mode the order is
+  // paid in (also on "Pay now"): live postage is never paid with test
+  // money, nor a test label with live money.
+  if (order.deliveryMethod === 'DROP_OFF') {
+    const shipping = order.quote?.shipping ?? {};
+    for (const leg of [shipping.inbound, shipping.return].filter(Boolean)) {
+      if (legModeProblem(leg.mode, orderSellerMode(order))) badInput('This order cannot be paid: its shipping was quoted in another payment mode. Please cancel it and order again - nothing was charged.');
+    }
   }
   const metadata = { userId: order.userId, type: 'digitisation', refId: order.id, orderNumber: order.number, merchant: merchant.code };
   const service = order.quote.serviceCents as number;
   const extras = (order.lines as any[]).filter((line) => EXTRA_SKUS.includes(line.sku));
-  return stripeForMerchant(merchant.code).checkout.sessions.create({
+  // The seller's key for the mode the order was sold in.
+  return stripeForOrder(order).checkout.sessions.create({
     mode: 'payment',
     // A pilot session lives 30 minutes (Stripe's minimum), so switching the
     // pilot off closes the payment window quickly. A drop-off order's page
@@ -706,11 +741,11 @@ export const digitisationOrderResolvers = {
       if (isCrossBorder(prepared.routes.inbound, prepared.lab) && prepared.declaredValueCents <= 0) return empty(['Enter the value of your recordings: it goes on the customs declaration.']);
       const recent = await prisma.digitisationRateQuote.count({ where: { userId: user.id, createdAt: { gt: new Date(Date.now() - 60 * 60_000) } } });
       if (recent > 300) return empty(['Too many price requests - please try again in an hour.']);
-      const base = { userId: user.id, lab: prepared.lab, currency: prepared.quote.currency, itemCount: prepared.quote.itemCount, media: prepared.media, declaredValueCents: prepared.declaredValueCents, bufferPercent: prepared.bufferPercent, customsCase: customsCaseFor(prepared.originals) };
+      const mode = prepared.sellerMode!;
+      const base = { userId: user.id, lab: prepared.lab, currency: prepared.quote.currency, itemCount: prepared.quote.itemCount, media: prepared.media, declaredValueCents: prepared.declaredValueCents, mode, customsCase: customsCaseFor(prepared.originals) };
       try {
-        const mode = await activeMode(prisma, 'EASYPOST');
         const inbound = await quoteRoute(prisma, { ...base, route: prepared.routes.inbound, customer: sender });
-        const back = prepared.originals === 'RETURN' && prepared.routes.ret ? await quoteRoute(prisma, { ...base, route: prepared.routes.ret, customer: ret ?? sender }) : null;
+        const back = prepared.originals === 'RETURN' && prepared.routes.ret ? await quoteRoute(prisma, { ...base, route: prepared.routes.ret, customer: ret ?? sender, customsCase: 'RETURN' }) : null;
         const problems = [inbound.problem, back?.problem].filter((problem): problem is string => Boolean(problem));
         const present = (entry: any) => ({ ...entry, dropOffCarrier: entry.dropOff?.carrierName ?? null, dropOffUrl: entry.dropOff?.url ?? null });
         return { inbound: inbound.quote ? [present(inbound.quote)] : [], returnOptions: back?.quote ? [present(back.quote)] : [], problems, mode };
@@ -775,6 +810,11 @@ export const digitisationOrderResolvers = {
         prisma.digitisationRateQuote.findUnique({ where: { id: prepared.quotes.inbound!.id } }),
         prepared.quotes.ret ? prisma.digitisationRateQuote.findUnique({ where: { id: prepared.quotes.ret.id } }) : null,
       ]);
+      // Price, payment and label in one mode; every leg on a named account.
+      for (const row of [inboundRow, returnRow].filter(Boolean) as any[]) {
+        if (legModeProblem(row.mode, prepared.sellerMode)) badInput('The shipping price was made in another payment mode - please review the price again.');
+        if (!row.carrierAccountId) badInput('Shipping could not be quoted on a named carrier account - please review the price again.');
+      }
       // The pilot's Stripe key must belong to Apollon's own account; the
       // account id is written onto the order and never changes.
       let merchantAccountRef: string | null = null;

@@ -7,11 +7,15 @@ import {
   CH_PILOT_SETTING,
   CH_PILOT_MARKETS_SETTING,
   CH_PILOT_LIVE_SETTING,
+  CH_PILOT_LIVE_CREDENTIALS_SETTING,
   PILOT_COUNTRY,
   PILOT_MARKETS,
   apollonLiveMarkets,
+  apollonActiveLiveMarkets,
   apollonPilotMarkets,
   chPilotEnabled,
+  currentLiveFingerprint,
+  liveActivationFingerprints,
   keyIsLive,
   merchantAccountId,
   merchantSecretKey,
@@ -80,6 +84,11 @@ async function pilotStatus(prisma: Prisma) {
   const inbound = routes.find((route: any) => route.direction === 'INBOUND');
   const routeProblems = inbound ? routeBlockers(inbound as any, lab as any) : ['No CH inbound route exists.'];
   if (!inbound?.enabled) problems.push(`The CH -> CH shipping route is off${routeProblems.length ? `: ${routeProblems.join(' ')}` : '.'}`);
+  // Activated markets whose credentials changed since: closed until activated again.
+  const activated = await apollonLiveMarkets(prisma);
+  const effective = await apollonActiveLiveMarkets(prisma);
+  const stale = activated.filter((market) => !effective.includes(market));
+  if (stale.length) problems.push(`Live orders are closed in ${stale.join(', ')}: the live credentials changed since activation - check them and activate again.`);
   return {
     enabled: await chPilotEnabled(prisma),
     stripeConfigured: Boolean(key && merchantAccountId('APOLLON_CH')),
@@ -93,14 +102,20 @@ async function pilotStatus(prisma: Prisma) {
     // Markets sold by Apollon, and those explicitly activated for live
     // (public) orders. All others take admin test orders only.
     markets: await apollonPilotMarkets(prisma),
-    liveMarkets: await apollonLiveMarkets(prisma),
+    liveMarkets: effective,
     problems,
   };
 }
 
-async function saveLiveMarkets(prisma: any, userId: string, before: string[], after: string[]) {
+async function saveLiveMarkets(prisma: any, userId: string, before: string[], after: string[], fingerprint?: { market: string; value: string }) {
   const value = JSON.stringify(after);
   await prisma.adminSetting.upsert({ where: { key: CH_PILOT_LIVE_SETTING }, create: { key: CH_PILOT_LIVE_SETTING, value }, update: { value } });
+  // The credentials each activation was made with (a hash, never a key).
+  const recorded = await liveActivationFingerprints(prisma);
+  const prints = Object.fromEntries(Object.entries(recorded).filter(([market]) => after.includes(market)));
+  if (fingerprint) prints[fingerprint.market] = fingerprint.value;
+  const printValue = JSON.stringify(prints);
+  await prisma.adminSetting.upsert({ where: { key: CH_PILOT_LIVE_CREDENTIALS_SETTING }, create: { key: CH_PILOT_LIVE_CREDENTIALS_SETTING, value: printValue }, update: { value: printValue } });
   if (JSON.stringify(before) !== value) {
     await auditAdminChange(prisma, userId, { area: 'digitisation.settings', action: 'ch-pilot-live-markets', target: CH_PILOT_LIVE_SETTING, before: JSON.stringify(before), after: value });
   }
@@ -174,8 +189,13 @@ export const digitisationLabResolvers = {
         const status = await pilotStatus(prisma);
         if (!status.accountVerified) badInput(`Apollon's Stripe account is not verified: ${status.problems.join(' ')}`);
       }
+      // The live credentials this activation is made with: Stripe live key,
+      // account and webhook secret, EasyPost live key. Changing any of them
+      // later closes the market again.
+      const fingerprint = live ? await currentLiveFingerprint(prisma) : null;
+      if (live && !fingerprint) badInput("Live orders need Apollon's live Stripe key, account id and webhook secret, and the EasyPost live key.");
       const next = live ? [...new Set([...current, code])].sort() : current.filter((entry) => entry !== code);
-      await saveLiveMarkets(prisma, user!.id, current, next);
+      await saveLiveMarkets(prisma, user!.id, current, next, fingerprint ? { market: code, value: fingerprint } : undefined);
       return pilotStatus(prisma);
     },
 

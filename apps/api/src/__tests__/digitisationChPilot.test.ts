@@ -4,6 +4,7 @@ import {
   MERCHANTS,
   checkDigitisationSession,
   keyIsLive,
+  liveCredentialFingerprint,
   merchantForNewOrder,
   merchantKeyForMode,
   merchantOf,
@@ -14,6 +15,7 @@ import {
   sellerInfo,
 } from '../lib/digitisationMerchants';
 import { orderStatusAfterTracking } from '../lib/digitisationShipping';
+import { legModeProblem, matchesRoute } from '../lib/digitisationDropOff';
 import { checkoutTotals } from '../lib/digitisationOrders';
 import { DEFAULT_RULES, computeQuote, priceTable } from '../lib/digitisationPricing';
 import { linkToken, verifyLinkToken } from '../lib/signedLinks';
@@ -236,5 +238,61 @@ describe('Swiss pilot: e-mails name the seller', () => {
     expect(pilot.html).toContain('prepaid shipping label');
     const llc = await digitisationOrderMail(prisma, 'ORDER_CONFIRMED', order, { name: 'Ada' }, 'https://mymusic.coach');
     expect(llc.html).toContain('Bruneau Music &amp; Media Group LLC (Texas, US)');
+  });
+});
+
+describe('Price, payment and label bound together', () => {
+  it('requires the EasyPost mode of every leg to match the Stripe mode of the order', () => {
+    expect(legModeProblem('LIVE', 'LIVE')).toBeNull();
+    expect(legModeProblem('TEST', 'TEST')).toBeNull();
+    expect(legModeProblem('TEST', 'LIVE')).toMatch(/test mode, the payment is in live mode/);
+    expect(legModeProblem('LIVE', 'TEST')).toMatch(/live mode, the payment is in test mode/);
+    expect(legModeProblem(undefined, 'LIVE')).not.toBeNull();
+    expect(legModeProblem('LIVE', null)).toMatch(/unknown/);
+  });
+
+  it('never attributes a rate without a named carrier account to the route', () => {
+    const route = { carrier: 'UPS', service: 'Standard', carrierAccountIds: ['ca_ups_apollon'] };
+    expect(matchesRoute({ id: 'r1', carrier: 'UPS', service: 'Standard', rate: '10.00', currency: 'CHF', carrier_account_id: 'ca_ups_apollon' } as any, route)).toBe(true);
+    expect(matchesRoute({ id: 'r2', carrier: 'UPS', service: 'Standard', rate: '10.00', currency: 'CHF' } as any, route)).toBe(false);
+    expect(matchesRoute({ id: 'r3', carrier: 'UPS', service: 'Standard', rate: '10.00', currency: 'CHF', carrier_account_id: 'ca_other' } as any, route)).toBe(false);
+    expect(matchesRoute({ id: 'r4', carrier: 'UPS', service: 'Expedited', rate: '9.00', currency: 'CHF', carrier_account_id: 'ca_ups_apollon' } as any, route)).toBe(false);
+  });
+
+  it('binds live activation to the exact live credentials', () => {
+    const parts = { stripeKey: 'sk_live_apollon', accountId: 'acct_apollon', webhookSecret: 'whsec_live', easypostKey: 'EZAK_live' };
+    const print = liveCredentialFingerprint(parts);
+    expect(print).toMatch(/^[0-9a-f]{32}$/);
+    expect(print).not.toContain('apollon');
+    for (const change of [{ stripeKey: 'sk_live_other' }, { accountId: 'acct_other' }, { webhookSecret: 'whsec_new' }, { easypostKey: 'EZAK_new' }]) {
+      expect(liveCredentialFingerprint({ ...parts, ...change })).not.toBe(print);
+    }
+    // No live key, or anything missing: nothing can be activated.
+    expect(liveCredentialFingerprint({ ...parts, stripeKey: 'sk_test_apollon' })).toBeNull();
+    for (const missing of ['stripeKey', 'accountId', 'webhookSecret', 'easypostKey']) expect(liveCredentialFingerprint({ ...parts, [missing]: null })).toBeNull();
+  });
+
+  it('shows carrier postage as quoted, return postage and import charges on their own lines, no buffer', () => {
+    const quote = computeQuote({ country: 'DE', lines: [{ sku: 'CASSETTE', quantity: 2 }] }, priceTable([{ sku: 'CASSETTE', currency: 'EUR', amountCents: 3300 }]), DEFAULT_RULES);
+    const totals = checkoutTotals(quote, {
+      labCountry: 'CH',
+      originals: 'RETURN',
+      declaredValueCents: 10000,
+      insured: false,
+      rules: { ...DEFAULT_RULES, shippingBufferPercent: 5 },
+      shipping: {
+        inbound: { amountCents: 2105, label: 'UPS Standard', rawCents: 2000, rawCurrency: 'CHF' },
+        ret: { amountCents: 2210, label: 'UPS Standard', rawCents: 2100, rawCurrency: 'CHF' },
+      },
+      importCharges: [{ leg: 'INBOUND', dutyCents: 0, taxCents: 810, brokerageCents: 1500 }],
+    });
+    const lines = Object.fromEntries(totals.extraLines.map((line) => [line.sku, line]));
+    // The quoted amount is passed through unchanged (the 5% rule only applies to estimates).
+    expect(lines.SHIPPING_INBOUND).toMatchObject({ totalCents: 2105 });
+    expect(lines.SHIPPING_INBOUND.label).toContain('carrier price CHF 20.00 converted at the ECB rate');
+    expect(lines.SHIPPING_RETURN).toMatchObject({ totalCents: 2210 });
+    expect(lines.SHIPPING_RETURN.label).toMatch(/^Return postage for your originals \(UPS Standard, carrier price CHF 21.00/);
+    expect(lines.IMPORT_CHARGES).toMatchObject({ totalCents: 810 });
+    expect(lines.IMPORT_BROKERAGE).toMatchObject({ totalCents: 1500 });
   });
 });

@@ -83,10 +83,13 @@ export const digitisationRouteResolvers = {
     },
 
     // A dry-run quote on a route for a sample customer address: the price
-    // and currency the account returns. No label is bought. Uses the
-    // active EasyPost key (TEST or LIVE).
-    async previewDigitisationRouteQuote(_: unknown, { market, direction, address, itemCount, declaredValueCents }: any, { prisma, user }: GraphQLContext) {
+    // and currency the account returns. No label is bought, and it works
+    // while the route is off. Uses the EasyPost key of the chosen mode
+    // (default: the active one) - LIVE to compare with the carrier portal.
+    async previewDigitisationRouteQuote(_: unknown, { market, direction, address, itemCount, declaredValueCents, mode }: any, { prisma, user }: GraphQLContext) {
       requireRole(user, 'ADMIN');
+      if (mode != null && mode !== 'TEST' && mode !== 'LIVE') badInput('Mode is TEST or LIVE.');
+      const useMode = (mode ?? (await activeMode(prisma, 'EASYPOST'))) as 'TEST' | 'LIVE';
       const route = await findRoute(prisma, market, direction);
       const lab = await prisma.digitisationLab.findUnique({ where: { code: route.labCode } });
       if (!lab) badInput(`Lab ${route.labCode} does not exist.`);
@@ -110,14 +113,16 @@ export const digitisationRouteResolvers = {
           media: [{ sku: 'CASSETTE', quantity: count }],
           customer: customer!,
           declaredValueCents: Math.max(0, Math.trunc(Number(declaredValueCents ?? 10000))),
-          bufferPercent: 0,
+          mode: useMode,
         });
+        const row: any = result.quote ? await prisma.digitisationRateQuote.findUnique({ where: { id: result.quote.id } }) : null;
         return {
-          mode: await activeMode(prisma, 'EASYPOST'),
+          mode: useMode,
           amountCents: result.quote?.rawCents ?? null,
           currency: result.quote?.rawCurrency ?? null,
           carrier: result.quote?.carrier ?? null,
           service: result.quote?.service ?? null,
+          carrierAccountId: row?.carrierAccountId ?? null,
           problem: result.problem,
         };
       } catch (error: any) {

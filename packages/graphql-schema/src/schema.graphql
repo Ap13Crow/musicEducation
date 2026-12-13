@@ -2963,6 +2963,8 @@ type DigitisationRouteQuotePreview {
   currency: String
   carrier: String
   service: String
+  # The carrier account EasyPost priced on (one of the route's).
+  carrierAccountId: String
   problem: String
 }
 
@@ -3335,7 +3337,9 @@ type Query {
   digitisationChPilotStatus: DigitisationChPilotStatus!
   # ADMIN: shipping routes and a dry-run quote (nothing is bought).
   digitisationRoutes: [DigitisationRoute!]!
-  previewDigitisationRouteQuote(market: String!, direction: String!, address: DigitisationAddressInput!, itemCount: Int, declaredValueCents: Int): DigitisationRouteQuotePreview!
+  # mode TEST or LIVE (default: the active EasyPost mode). Works while the
+  # route is off; creates an EasyPost shipment but buys nothing.
+  previewDigitisationRouteQuote(market: String!, direction: String!, address: DigitisationAddressInput!, itemCount: Int, declaredValueCents: Int, mode: String): DigitisationRouteQuotePreview!
   # Support (slice 5c). supportTicket is open to its owner, admins and
   # guests with the key from our e-mail.
   supportTicketTypes: [SupportTicketType!]!

@@ -48,7 +48,22 @@ type Db = PrismaClient | any;
 // The label cannot be issued on the agreed terms: hold, never retry blindly.
 export class LabelTermsError extends Error {}
 
-const withBuffer = (cents: number, percent: number) => Math.round((cents * (100 + percent)) / 100);
+// Price, payment and label are bound together: a leg is quoted and bought
+// with the EasyPost key of the same mode as the Stripe payment of its order
+// (live with live, test with test). A missing or other mode is refused.
+export type LogisticsMode = 'TEST' | 'LIVE';
+// The packed box of a quote and of a purchase are the same parcel (compared
+// field by field: stored JSON does not keep key order).
+export function sameParcel(a: any, b: any): boolean {
+  const fields = ['lengthCm', 'widthCm', 'heightCm', 'weightKg'];
+  return Boolean(a && b) && fields.every((field) => Number(a[field]) === Number(b[field]));
+}
+
+export function legModeProblem(legMode: unknown, sellerMode: unknown): string | null {
+  if (sellerMode !== 'TEST' && sellerMode !== 'LIVE') return 'The payment mode of this order is unknown.';
+  if (legMode !== sellerMode) return `The shipping quote was made in ${String(legMode ?? 'no').toLowerCase()} mode, the payment is in ${String(sellerMode).toLowerCase()} mode.`;
+  return null;
+}
 
 export async function loadRoute(prisma: Db, market: string, direction: RouteDirection): Promise<Route | null> {
   return prisma.digitisationRoute.findUnique({ where: { market_direction: { market, direction } } });
@@ -65,10 +80,12 @@ export function packedParcel(lab: Pick<RouteLab, 'parcelPresets'>, itemCount: nu
   return { packed: { ...packed, box: { lengthCm, widthCm, heightCm, weightKg } }, max: maxItemsPerParcel(presets) };
 }
 
-function matchesRoute(rate: EpRate, route: Pick<Route, 'carrier' | 'service' | 'carrierAccountIds'>): boolean {
+// A rate counts only when EasyPost names its carrier account and that
+// account is one of the given ones: a rate without an account is never
+// attributed to one by guessing.
+export function matchesRoute(rate: EpRate, route: Pick<Route, 'carrier' | 'service' | 'carrierAccountIds'>): boolean {
   if (rate.carrier !== route.carrier || rate.service !== route.service) return false;
-  // EasyPost names the account of each rate; it must be one of the route's.
-  return !rate.carrier_account_id || route.carrierAccountIds.includes(rate.carrier_account_id);
+  return Boolean(rate.carrier_account_id) && route.carrierAccountIds.includes(rate.carrier_account_id!);
 }
 
 export type RouteQuote = {
@@ -82,6 +99,8 @@ export type RouteQuote = {
   currency: string;
   rawCents: number;
   rawCurrency: string;
+  // The EasyPost mode (TEST/LIVE) the quote was made in.
+  mode: string;
   expiresAt: Date;
   dropOff: DropOffInfo | null;
 };
@@ -98,6 +117,7 @@ export function presentRouteQuote(row: any): RouteQuote {
     currency: row.currency,
     rawCents: row.rawCents,
     rawCurrency: row.rawCurrency,
+    mode: row.mode,
     expiresAt: row.expiresAt,
     dropOff: row.dropOff ?? null,
   };
@@ -112,7 +132,9 @@ export type RouteQuoteInput = {
   media: MediaLine[];
   customer: PostalAddress;
   declaredValueCents: number;
-  bufferPercent: number;
+  // The EasyPost mode to quote in: the Stripe mode the order is paid in.
+  // Omitted only by the admin preview (which names its own).
+  mode?: LogisticsMode;
   // Whether the originals come back: the customs treatment (and so the
   // declaration and the quote) differs. Return legs are always RETURN.
   customsCase?: CustomsCase;
@@ -125,7 +147,7 @@ export function legCustomsCase(route: Pick<Route, 'direction'>, customsCase?: Cu
 }
 
 // The transport of one leg, with everything that determines its price.
-export function routeShipmentInputs(input: Omit<RouteQuoteInput, 'userId' | 'bufferPercent' | 'now'>) {
+export function routeShipmentInputs(input: Omit<RouteQuoteInput, 'userId' | 'mode' | 'now'>) {
   const { packed, max } = packedParcel(input.lab, input.itemCount);
   if (!packed) throw new ShippingInputError(`We can ship up to ${max} items in one parcel - please contact us for larger collections.`);
   const labAddress = labEpAddress(input.lab);
@@ -163,7 +185,8 @@ export async function quoteRoute(prisma: Db, input: RouteQuoteInput, clientOverr
     throw error;
   }
   const { packed, from, to, hash } = shipmentInputs;
-  const { client, mode } = clientOverride ?? (await easypostFor(prisma));
+  const { client, mode } = clientOverride ?? (await easypostFor(prisma, input.mode));
+  if (input.mode && mode !== input.mode) return { quote: null, problem: 'Shipping prices are not available at the moment. Please contact us.' };
   const now = input.now ?? new Date();
   const fresh = await prisma.digitisationRateQuote.findFirst({
     where: { userId: input.userId, routeId: route.id, addressHash: hash, mode, usedAt: null, expiresAt: { gt: new Date(now.getTime() + 30 * 60_000) } },
@@ -207,6 +230,7 @@ export async function quoteRoute(prisma: Db, input: RouteQuoteInput, clientOverr
     return { quote: null, problem: `The carrier cannot find your address (${why}). Please check the street, house number and postal code.` };
   }
   const rate = (shipment.rates ?? []).find((entry) => matchesRoute(entry, route) && rateCents(entry) > 0);
+  // matchesRoute guarantees the rate names one of the route's accounts.
   if (!rate) {
     logger.warn({ route: route.id, messages: shipment.messages }, 'The route service returned no rate');
     return { quote: null, problem: `${rateLabel(route.carrier!, route.service!)} is not available for ${what} from this address at the moment. Please contact us.` };
@@ -223,7 +247,7 @@ export async function quoteRoute(prisma: Db, input: RouteQuoteInput, clientOverr
       labCode: lab.code,
       provider: route.provider,
       routeId: route.id,
-      carrierAccountId: rate.carrier_account_id ?? route.carrierAccountIds[0] ?? null,
+      carrierAccountId: rate.carrier_account_id!,
       declaredValueCents: input.declaredValueCents,
       parcel: packed.box,
       dropOff,
@@ -234,7 +258,9 @@ export async function quoteRoute(prisma: Db, input: RouteQuoteInput, clientOverr
       deliveryDays: rate.delivery_days ?? null,
       rawCents: rateCents(rate),
       rawCurrency: rate.currency,
-      amountCents: withBuffer(convertCents(rateCents(rate), rate.currency, input.currency, fx), input.bufferPercent),
+      // The carrier's price as quoted, converted at the ECB rate only when
+      // the checkout currency differs - no buffer is added.
+      amountCents: rate.currency === input.currency ? rateCents(rate) : convertCents(rateCents(rate), rate.currency, input.currency, fx),
       currency: input.currency,
       addressHash: hash,
       expiresAt: new Date(now.getTime() + RATE_QUOTE_MINUTES * 60_000),
@@ -290,7 +316,9 @@ export function routeSnapshot(row: any) {
 }
 
 // ── Buying a label on the agreed terms ──────────────────────────────────────
-type Terms = { carrier: string; service: string; carrierAccountIds: string[]; currency: string; ceilingCents: number; quotedAt: Date | null };
+// The exact quoted carrier account, service and currency: re-rating and the
+// purchase never move to another account, service or currency.
+type Terms = { carrier: string; service: string; carrierAccountId: string; currency: string; ceilingCents: number; quotedAt: Date | null };
 
 function bought(shipment: EpShipment | null): boolean {
   return Boolean(shipment && (shipment.postage_label?.label_url || shipment.postage_label?.label_pdf_url) && shipment.tracking_code);
@@ -311,9 +339,9 @@ export async function purchaseOnTerms(prisma: Db, client: EasyPostClient, row: a
   let rates: EpRate[] = current.rates ?? [];
   // An old quote is re-rated so a price change is seen before buying.
   if (stale || !rates.some((rate) => rate.id === row.easypostRateId)) rates = (await client.rerateShipment(row.easypostShipmentId)).rates ?? [];
-  const route = { carrier: terms.carrier, service: terms.service, carrierAccountIds: terms.carrierAccountIds };
+  const route = { carrier: terms.carrier, service: terms.service, carrierAccountIds: [terms.carrierAccountId] };
   const rate = rates.find((entry) => entry.id === row.easypostRateId && matchesRoute(entry, route)) ?? rates.find((entry) => matchesRoute(entry, route));
-  if (!rate) throw new LabelTermsError(`${label} is no longer offered for this parcel.`);
+  if (!rate) throw new LabelTermsError(`${label} on carrier account ${terms.carrierAccountId} is no longer offered for this parcel.`);
   if (rate.currency !== terms.currency) throw new LabelTermsError(`${label} is now priced in ${rate.currency}, the quote was in ${terms.currency}.`);
   if (rateCents(rate) > terms.ceilingCents) {
     throw new LabelTermsError(`${label} now costs ${(rateCents(rate) / 100).toFixed(2)} ${rate.currency}, the quote was ${(terms.ceilingCents / 100).toFixed(2)} ${terms.currency}.`);
@@ -353,9 +381,13 @@ const ceiling = (quoted: number, approved: number | null | undefined) => Math.ma
 export async function issueInboundLabel(prisma: Db, order: any, clientOverride?: { client: EasyPostClient; mode: string }): Promise<any> {
   const snapshot = order.quote?.shipping?.inbound;
   if (!snapshot?.routeId || !snapshot?.shipmentId) throw new LabelTermsError('The order has no quoted label to buy.');
+  if (!snapshot.carrierAccountId) throw new LabelTermsError('The quote names no carrier account - no label is bought on a guessed account.');
+  const modeProblem = legModeProblem(snapshot.mode, order.quote?.sellerMode);
+  if (modeProblem) throw new LabelTermsError(modeProblem);
   const route = await prisma.digitisationRoute.findUnique({ where: { id: snapshot.routeId } });
   if (!route) throw new LabelTermsError(`Route ${snapshot.routeId} no longer exists.`);
-  const { client } = clientOverride ?? (await easypostFor(prisma, snapshot.mode));
+  const { client, mode } = clientOverride ?? (await easypostFor(prisma, snapshot.mode));
+  if (mode !== snapshot.mode) throw new LabelTermsError(`The label must be bought in ${String(snapshot.mode).toLowerCase()} mode.`);
   let row = await prisma.digitisationShipment.findFirst({ where: { orderId: order.id, direction: 'INBOUND', routeId: { not: null }, status: { not: 'CANCELLED' } } });
   if (!row) {
     row = await prisma.digitisationShipment.create({
@@ -382,7 +414,7 @@ export async function issueInboundLabel(prisma: Db, order: any, clientOverride?:
     prisma,
     client,
     row,
-    { carrier: snapshot.carrier, service: snapshot.service, carrierAccountIds: route.carrierAccountIds, currency: snapshot.rawCurrency, ceilingCents: ceiling(snapshot.rawCents, row.approvedCostCents), quotedAt: snapshot.quotedAt ? new Date(snapshot.quotedAt) : null },
+    { carrier: snapshot.carrier, service: snapshot.service, carrierAccountId: snapshot.carrierAccountId, currency: snapshot.rawCurrency, ceilingCents: ceiling(snapshot.rawCents, row.approvedCostCents), quotedAt: snapshot.quotedAt ? new Date(snapshot.quotedAt) : null },
     insurance,
   );
   const data = labelData(shipment);
@@ -510,9 +542,15 @@ export async function issueReturnLabel(prisma: Db, order: any, lab: RouteLab, ac
   if (!RETURN_READY_STATUSES.includes(order.status)) throw new ShippingInputError('The originals can be sent back once the parcel has arrived at the lab.');
   const snapshot = order.quote?.shipping?.return;
   if (!snapshot?.routeId) throw new ShippingInputError('No return shipping was quoted for this order.');
+  if (!snapshot.carrierAccountId) throw new ShippingInputError('The return quote names no carrier account - no label is bought on a guessed account.');
+  const modeProblem = legModeProblem(snapshot.mode, order.quote?.sellerMode);
+  if (modeProblem) throw new ShippingInputError(modeProblem);
   const route: Route | null = await prisma.digitisationRoute.findUnique({ where: { id: snapshot.routeId } });
   if (!route) throw new ShippingInputError(`Route ${snapshot.routeId} no longer exists.`);
-  const { client, mode } = options.clientOverride ?? (await easypostFor(prisma));
+  // The order's mode, never the currently active one.
+  const { client, mode } = options.clientOverride ?? (await easypostFor(prisma, snapshot.mode));
+  if (mode !== snapshot.mode) throw new ShippingInputError(`The return label must be bought in ${String(snapshot.mode).toLowerCase()} mode.`);
+  const pinned = { carrier: snapshot.carrier, service: snapshot.service, carrierAccountIds: [snapshot.carrierAccountId] };
 
   let row = await prisma.digitisationShipment.findFirst({ where: { orderId: order.id, direction: 'RETURN', status: { not: 'CANCELLED' } } });
   if (row && row.status !== 'CREATED') throw new ShippingInputError('A return label exists already.');
@@ -520,6 +558,10 @@ export async function issueReturnLabel(prisma: Db, order: any, lab: RouteLab, ac
     const customer: PostalAddress = order.returnAddress ?? order.pickupAddress;
     const media: MediaLine[] = (order.quote?.lines ?? []).map((line: any) => ({ sku: line.sku, quantity: line.quantity }));
     const { packed, from, to } = routeShipmentInputs({ route, lab, currency: order.currency, itemCount: Number(order.quote?.itemCount ?? 1), media, customer, declaredValueCents: order.declaredValueCents, customsCase: 'RETURN' });
+    // The quoted parcel: a changed lab preset is not bought silently.
+    if (!sameParcel(packed.box, snapshot.parcel)) {
+      throw new ShippingInputError('The packed parcel differs from the one quoted at checkout - check the lab parcel presets, or approve the return label by hand.');
+    }
     const declaredUsd = convertCents(order.declaredValueCents, order.currency, 'USD', await fxTable());
     const shipment = await client.createShipment({
       from,
@@ -527,10 +569,10 @@ export async function issueReturnLabel(prisma: Db, order: any, lab: RouteLab, ac
       parcel: packed.parcel,
       customs: customsFor({ fromCountry: from.country, toCountry: to.country, leg: 'RETURN', media, declaredValueUsdCents: declaredUsd, signer: lab.legalName || lab.name, customsCase: 'RETURN', procedure: treatmentFor(route, 'RETURN')?.procedure ?? null }),
       reference: order.number,
-      carrierAccounts: route.carrierAccountIds,
+      carrierAccounts: [snapshot.carrierAccountId],
       options: (route.providerOptions ?? {}) as Record<string, unknown>,
     });
-    const rate = (shipment.rates ?? []).find((entry) => matchesRoute(entry, { carrier: snapshot.carrier, service: snapshot.service, carrierAccountIds: route.carrierAccountIds }));
+    const rate = (shipment.rates ?? []).find((entry) => matchesRoute(entry, pinned));
     row = await prisma.digitisationShipment.create({
       data: {
         orderId: order.id,
@@ -538,7 +580,7 @@ export async function issueReturnLabel(prisma: Db, order: any, lab: RouteLab, ac
         mode,
         provider: route.provider,
         routeId: route.id,
-        carrierAccountId: rate?.carrier_account_id ?? snapshot.carrierAccountId,
+        carrierAccountId: snapshot.carrierAccountId,
         carrier: snapshot.carrier,
         service: snapshot.service,
         easypostShipmentId: shipment.id,
@@ -559,7 +601,7 @@ export async function issueReturnLabel(prisma: Db, order: any, lab: RouteLab, ac
       client,
       row,
       // A fresh shipment: its rates are current.
-      { carrier: snapshot.carrier, service: snapshot.service, carrierAccountIds: route.carrierAccountIds, currency: snapshot.rawCurrency, ceilingCents: ceiling(snapshot.rawCents, row.approvedCostCents), quotedAt: row.createdAt },
+      { carrier: snapshot.carrier, service: snapshot.service, carrierAccountId: snapshot.carrierAccountId, currency: snapshot.rawCurrency, ceilingCents: ceiling(snapshot.rawCents, row.approvedCostCents), quotedAt: row.createdAt },
       insurance,
     );
   } catch (error: any) {

@@ -1,7 +1,7 @@
 'use client';
 
 import { useState } from 'react';
-import { gql, useMutation, useQuery } from '@apollo/client';
+import { gql, useLazyQuery, useMutation, useQuery } from '@apollo/client';
 
 // Admin → Digitisation → Shipping routes (docs/plans/digitisation-service.md,
 // "Drop-off shipping"): per market and direction the carrier account and
@@ -34,6 +34,14 @@ const RECORD_CHECK = gql`
 const SET_ENABLED = gql`
   mutation SetDigitisationRouteEnabled($market: String!, $direction: String!, $enabled: Boolean!) {
     setDigitisationRouteEnabled(market: $market, direction: $direction, enabled: $enabled) { ${ROUTE_FIELDS} }
+  }
+`;
+
+const PREVIEW = gql`
+  query PreviewDigitisationRouteQuote($market: String!, $direction: String!, $address: DigitisationAddressInput!, $itemCount: Int, $declaredValueCents: Int, $mode: String) {
+    previewDigitisationRouteQuote(market: $market, direction: $direction, address: $address, itemCount: $itemCount, declaredValueCents: $declaredValueCents, mode: $mode) {
+      mode amountCents currency carrier service carrierAccountId problem
+    }
   }
 `;
 
@@ -142,6 +150,69 @@ function RouteEditor({ route, onDone }: { route: any; onDone(): void }) {
   );
 }
 
+// A dry-run price on this route for a sample address, also while the route
+// is off: compare the LIVE price with the carrier portal before the RATE
+// check. Nothing is bought.
+function RatePreview({ route }: { route: any }) {
+  const [form, setForm] = useState({ name: 'Rate check', street1: '', postalCode: '', city: '', region: '', phone: '', itemCount: '5', declaredValue: '100', mode: 'LIVE' });
+  const [run, { data, loading, error }] = useLazyQuery(PREVIEW, { fetchPolicy: 'network-only' });
+  const result = data?.previewDigitisationRouteQuote;
+  const input = (key: keyof typeof form, label: string) => (
+    <label className="block text-sm">
+      <span className="font-medium text-gray-700">{label}</span>
+      <input value={form[key]} onChange={(event) => setForm({ ...form, [key]: event.target.value })} className="input mt-1 w-full" />
+    </label>
+  );
+  return (
+    <div className="mt-3 space-y-3 rounded-lg border border-gray-200 bg-gray-50 p-4">
+      <p className="text-xs text-muted">Sample customer address in {route.market}. Creates an EasyPost shipment in the chosen mode; no label is bought.</p>
+      <div className="grid gap-3 sm:grid-cols-3">
+        {input('street1', 'Street')}
+        {input('postalCode', 'Postal code')}
+        {input('city', 'City')}
+        {route.market === 'US' && input('region', 'State')}
+        {input('phone', 'Phone')}
+        {input('itemCount', 'Items')}
+        {input('declaredValue', `Declared value (${route.rateCurrency ?? 'route currency'})`)}
+        <label className="block text-sm">
+          <span className="font-medium text-gray-700">EasyPost mode</span>
+          <select value={form.mode} onChange={(event) => setForm({ ...form, mode: event.target.value })} className="input mt-1 w-full">
+            <option value="LIVE">LIVE</option>
+            <option value="TEST">TEST</option>
+          </select>
+        </label>
+      </div>
+      <button
+        type="button"
+        className="btn-secondary text-sm"
+        disabled={loading}
+        onClick={() =>
+          run({
+            variables: {
+              market: route.market,
+              direction: route.direction,
+              address: { name: form.name, street1: form.street1, postalCode: form.postalCode, city: form.city, region: form.region || null, country: route.market, phone: form.phone },
+              itemCount: Number(form.itemCount) || 5,
+              declaredValueCents: cents(form.declaredValue || '0'),
+              mode: form.mode,
+            },
+          })
+        }
+      >
+        {loading ? 'Pricing…' : 'Get price'}
+      </button>
+      {error && <p className="text-sm text-red-700">{error.graphQLErrors?.[0]?.message ?? error.message}</p>}
+      {result && (
+        <p className="text-sm text-gray-800">
+          {result.problem
+            ? `${result.mode}: ${result.problem}`
+            : `${result.mode}: ${result.carrier} ${result.service} on ${result.carrierAccountId} - ${(result.amountCents / 100).toFixed(2)} ${result.currency}`}
+        </p>
+      )}
+    </div>
+  );
+}
+
 function CheckForm({ route, check, onDone }: { route: any; check: string; onDone(): void }) {
   const [values, setValues] = useState<Record<string, string>>({ mode: 'LIVE', currency: route.rateCurrency ?? '' });
   const [printable, setPrintable] = useState(false);
@@ -242,6 +313,7 @@ export function RoutesSection() {
   const [setEnabled, { loading: switching }] = useMutation(SET_ENABLED);
   const [editing, setEditing] = useState<string | null>(null);
   const [checking, setChecking] = useState<{ id: string; check: string } | null>(null);
+  const [previewing, setPreviewing] = useState<string | null>(null);
   const [message, setMessage] = useState('');
   const routes = data?.digitisationRoutes ?? [];
 
@@ -281,6 +353,7 @@ export function RoutesSection() {
                 </p>
               </div>
               <div className="flex gap-2">
+                <button type="button" onClick={() => setPreviewing(previewing === route.id ? null : route.id)} disabled={!route.carrier || !route.carrierAccountIds.length} className="btn-secondary text-sm">{previewing === route.id ? 'Close preview' : 'Preview rate'}</button>
                 <button type="button" onClick={() => setEditing(editing === route.id ? null : route.id)} className="btn-secondary text-sm">{editing === route.id ? 'Close' : 'Configure'}</button>
                 <button type="button" onClick={() => toggle(route)} disabled={switching || (!route.enabled && route.blockers.length > 0)} className={route.enabled ? 'btn-secondary text-sm' : 'btn-primary text-sm'}>
                   {route.enabled ? 'Switch off' : 'Switch on'}
@@ -314,6 +387,7 @@ export function RoutesSection() {
                 {route.blockers.map((blocker: string) => <li key={blocker}>{blocker}</li>)}
               </ul>
             )}
+            {previewing === route.id && <RatePreview route={route} />}
             {editing === route.id && <RouteEditor route={route} onDone={() => { setEditing(null); refetch(); }} />}
           </div>
         ))}

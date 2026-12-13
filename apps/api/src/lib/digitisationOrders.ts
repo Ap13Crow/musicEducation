@@ -130,6 +130,15 @@ export type CheckoutTotals = {
 
 const withBuffer = (cents: number, percent: number) => Math.round((cents * (100 + percent)) / 100);
 
+type QuotedLeg = { amountCents: number; label: string; rawCents?: number; rawCurrency?: string };
+// "UPS Standard, carrier price CHF 12.40" - with the original amount when
+// it was converted to the order currency.
+function legLabel(leg: QuotedLeg, currency: string): string {
+  if (!leg.rawCurrency || leg.rawCents == null) return leg.label;
+  const price = `${leg.rawCurrency} ${(leg.rawCents / 100).toFixed(2)}`;
+  return leg.rawCurrency === currency ? `${leg.label}, carrier price ${price}` : `${leg.label}, carrier price ${price} converted at the ECB rate`;
+}
+
 export function checkoutTotals(
   quote: Quote,
   options: {
@@ -138,8 +147,10 @@ export function checkoutTotals(
     declaredValueCents: number;
     insured: boolean;
     rules: PricingRules;
-    // Quoted transport, in the order currency (buffer included).
-    shipping?: { inbound: { amountCents: number; label: string } | null; ret: { amountCents: number; label: string } | null };
+    // Quoted transport in the order currency: the carrier's price as quoted
+    // (rawCents/rawCurrency), converted only when the currencies differ -
+    // no buffer. Return postage and import charges are lines of their own.
+    shipping?: { inbound: QuotedLeg | null; ret: QuotedLeg | null };
     // Estimated import charges collected at checkout, in the order currency:
     // duty and tax on one line, brokerage (customs clearance) on another.
     importCharges?: Array<{ leg: 'INBOUND' | 'RETURN'; dutyCents: number; taxCents: number; brokerageCents: number }>;
@@ -160,14 +171,14 @@ export function checkoutTotals(
   const extraLines: CheckoutLine[] = [
     {
       sku: 'SHIPPING_INBOUND',
-      label: live?.inbound ? `Prepaid label to our studio (${live.inbound.label}), you drop the parcel off` : 'Prepaid label to our studio (estimate)',
+      label: live?.inbound ? `Prepaid label to our studio (${legLabel(live.inbound, quote.currency)}), you drop the parcel off` : 'Prepaid label to our studio (estimate)',
       quantity: 1,
       unitCents: inbound,
       totalCents: inbound,
     },
   ];
   if (wantReturn) {
-    extraLines.push({ sku: 'SHIPPING_RETURN', label: live?.ret ? `Return of your originals (${live.ret.label})` : 'Return of your originals (estimate)', quantity: 1, unitCents: back, totalCents: back });
+    extraLines.push({ sku: 'SHIPPING_RETURN', label: live?.ret ? `Return postage for your originals (${legLabel(live.ret, quote.currency)})` : 'Return postage for your originals (estimate)', quantity: 1, unitCents: back, totalCents: back });
   }
   for (const charge of options.importCharges ?? []) {
     if (charge.leg === 'RETURN' && !wantReturn) continue;

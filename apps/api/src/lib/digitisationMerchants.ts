@@ -1,5 +1,7 @@
 import Stripe from 'stripe';
+import { createHash } from 'node:crypto';
 import { GraphQLError } from 'graphql';
+import { logisticsApiKey } from './logisticsCredentials.js';
 
 // Who sells a digitisation order (docs/plans/digitisation-service.md,
 // "Swiss pilot"). mymusic.coach is the storefront for every order; the
@@ -147,6 +149,49 @@ export async function apollonPilotMarkets(prisma: SettingsDb): Promise<string[]>
 // The markets explicitly activated for live (public) Apollon orders.
 export async function apollonLiveMarkets(prisma: SettingsDb): Promise<string[]> {
   return marketList(prisma, CH_PILOT_LIVE_SETTING);
+}
+
+// ── Activation is bound to the credentials it was made with ─────────────────
+// Activating a market records a fingerprint of the live credentials in use
+// (Apollon's live Stripe key, account id and webhook secret, and the
+// EasyPost live key). A market takes live orders only while that same set
+// is installed: replacing a key or account closes it until an admin
+// activates it again - credentials never open anything by themselves.
+export const CH_PILOT_LIVE_CREDENTIALS_SETTING = 'digitisation.chPilot.liveCredentials';
+
+export function liveCredentialFingerprint(parts: { stripeKey: string | null; accountId: string | null; webhookSecret: string | null; easypostKey: string | null }): string | null {
+  if (!parts.stripeKey || !keyIsLive(parts.stripeKey) || !parts.accountId || !parts.webhookSecret || !parts.easypostKey) return null;
+  return createHash('sha256').update([parts.stripeKey, parts.accountId, parts.webhookSecret, parts.easypostKey].join('\n')).digest('hex').slice(0, 32);
+}
+
+export async function currentLiveFingerprint(prisma: any, env: NodeJS.ProcessEnv = process.env): Promise<string | null> {
+  const easypost = await logisticsApiKey(prisma, 'EASYPOST', 'LIVE').catch(() => null);
+  return liveCredentialFingerprint({
+    stripeKey: merchantSecretKey('APOLLON_CH', env),
+    accountId: merchantAccountId('APOLLON_CH', env),
+    webhookSecret: merchantWebhookSecret('APOLLON_CH', env),
+    easypostKey: easypost?.apiKey ?? null,
+  });
+}
+
+export async function liveActivationFingerprints(prisma: SettingsDb): Promise<Record<string, string>> {
+  const row = await prisma.adminSetting.findUnique({ where: { key: CH_PILOT_LIVE_CREDENTIALS_SETTING } });
+  try {
+    const map = JSON.parse(row?.value ?? '{}');
+    return map && typeof map === 'object' && !Array.isArray(map) ? map : {};
+  } catch {
+    return {};
+  }
+}
+
+// The activated markets whose activation matches the credentials installed now.
+export async function apollonActiveLiveMarkets(prisma: any, env: NodeJS.ProcessEnv = process.env): Promise<string[]> {
+  const live = await apollonLiveMarkets(prisma);
+  if (!live.length) return [];
+  const current = await currentLiveFingerprint(prisma, env);
+  if (!current) return [];
+  const recorded = await liveActivationFingerprints(prisma);
+  return live.filter((market) => recorded[market] === current);
 }
 
 export type SellerRouting = {

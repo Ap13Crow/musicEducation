@@ -302,6 +302,7 @@ suite('Swiss pilot and drop-off shipping (database)', () => {
       STRIPE_APOLLON_CH_WEBHOOK_SECRET: SECRETS.apollon,
       STRIPE_APOLLON_CH_ACCOUNT_ID: APOLLON_ACCOUNT,
       EASYPOST_TEST_API_KEY: 'EZTK_fixture',
+      EASYPOST_API_KEY: 'EZAK_fixture',
       EASYPOST_WEBHOOK_SECRET: EP_WEBHOOK_SECRET,
     });
     // Fixed exchange rates (the fallback table), no network.
@@ -432,6 +433,16 @@ suite('Swiss pilot and drop-off shipping (database)', () => {
     expect(status).toMatchObject({ stripeMode: 'LIVE', markets: ['CH'], liveMarkets: ['CH'] });
     expect(await prisma.adminAuditLog.count({ where: { action: 'ch-pilot-live-markets' } })).toBe(1);
     expect((await Q.digitisationCheckout(null, { input: chInput() }, ctx('customer'))).seller).toMatchObject({ code: 'APOLLON_CH', mode: 'LIVE' });
+    // The activation is bound to the credentials it was made with: a new
+    // EasyPost live key (or Stripe key, account, webhook secret) closes the
+    // market until an admin activates it again - nothing opens by itself.
+    expect(JSON.stringify(await prisma.adminSetting.findUnique({ where: { key: 'digitisation.chPilot.liveCredentials' } }))).not.toContain('EZAK_fixture');
+    process.env.EASYPOST_API_KEY = 'EZAK_rotated';
+    const rotated = await Q.digitisationCheckout(null, { input: chInput() }, ctx('customer'));
+    expect(rotated).toMatchObject({ available: false, seller: null });
+    expect((await (digitisationLabResolvers.Query as any).digitisationChPilotStatus(null, {}, ctx('admin'))).problems.join(' ')).toContain('live credentials changed since activation');
+    process.env.EASYPOST_API_KEY = 'EZAK_fixture';
+    expect((await Q.digitisationCheckout(null, { input: chInput() }, ctx('customer'))).seller).toMatchObject({ code: 'APOLLON_CH', mode: 'LIVE' });
   });
 
   // ── Quote before charging ─────────────────────────────────────────────────
@@ -441,7 +452,8 @@ suite('Swiss pilot and drop-off shipping (database)', () => {
     expect(options.problems).toEqual([]);
     const [inbound] = options.inbound;
     expect(inbound).toMatchObject({ leg: 'INBOUND', carrier: 'SwissPost', service: 'PostPacPriority', rawCents: 1050, rawCurrency: 'CHF', currency: 'CHF', dropOffCarrier: 'Swiss Post', dropOffUrl: 'https://places.post.ch/?q=8001' });
-    expect(inbound.amountCents).toBe(Math.round(1050 * 1.05));
+    // The carrier price as quoted: same currency, no buffer.
+    expect(inbound.amountCents).toBe(1050);
     expect(options.returnOptions[0]).toMatchObject({ leg: 'RETURN', carrier: 'SwissPost', rawCents: 1050 });
     // The quote names provider, account, route, parcel and expiry; the
     // shipment went to the route's account with the real addresses.
@@ -490,7 +502,7 @@ suite('Swiss pilot and drop-off shipping (database)', () => {
     const params = apollon.calls.sessions[0];
     expect(params.metadata).toMatchObject({ type: 'digitisation', merchant: 'APOLLON_CH', orderNumber: first, userId: users.customer.id });
     expect(params.expires_at).toBeGreaterThan(Date.now() / 1000 + 29 * 60);
-    expect(params.line_items.map((line: any) => line.price_data.product_data.name).join(' | ')).toMatch(/Prepaid label to our studio .*\| Return of your originals/);
+    expect(params.line_items.map((line: any) => line.price_data.product_data.name).join(' | ')).toMatch(/Prepaid label to our studio .*\| Return postage for your originals/);
 
     const row = await order(first);
     expect(row).toMatchObject({ merchant: 'APOLLON_CH', merchantAccountRef: APOLLON_ACCOUNT, deliveryMethod: 'DROP_OFF', pickupDate: null, currency: 'CHF', status: 'PENDING_PAYMENT' });
@@ -669,6 +681,14 @@ suite('Swiss pilot and drop-off shipping (database)', () => {
       ep.prices['SwissPost:PostPacPriority']!.cents = 1050;
       await prisma.digitisationRateQuote.updateMany({ data: { expiresAt: ago(1) } });
     }
+    // A leg quoted in another mode than the payment: refused, nothing charged.
+    const current = (await order(started.number)).quote as any;
+    await prisma.digitisationOrder.update({ where: { id: row.id }, data: { quote: { ...current, shipping: { ...current.shipping, inbound: { ...current.shipping.inbound, mode: current.sellerMode === 'LIVE' ? 'TEST' : 'LIVE', expiresAt: new Date(Date.now() + 120 * 60_000).toISOString() } } } } });
+    await expect(M.payDigitisationOrder(null, { number: started.number }, ctx('customer'))).rejects.toThrow('quoted in another payment mode');
+    // The requote lands on another carrier account of the route: refused, never substituted.
+    await prisma.digitisationOrder.update({ where: { id: row.id }, data: { quote: { ...current, shipping: { ...current.shipping, inbound: { ...current.shipping.inbound, carrierAccountId: 'ca_swisspost_old', expiresAt: ago(1).toISOString() } } } } });
+    await expect(M.payDigitisationOrder(null, { number: started.number }, ctx('customer'))).rejects.toThrow('shipping price has changed');
+    await prisma.digitisationRateQuote.updateMany({ data: { expiresAt: ago(1) } });
   });
 
   // ── Lab, private playback, ZIP ────────────────────────────────────────────
