@@ -55,3 +55,25 @@ test('Blog is in the phone menu', async ({ page }) => {
   await page.locator('nav').first().getByRole('button').last().click();
   await expect(page.locator('nav').first().getByRole('link', { name: 'Blog', exact: true })).toBeVisible();
 });
+
+// The link columns sit centred: as much room left of the first column as
+// right of the last one, on phones, tablets and desktops.
+for (const width of [390, 768, 1280, 1600]) {
+  test(`footer columns are centred at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 900 });
+    await page.goto('/terms');
+    const nav = (await page.getByTestId('site-footer').getByRole('navigation', { name: 'Footer' }).boundingBox())!;
+    const boxes = await page.getByTestId('site-footer-group').evaluateAll((groups) => groups.map((group) => {
+      // The column's real content: its widest line, not the grid cell.
+      const range = document.createRange();
+      range.selectNodeContents(group);
+      const r = range.getBoundingClientRect();
+      return { left: r.left, right: r.right };
+    }));
+    expect(boxes).toHaveLength(3);
+    const left = Math.min(...boxes.map((box) => box.left)) - nav.x;
+    const right = nav.x + nav.width - Math.max(...boxes.map((box) => box.right));
+    expect(Math.abs(left - right)).toBeLessThanOrEqual(2);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+  });
+}
