@@ -21,6 +21,13 @@ const nextConfig = {
   async headers() {
     return [{ source: '/:path*', headers: securityHeaders }];
   },
+  // The empty Community feed and discussion pages were replaced by the blog.
+  async redirects() {
+    return [
+      { source: '/feed', destination: '/blog', permanent: true },
+      { source: '/discuss', destination: '/blog', permanent: true },
+    ];
+  },
   output: 'standalone',
   outputFileTracingRoot: path.join(currentDirectory, '../..'),
   images: {

@@ -1,0 +1,62 @@
+import Link from 'next/link';
+
+const FOOTER_GROUPS = [
+  {
+    title: 'Learn',
+    links: [
+      { href: '/courses', label: 'Courses' },
+      { href: '/teachers', label: 'Find a Teacher' },
+      { href: '/events', label: 'Events' },
+      { href: '/library', label: 'Library' },
+    ],
+  },
+  {
+    title: 'Platform',
+    links: [
+      { href: '/blog', label: 'Blog' },
+      { href: '/about', label: 'About' },
+      { href: '/become-teacher', label: 'Become a Teacher' },
+      { href: '/support', label: 'Help & support' },
+    ],
+  },
+  {
+    title: 'Legal',
+    links: [
+      { href: '/privacy', label: 'Privacy Policy' },
+      { href: '/terms', label: 'Terms of Service' },
+    ],
+  },
+];
+
+// On every page (root layout). A bar fixed to the bottom of the screen (the
+// digitise order bar on phones) sets --fixed-bottom-bar to its height, so the
+// end of the footer is never hidden under it.
+export default function SiteFooter() {
+  return (
+    <footer
+      className="border-t border-line bg-surface px-6 pt-12 print:hidden"
+      style={{ paddingBottom: 'calc(3rem + var(--fixed-bottom-bar, 0px))' }}
+      data-testid="site-footer"
+    >
+      <div className="mx-auto max-w-6xl">
+        <nav aria-label="Footer" className="mb-8 grid grid-cols-2 gap-8 sm:grid-cols-3">
+          {FOOTER_GROUPS.map((group) => (
+            <div key={group.title}>
+              <h2 className="mb-3 text-base font-semibold text-ink">{group.title}</h2>
+              <ul className="space-y-2 text-sm text-muted">
+                {group.links.map((link) => (
+                  <li key={link.href}>
+                    <Link href={link.href} className="hover:text-primary-600">{link.label}</Link>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          ))}
+        </nav>
+        <p className="text-center text-xs text-muted" data-testid="site-footer-end">
+          © {new Date().getFullYear()} MyMusic.Coach · mymusic.coach. Open-source · Built with ❤️ for musicians.
+        </p>
+      </div>
+    </footer>
+  );
+}

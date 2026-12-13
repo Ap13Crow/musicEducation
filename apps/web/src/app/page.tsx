@@ -20,40 +20,6 @@ const STAT_FIELDS = [
   { key: 'totalRecordings', label: 'Recordings', one: 'Recording', href: '/library' },
 ] as const;
 
-const footerGroups = [
-  {
-    title: 'Learn',
-    links: [
-      { href: '/courses', label: 'Courses' },
-      { href: '/teachers', label: 'Find a Teacher' },
-      { href: '/events', label: 'Events' },
-      { href: '/library', label: 'Library' },
-    ],
-  },
-  {
-    title: 'Platform',
-    links: [
-      { href: '/about', label: 'About' },
-      { href: '/become-teacher', label: 'Become a Teacher' },
-      { href: '/blog', label: 'Blog' },
-    ],
-  },
-  {
-    title: 'Community',
-    links: [
-      { href: '/feed', label: 'Feed' },
-      { href: '/discuss', label: 'Discussions' },
-    ],
-  },
-  {
-    title: 'Legal',
-    links: [
-      { href: '/privacy', label: 'Privacy Policy' },
-      { href: '/terms', label: 'Terms of Service' },
-    ],
-  },
-];
-
 export default function HomePage() {
   const liveApiEnabled = process.env.NEXT_PUBLIC_ENABLE_LIVE_API === 'true';
   const { data } = useQuery(GET_PLATFORM_STATS, { skip: !liveApiEnabled });
@@ -159,27 +125,6 @@ export default function HomePage() {
       </section>
 
       {/* Footer */}
-      <footer className="border-t border-line bg-surface px-6 py-12">
-        <div className="mx-auto max-w-6xl">
-          <div className="mb-8 grid grid-cols-2 gap-8 sm:grid-cols-4">
-            {footerGroups.map((group) => (
-              <div key={group.title}>
-                <h4 className="mb-3 font-semibold text-ink">{group.title}</h4>
-                <ul className="space-y-2 text-sm text-muted">
-                  {group.links.map((link) => (
-                    <li key={link.href}>
-                      <Link href={link.href} className="hover:text-primary-600">{link.label}</Link>
-                    </li>
-                  ))}
-                </ul>
-              </div>
-            ))}
-          </div>
-          <p className="text-center text-xs text-muted">
-            © {new Date().getFullYear()} MyMusic.Coach · mymusic.coach. Open-source · Built with ❤️ for musicians.
-          </p>
-        </div>
-      </footer>
     </main>
   );
 }

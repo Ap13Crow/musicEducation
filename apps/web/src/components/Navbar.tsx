@@ -3,7 +3,7 @@
 import Link from 'next/link';
 import { useSession, signIn } from 'next-auth/react';
 import { useState } from 'react';
-import { Menu, X, User, LogOut, Settings, BookOpen, Music, Calendar, ChevronDown, GraduationCap, Library, LifeBuoy } from 'lucide-react';
+import { Menu, X, User, LogOut, Settings, BookOpen, Music, Calendar, ChevronDown, GraduationCap, Library, LifeBuoy, Newspaper } from 'lucide-react';
 import { hasRole } from '@/lib/roles';
 
 export default function Navbar() {
@@ -25,6 +25,7 @@ export default function Navbar() {
     { name: 'Teachers', href: '/teachers', icon: Music },
     { name: 'Events', href: '/events', icon: Calendar },
     { name: 'Library', href: '/library', icon: Library },
+    { name: 'Blog', href: '/blog', icon: Newspaper },
   ];
   // Previously only linked from a small text link in the homepage footer -
   // easy to miss entirely on any other page. Shown for guests and students;

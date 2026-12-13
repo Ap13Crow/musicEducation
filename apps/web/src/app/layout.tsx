@@ -3,6 +3,7 @@ import { Inter, Playfair_Display } from 'next/font/google';
 import { ApolloWrapper } from '@/lib/apollo-provider';
 import { AuthProvider } from '@/lib/auth-provider';
 import Navbar from '@/components/Navbar';
+import SiteFooter from '@/components/SiteFooter';
 import './globals.css';
 
 const inter = Inter({ subsets: ['latin'], variable: '--font-inter' });
@@ -21,11 +22,12 @@ export const metadata: Metadata = {
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
     <html lang="en" className={`${inter.variable} ${playfair.variable}`}>
-      <body className="min-h-screen bg-white font-sans antialiased">
+      <body className="flex min-h-screen flex-col bg-white font-sans antialiased">
         <AuthProvider>
           <ApolloWrapper>
             <Navbar />
-            {children}
+            <div className="flex-1">{children}</div>
+            <SiteFooter />
           </ApolloWrapper>
         </AuthProvider>
       </body>
