@@ -1,11 +1,11 @@
 'use client';
 
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import Link from 'next/link';
 import { gql, useQuery } from '@apollo/client';
 import { useSession } from 'next-auth/react';
 import {
-  ArrowLeft, CassetteTape, Check, Disc, Disc3, Gift, Lock, Minus, Package, Plus, Recycle, RotateCcw, Sparkles, Truck, Usb, Wand2,
+  ArrowLeft, CassetteTape, Check, ChevronUp, Disc, Disc3, Gift, Lock, Minus, Package, Plus, Recycle, RotateCcw, Sparkles, Truck, Usb, Wand2, X,
 } from 'lucide-react';
 import { hasRole } from '@/lib/roles';
 import { DIGITISE_DRAFT_KEY as DRAFT_KEY, formatMoney, policySlug, type DigitiseCounts, type DigitiseDraft } from '@/lib/digitisation';
@@ -94,8 +94,10 @@ const STEPS = [
 // One column layout for the whole page: the main column and the 22rem order
 // summary. The steps row uses the same template (three steps share the main
 // column, the fourth sits above the summary) and the same gap, and the
-// questions live inside the main column - so every block lines up at any
-// width, on the page and inside the Library tab.
+// questions sit in the main column under the form - so every block lines up
+// at any width, on the page and inside the Library tab. On phones the order
+// is not part of the page flow: a bar fixed to the bottom of the screen shows
+// the total and opens the full order as a sheet.
 const PAGE_GRID = 'lg:grid lg:grid-cols-[minmax(0,1fr)_22rem] lg:gap-8';
 const STEPS_GRID = 'grid gap-4 sm:grid-cols-2 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_minmax(0,1fr)_22rem] lg:gap-8';
 
@@ -135,6 +137,7 @@ export function DigitiseConfigurator({ embedded = false }: { embedded?: boolean 
   const offer = offerData?.digitisationOffer;
 
   const [draft, setDraft] = useState<DigitiseDraft | null>(null);
+  const [orderOpen, setOrderOpen] = useState(false);
   // Restore the visitor's selection (or start fresh) once in the browser.
   useEffect(() => {
     let restored: DigitiseDraft | null = null;
@@ -272,6 +275,53 @@ export function DigitiseConfigurator({ embedded = false }: { embedded?: boolean 
     </div>
   );
 
+  const summaryContent = (variant: 'desktop' | 'mobile') => (
+    <>
+      {variant === 'desktop' && <h2 className="text-lg font-semibold text-ink">Your order</h2>}
+      {!quote ? (
+        <p className="text-sm text-muted">Add cassettes, records or CDs to see your price.</p>
+      ) : (
+        <>
+          <ul className="space-y-1.5 text-sm">
+            {quote.lines.map((line: any) => (
+              <li key={line.sku} className="flex justify-between gap-3">
+                <span className="text-gray-700">{line.quantity > 1 ? `${line.quantity} × ` : ''}{line.label}</span>
+                <span className="tabular-nums text-gray-900">{formatMoney(line.totalCents, quote.currency)}</span>
+              </li>
+            ))}
+            {quote.discountCents > 0 && (
+              <li className="flex justify-between gap-3 text-emerald-700">
+                <span>Volume discount ({quote.discountPercent}%)</span>
+                <span className="tabular-nums">−{formatMoney(quote.discountCents, quote.currency)}</span>
+              </li>
+            )}
+          </ul>
+          <div className={`flex items-baseline justify-between border-t border-gray-100 pt-3 ${quoteLoading ? 'opacity-60' : ''}`}>
+            <span className="font-semibold text-ink">Service total</span>
+            <span className="text-xl font-bold tabular-nums text-ink" data-testid={variant === 'desktop' ? 'digitise-total' : 'digitise-total-mobile'}>{formatMoney(quote.totalCents, quote.currency)}</span>
+          </div>
+          {quote.nextTier && (
+            <p className="rounded-lg bg-emerald-50 px-3 py-2 text-sm text-emerald-800">
+              Add {quote.nextTier.itemsToGo} more item{quote.nextTier.itemsToGo === 1 ? '' : 's'} for {quote.nextTier.percent}% off the service.
+            </p>
+          )}
+          <p className="text-xs text-muted">
+            Postage{draft?.originals === 'RETURN' ? ' both ways' : ''} is shown at checkout for your address. After payment you print a prepaid label and drop the parcel off.
+            {['FR', 'DE', 'GB', 'US'].includes(draft?.country ?? '') && ' From abroad we prepare the customs papers for you; any import charges are shown at checkout.'}
+          </p>
+        </>
+      )}
+      {quote ? (
+        <Link href="/library/digitise/checkout" className="btn-primary flex w-full justify-center" data-testid={variant === 'desktop' ? 'digitise-continue' : 'digitise-continue-mobile'}>
+          Continue to checkout
+        </Link>
+      ) : (
+        <button type="button" disabled className="btn-primary w-full">Continue to checkout</button>
+      )}
+      <p className="text-center text-xs text-muted">Your selection is saved on this device.</p>
+    </>
+  );
+
   const questions = (
         <section className="pt-6" aria-labelledby="digitise-questions-title" data-testid="digitise-questions">
           <h2 id="digitise-questions-title" className="mb-4 text-2xl font-bold text-ink">Questions</h2>
@@ -303,7 +353,7 @@ export function DigitiseConfigurator({ embedded = false }: { embedded?: boolean 
         {(offerLoading || !draft) && !offer ? (
           <p className="text-gray-500">Loading prices…</p>
         ) : offer && draft ? (
-          <div className={PAGE_GRID}>
+          <div className={`${PAGE_GRID} pb-24 lg:pb-0`}>
             <div className="space-y-6" data-testid="digitise-main">
               {/* Country */}
               <div className="card p-5">
@@ -443,57 +493,25 @@ export function DigitiseConfigurator({ embedded = false }: { embedded?: boolean 
                   </label>
                 ))}
               </fieldset>
-
-              {questions}
             </div>
 
-            {/* Summary */}
-            <aside className="mt-6 lg:mt-0" data-testid="digitise-summary-column">
+            {/* Summary: a column on large screens, a bottom bar + sheet on phones */}
+            <aside className="hidden lg:row-span-2 lg:block" data-testid="digitise-summary-column">
               <div className="card space-y-4 p-5 lg:sticky lg:top-20" data-testid="digitise-summary">
-                <h2 className="text-lg font-semibold text-ink">Your order</h2>
-                {!quote ? (
-                  <p className="text-sm text-muted">Add cassettes, records or CDs to see your price.</p>
-                ) : (
-                  <>
-                    <ul className="space-y-1.5 text-sm">
-                      {quote.lines.map((line: any) => (
-                        <li key={line.sku} className="flex justify-between gap-3">
-                          <span className="text-gray-700">{line.quantity > 1 ? `${line.quantity} × ` : ''}{line.label}</span>
-                          <span className="tabular-nums text-gray-900">{formatMoney(line.totalCents, quote.currency)}</span>
-                        </li>
-                      ))}
-                      {quote.discountCents > 0 && (
-                        <li className="flex justify-between gap-3 text-emerald-700">
-                          <span>Volume discount ({quote.discountPercent}%)</span>
-                          <span className="tabular-nums">−{formatMoney(quote.discountCents, quote.currency)}</span>
-                        </li>
-                      )}
-                    </ul>
-                    <div className={`flex items-baseline justify-between border-t border-gray-100 pt-3 ${quoteLoading ? 'opacity-60' : ''}`}>
-                      <span className="font-semibold text-ink">Service total</span>
-                      <span className="text-xl font-bold tabular-nums text-ink" data-testid="digitise-total">{formatMoney(quote.totalCents, quote.currency)}</span>
-                    </div>
-                    {quote.nextTier && (
-                      <p className="rounded-lg bg-emerald-50 px-3 py-2 text-sm text-emerald-800">
-                        Add {quote.nextTier.itemsToGo} more item{quote.nextTier.itemsToGo === 1 ? '' : 's'} for {quote.nextTier.percent}% off the service.
-                      </p>
-                    )}
-                    <p className="text-xs text-muted">
-                      Postage{draft.originals === 'RETURN' ? ' both ways' : ''} is shown at checkout for your address. After payment you print a prepaid label and drop the parcel off.
-                      {['FR', 'DE', 'GB', 'US'].includes(draft.country) && ' From abroad we prepare the customs papers for you; any import charges are shown at checkout.'}
-                    </p>
-                  </>
-                )}
-                {quote ? (
-                  <Link href="/library/digitise/checkout" className="btn-primary flex w-full justify-center" data-testid="digitise-continue">
-                    Continue to checkout
-                  </Link>
-                ) : (
-                  <button type="button" disabled className="btn-primary w-full">Continue to checkout</button>
-                )}
-                <p className="text-center text-xs text-muted">Your selection is saved on this device.</p>
+                {summaryContent('desktop')}
               </div>
             </aside>
+
+            <div className="mt-6 lg:col-start-1 lg:mt-0">{questions}</div>
+
+            <MobileOrderBar
+              open={orderOpen}
+              onOpenChange={setOrderOpen}
+              itemCount={quote?.itemCount ?? 0}
+              total={quote ? formatMoney(quote.totalCents, quote.currency) : null}
+            >
+              {summaryContent('mobile')}
+            </MobileOrderBar>
           </div>
         ) : null}
 
@@ -531,6 +549,76 @@ function OptionRow({ title, detail, value, max, onChange }: { title: string; det
           </button>
         )}
         <Stepper label={title} value={value} max={max} onChange={onChange} />
+      </div>
+    </div>
+  );
+}
+
+// Phones: the order stays in reach at the bottom of the screen - item count,
+// total and checkout - and opens the full order as a sheet. Never part of the
+// page flow, so it can not end up below the questions or the footer.
+function MobileOrderBar({ open, onOpenChange, itemCount, total, children }: {
+  open: boolean;
+  onOpenChange(open: boolean): void;
+  itemCount: number;
+  total: string | null;
+  children: ReactNode;
+}) {
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (event: KeyboardEvent) => { if (event.key === 'Escape') onOpenChange(false); };
+    const previous = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    window.addEventListener('keydown', onKey);
+    return () => { document.body.style.overflow = previous; window.removeEventListener('keydown', onKey); };
+  }, [open, onOpenChange]);
+
+  return (
+    <div className="lg:hidden">
+      {open && (
+        <div className="fixed inset-0 z-40 bg-black/40" aria-hidden="true" onClick={() => onOpenChange(false)} />
+      )}
+      <div
+        className="fixed inset-x-0 bottom-0 z-50 border-t border-line bg-white shadow-[0_-4px_16px_rgba(0,0,0,0.08)]"
+        style={{ paddingBottom: 'env(safe-area-inset-bottom)' }}
+        data-testid="digitise-order-bar"
+      >
+        {open && (
+          <div id="digitise-order-sheet" role="dialog" aria-modal="true" aria-label="Your order" className="max-h-[70vh] overflow-y-auto px-4 pb-2 pt-4" data-testid="digitise-summary-sheet">
+            <div className="mb-3 flex items-center justify-between">
+              <h2 className="text-lg font-semibold text-ink">Your order</h2>
+              <button type="button" onClick={() => onOpenChange(false)} className="rounded-full p-1.5 text-muted hover:bg-gray-100" aria-label="Close order">
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+            <div className="space-y-4">{children}</div>
+          </div>
+        )}
+        {!open && (
+          <div className="flex items-center gap-3 px-4 py-3">
+            <button
+              type="button"
+              onClick={() => onOpenChange(true)}
+              aria-expanded={open}
+              aria-controls="digitise-order-sheet"
+              className="flex min-w-0 flex-1 items-center gap-2 text-left"
+              data-testid="digitise-order-toggle"
+            >
+              <ChevronUp className="h-5 w-5 shrink-0 text-primary-700" />
+              <span className="min-w-0">
+                <span className="block text-xs text-muted">
+                  Your order{itemCount > 0 ? ` · ${itemCount} item${itemCount === 1 ? '' : 's'}` : ''}
+                </span>
+                <span className="block truncate font-semibold tabular-nums text-ink">{total ?? 'Add items to see your price'}</span>
+              </span>
+            </button>
+            {total ? (
+              <Link href="/library/digitise/checkout" className="btn-primary shrink-0" data-testid="digitise-continue-bar">Checkout</Link>
+            ) : (
+              <button type="button" disabled className="btn-primary shrink-0">Checkout</button>
+            )}
+          </div>
+        )}
       </div>
     </div>
   );
