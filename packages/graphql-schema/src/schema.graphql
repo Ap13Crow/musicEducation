@@ -2715,6 +2715,9 @@ type DigitisationSeller {
   legalName: String!
   country: String!
   sellerLine: String!
+  # Why Apollon Care AG appears on the receipt (it handles payments and
+  # shipping for the brand); null when it is the seller itself.
+  paymentNote: String
   # DROP_OFF (new orders) or COURIER_PICKUP (orders from before)
   deliveryMethod: String!
   policyKind: String!

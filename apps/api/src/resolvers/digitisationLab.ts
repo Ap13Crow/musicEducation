@@ -12,6 +12,7 @@ import {
   PILOT_MARKETS,
   apollonLiveMarkets,
   apollonActiveLiveMarkets,
+  apollonSharesAccount,
   apollonPilotMarkets,
   chPilotEnabled,
   currentLiveFingerprint,
@@ -64,9 +65,10 @@ async function reload(prisma: Prisma, number: string, user: { id: string; role: 
 async function pilotStatus(prisma: Prisma) {
   const key = merchantSecretKey('APOLLON_CH');
   const problems: string[] = [];
-  if (!key) problems.push('STRIPE_APOLLON_CH_SECRET_KEY is not set (or equals the shared STRIPE_SECRET_KEY).');
+  const shared = apollonSharesAccount();
+  if (!key) problems.push(shared ? 'STRIPE_SECRET_KEY (the shared account) is not set.' : 'STRIPE_APOLLON_CH_SECRET_KEY is not set (or equals the shared STRIPE_SECRET_KEY).');
   if (!merchantAccountId('APOLLON_CH')) problems.push('STRIPE_APOLLON_CH_ACCOUNT_ID is not set.');
-  if (!merchantWebhookSecret('APOLLON_CH')) problems.push('STRIPE_APOLLON_CH_WEBHOOK_SECRET is not set - payments would only be confirmed on the success page.');
+  if (!merchantWebhookSecret('APOLLON_CH')) problems.push(shared ? 'STRIPE_WEBHOOK_SECRET is not set - payments would only be confirmed on the success page.' : 'STRIPE_APOLLON_CH_WEBHOOK_SECRET is not set - payments would only be confirmed on the success page.');
   let accountVerified = false;
   if (key && merchantAccountId('APOLLON_CH')) {
     try {

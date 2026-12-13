@@ -61,6 +61,7 @@ import {
   stripeForOrder,
   merchantWebhookSecret,
   NEW_ORDER_DELIVERY,
+  paymentNote,
   sellerInfo,
   stripeForMerchant,
   verifyMerchantAccount,
@@ -512,12 +513,19 @@ async function createStripeSession(prisma: Prisma, order: any, email: string | n
         quantity: 1,
       })),
     ],
+    // On Stripe's page too: why Apollon Care AG takes the payment.
+    ...(paymentNote(merchant) ? { custom_text: { submit: { message: paymentNote(merchant)! } } } : {}),
     success_url: `${frontendUrl}/library/digitise/orders/${order.number}?session_id={CHECKOUT_SESSION_ID}`,
     cancel_url: `${frontendUrl}/library/digitise/orders/${order.number}?payment=cancelled`,
     metadata,
     payment_intent_data: {
       metadata,
-      description: merchant.code === 'APOLLON_CH' ? `Apollon Care AG - digitisation ${order.number} (mymusic.coach)` : `mymusic.coach digitisation ${order.number}`,
+      description:
+        merchant.code === 'APOLLON_CH'
+          ? `Apollon Care AG - digitisation ${order.number} (mymusic.coach)`
+          : paymentNote(merchant)
+            ? `mymusic.coach digitisation ${order.number} - Bruneau Music & Media Group LLC, payment and shipping by Apollon Care AG`
+            : `mymusic.coach digitisation ${order.number}`,
     },
   });
 }

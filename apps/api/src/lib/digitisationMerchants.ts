@@ -226,11 +226,25 @@ export function apollonKeyMode(env: NodeJS.ProcessEnv = process.env): SellerMode
 }
 
 // ── Stripe per merchant ─────────────────────────────────────────────────────
+// Shared account: the Stripe account behind STRIPE_SECRET_KEY belongs to
+// Apollon Care AG (decided 2026-12-13: it is labelled mymusic.coach and
+// takes every payment of the site). With STRIPE_APOLLON_CH_SHARED_ACCOUNT=
+// "true", Apollon's orders use that key and its webhook endpoint
+// (/webhooks/stripe) instead of a separate account. STRIPE_APOLLON_CH_
+// ACCOUNT_ID stays required: the shared key must belong to that account
+// (verifyMerchantAccount), so the setting cannot point Apollon's sales at
+// someone else's account. Without the flag the separate-account rules hold
+// (a pilot key equal to the shared key counts as not configured).
+export function apollonSharesAccount(env: NodeJS.ProcessEnv = process.env): boolean {
+  return env.STRIPE_APOLLON_CH_SHARED_ACCOUNT?.trim() === 'true';
+}
+
 const unavailable = (message: string): never => {
   throw new GraphQLError(message, { extensions: { code: 'SERVICE_UNAVAILABLE' } });
 };
 
 export function merchantSecretKey(code: MerchantCode, env: NodeJS.ProcessEnv = process.env): string | null {
+  if (code === 'APOLLON_CH' && apollonSharesAccount(env)) return env.STRIPE_SECRET_KEY?.trim() || null;
   const key = env[MERCHANTS[code].secretKeyEnv]?.trim() || null;
   if (!key) return null;
   // The pilot account must never be the shared LLC account.
@@ -239,6 +253,7 @@ export function merchantSecretKey(code: MerchantCode, env: NodeJS.ProcessEnv = p
 }
 
 export function merchantWebhookSecret(code: MerchantCode, env: NodeJS.ProcessEnv = process.env): string | null {
+  if (code === 'APOLLON_CH' && apollonSharesAccount(env)) return env.STRIPE_WEBHOOK_SECRET?.trim() || null;
   const secret = env[MERCHANTS[code].webhookSecretEnv]?.trim() || null;
   if (!secret) return null;
   if (code !== 'LLC' && secret === env.STRIPE_WEBHOOK_SECRET?.trim()) return null;
@@ -263,6 +278,7 @@ export function keyMode(key: string): SellerMode {
 // that mode, else the seller's extra key for that mode. Apollon never gets
 // one of the LLC's keys.
 export function merchantKeyForMode(code: MerchantCode, mode: SellerMode, env: NodeJS.ProcessEnv = process.env): string | null {
+  if (code === 'APOLLON_CH' && apollonSharesAccount(env)) return merchantKeyForMode('LLC', mode, env);
   const active = code === 'LLC' ? env.STRIPE_SECRET_KEY?.trim() || null : merchantSecretKey(code, env);
   if (active && keyMode(active) === mode) return active;
   const extra = env[MERCHANTS[code].modeKeyEnv[mode]]?.trim() || null;
@@ -275,6 +291,7 @@ export function merchantKeyForMode(code: MerchantCode, mode: SellerMode, env: No
 // accepted when one of them verifies it; the session is then checked
 // against the mode its order was sold in.
 export function merchantWebhookSecrets(code: MerchantCode, env: NodeJS.ProcessEnv = process.env): string[] {
+  if (code === 'APOLLON_CH' && apollonSharesAccount(env)) return merchantWebhookSecrets('LLC', env);
   const names = [MERCHANTS[code].webhookSecretEnv, MERCHANTS[code].modeWebhookSecretEnv.TEST, MERCHANTS[code].modeWebhookSecretEnv.LIVE];
   const llcSecrets = [env.STRIPE_WEBHOOK_SECRET, env.STRIPE_TEST_WEBHOOK_SECRET, env.STRIPE_LIVE_WEBHOOK_SECRET].map((value) => value?.trim()).filter(Boolean);
   return [...new Set(names.map((name) => env[name]?.trim()).filter((value): value is string => Boolean(value)))].filter((secret) => code === 'LLC' || !llcSecrets.includes(secret));
@@ -294,6 +311,8 @@ export const merchantStripeProvider = {
   llc: null as null | (() => Stripe),
   create: (key: string): Stripe => new Stripe(key),
   get(code: MerchantCode, mode: SellerMode | null = null): Stripe {
+    // A shared account is the LLC's client: same key, same account.
+    if (code === 'APOLLON_CH' && apollonSharesAccount()) code = 'LLC';
     if (code === 'LLC') {
       const active = process.env.STRIPE_SECRET_KEY?.trim();
       if (!mode || (active && keyMode(active) === mode)) {
@@ -344,6 +363,19 @@ export function clearMerchantAccountCache() {
   verified.clear();
 }
 
+// Why the customer sees Apollon Care AG on the receipt (decided
+// 2026-12-13): mymusic.coach is a brand of the LLC, and Apollon Care AG
+// handles its payments and logistics. Shown at checkout, on the order
+// page, in the order e-mails and on Stripe's payment page whenever an
+// LLC order is paid into Apollon's (shared) Stripe account. Apollon's own
+// pilot orders name Apollon as the seller already: no note.
+export const PAYMENT_INTERMEDIARY_NOTE =
+  'mymusic.coach is a brand of Bruneau Music & Media Group LLC. Payments and shipping are handled for it by Apollon Care AG (ACS) in Switzerland.';
+
+export function paymentNote(merchant: Pick<Merchant, 'code'>, env: NodeJS.ProcessEnv = process.env): string | null {
+  return merchant.code === 'LLC' && apollonSharesAccount(env) ? PAYMENT_INTERMEDIARY_NOTE : null;
+}
+
 // What the order page and checkout show: the storefront, the legal seller
 // and the version of the seller's terms that applies.
 export function sellerInfo(merchant: Merchant, policies: Array<{ id: string; kind: string; version: number; title?: string | null }>, deliveryMethod: string = NEW_ORDER_DELIVERY) {
@@ -354,6 +386,7 @@ export function sellerInfo(merchant: Merchant, policies: Array<{ id: string; kin
     legalName: merchant.legalName,
     country: merchant.country,
     sellerLine: merchant.sellerLine,
+    paymentNote: paymentNote(merchant),
     deliveryMethod,
     policyKind: merchant.termsKind,
     policyId: terms?.id ?? null,
