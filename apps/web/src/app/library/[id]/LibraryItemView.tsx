@@ -22,7 +22,7 @@ import { SAME_WORK_FIELDS, SameWork } from '@/components/library/SameWork';
 const GET_LIBRARY_ITEM = gql`
   query GetLibraryItem($id: ID!) {
     libraryItem(id: $id) {
-      id shortId shareUrl visibility isMine source ark category title creator date documentType permalink catalogueUrl
+      id shortId shareUrl visibility isMine fromOrder { number statusLabel } source ark category title creator date documentType permalink catalogueUrl
       scoreUrl pagesUrl embedUrl audioUrl license attribution description thumbnailUrl instruments musicStyles skillLevels
       files { label url contentType durationSeconds shareUrl restored { mild medium strong profile } }
       uploadedBy { id name } canUseInTeaching canEditRecording
@@ -99,6 +99,21 @@ export default function LibraryItemView() {
                   {item.visibility === 'RELEASE_PENDING'
                     ? 'Private - public release requested'
                     : item.isMine ? 'Private - only you can see this recording' : 'Private recording of a member'}
+                </p>
+              )}
+              {item.fromOrder && (
+                <p className="mb-3 flex flex-wrap items-center gap-x-4 gap-y-1 text-sm" data-testid="item-from-order">
+                  <Link href={`/library/digitise/orders/${encodeURIComponent(item.fromOrder.number)}`} className="text-primary-700 hover:underline">
+                    Digitised in order {item.fromOrder.number} · {item.fromOrder.statusLabel}
+                  </Link>
+                  {item.isMine && (
+                    <Link
+                      href={`/support/new?order=${encodeURIComponent(item.fromOrder.number)}&type=QUALITY&item=${encodeURIComponent(item.id)}`}
+                      className="text-gray-600 hover:text-primary-700 hover:underline"
+                    >
+                      Report a problem with this recording
+                    </Link>
+                  )}
                 </p>
               )}
               <h1 className="text-2xl font-bold leading-tight sm:text-3xl">{item.title}</h1>

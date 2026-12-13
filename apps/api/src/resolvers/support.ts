@@ -64,6 +64,41 @@ function guard<T>(fn: () => T): T {
   }
 }
 
+const MAX_TICKET_RECORDINGS = 20;
+
+// The recordings a quality request is about: only the signed-in customer's
+// own recordings of the order the request is linked to. Staff open them in
+// the Library (admins can play private recordings) - nothing is shared or
+// made public.
+async function orderRecordingRefs(prisma: Prisma, input: unknown, order: any, user: { id: string; role: string } | null) {
+  const wanted = Array.isArray(input) ? input : [];
+  if (!wanted.length) return [];
+  if (!user || !order || order.userId !== user.id) return badInput('Choose the order your recordings belong to.');
+  const owner = user;
+  if (wanted.length > MAX_TICKET_RECORDINGS) badInput(`Choose up to ${MAX_TICKET_RECORDINGS} recordings.`);
+  const ids = [...new Set(wanted.map((entry: any) => String(entry?.itemId ?? '')))];
+  const items = await (prisma as any).libraryItem.findMany({
+    where: { id: { in: ids }, digitisationOrderId: order.id, uploadedById: owner.id, hiddenAt: null },
+    select: { id: true, title: true },
+  });
+  if (items.length !== ids.length) badInput('One of the recordings does not belong to this order.');
+  const titles = new Map<string, string>(items.map((item: any) => [item.id, item.title]));
+  return ids.map((id) => {
+    const entry: any = wanted.find((candidate: any) => String(candidate?.itemId) === id);
+    return {
+      itemId: id,
+      title: titles.get(id) ?? '',
+      at: guard(() => cleanText(entry?.at, 'Where in the recording', 40, false)) || null,
+      note: guard(() => cleanText(entry?.note, 'The note on a recording', 300, false)) || null,
+    };
+  });
+}
+
+function recordingLines(recordings: Array<{ title: string; at: string | null; note: string | null }>): string {
+  if (!recordings.length) return '';
+  return `\n\nRecordings:\n${recordings.map((ref) => `- ${ref.title}${ref.at ? ` at ${ref.at}` : ''}${ref.note ? `: ${ref.note}` : ''}`).join('\n')}`;
+}
+
 const TICKET_INCLUDE = {
   user: { select: { id: true, email: true, profile: { select: { displayName: true, notificationEmail: true } } } },
   order: { include: { events: true } },
@@ -162,6 +197,12 @@ async function presentTicket(prisma: Prisma, ticket: any, viewer: Viewer) {
         body: message.body,
         internal: message.internal,
         createdAt: message.createdAt,
+        recordings: (Array.isArray(message.recordings) ? message.recordings : []).map((ref: any) => ({
+          itemId: ref.itemId,
+          title: ref.title,
+          at: ref.at ?? null,
+          note: ref.note ?? null,
+        })),
         attachments: (Array.isArray(message.attachments) ? message.attachments : []).map((file: any, index: number) => ({
           name: file.name,
           contentType: file.contentType,
@@ -324,6 +365,7 @@ export const supportResolvers = {
         if (!allowed) badInput('We could not find that order for you - check the number (MMC-D-…).');
       }
       const attachments = await storeAttachments(prisma, input?.attachments, user?.id ?? null);
+      const recordings = await orderRecordingRefs(prisma, input?.recordings, order, user);
 
       const now = new Date();
       const created = await prisma.$transaction(async (tx: any) => {
@@ -340,7 +382,7 @@ export const supportResolvers = {
             priority: type === 'DELIVERY' && order ? 'HIGH' : 'NORMAL',
             firstResponseDueAt: firstResponseDue(now),
             lastCustomerMessageAt: now,
-            messages: { create: [{ authorType: 'CUSTOMER', authorId: user?.id ?? null, body, attachments }] },
+            messages: { create: [{ authorType: 'CUSTOMER', authorId: user?.id ?? null, body, attachments, recordings }] },
             events: { create: [{ actorType: 'CUSTOMER', actorId: user?.id ?? null, field: 'created', after: type }] },
           },
           include: TICKET_INCLUDE,
@@ -352,7 +394,7 @@ export const supportResolvers = {
         }
         const frontendUrl = getFrontendUrl();
         await queueCustomerTicketMail(tx, ticket, frontendUrl, { note: 'We have received your request and will answer within one working day.' });
-        await queueStaffTicketMail(tx, ticket, `New support request${order ? ` about ${order.number}` : ''}`, frontendUrl, body);
+        await queueStaffTicketMail(tx, ticket, `New support request${order ? ` about ${order.number}` : ''}`, frontendUrl, `${body}${recordingLines(recordings)}`);
         return ticket;
       });
       return { number: created.number, key: created.userId ? null : guestTicketKey(created.id) };

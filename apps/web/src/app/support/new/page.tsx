@@ -6,7 +6,7 @@ import { useRouter, useSearchParams } from 'next/navigation';
 import { gql, useMutation, useQuery } from '@apollo/client';
 import { useSession } from 'next-auth/react';
 import { ArrowLeft } from 'lucide-react';
-import { AttachmentPicker, useAttachments } from '@/components/support/shared';
+import { AttachmentPicker, RecordingPicker, useAttachments, type RecordingChoice } from '@/components/support/shared';
 
 // Open a support request - signed in (linked to one of your orders) or as
 // a guest with your e-mail. Prefilled from the order page (?order=&type=).
@@ -15,6 +15,11 @@ const GET_CONTEXT = gql`
   query SupportNewContext($signedIn: Boolean!) {
     supportTicketTypes { type label }
     myDigitisationOrders @include(if: $signedIn) { number statusLabel createdAt }
+  }
+`;
+const ORDER_RECORDINGS = gql`
+  query SupportOrderRecordings($number: String!) {
+    digitisationOrder(number: $number) { number recordings { id title } }
   }
 `;
 const CREATE = gql`
@@ -38,6 +43,13 @@ function NewSupportRequestPageInner() {
   const [guestEmail, setGuestEmail] = useState('');
   const [guestName, setGuestName] = useState('');
   const [error, setError] = useState('');
+  const preselected = search.get('item');
+  const [chosen, setChosen] = useState<RecordingChoice>(preselected ? { [preselected]: { at: '', note: '' } } : {});
+  const { data: orderData } = useQuery(ORDER_RECORDINGS, { variables: { number: orderNumber }, skip: !signedIn || !orderNumber });
+  const recordings: Array<{ id: string; title: string }> = orderNumber && orderData?.digitisationOrder?.number === orderNumber ? orderData.digitisationOrder.recordings : [];
+  // Keep only choices that belong to the order now selected.
+  const chosenForOrder = Object.fromEntries(Object.entries(chosen).filter(([id]) => recordings.some((recording) => recording.id === id)));
+  const isQuality = type === 'QUALITY';
 
   useEffect(() => {
     if (!type && data?.supportTicketTypes?.length) setType(orderNumber ? 'DELIVERY' : 'OTHER');
@@ -56,6 +68,7 @@ function NewSupportRequestPageInner() {
             body,
             orderNumber: orderNumber || null,
             attachments,
+            recordings: Object.entries(chosenForOrder).map(([itemId, entry]) => ({ itemId, at: entry.at || null, note: entry.note || null })),
             ...(signedIn ? {} : { guestEmail, guestName: guestName || null }),
           },
         },
@@ -111,9 +124,21 @@ function NewSupportRequestPageInner() {
         </label>
         <label className="block text-sm">
           <span className="font-medium text-gray-700">Message</span>
-          <textarea value={body} onChange={(event) => setBody(event.target.value)} rows={7} maxLength={10000} required className="input mt-1 w-full" placeholder="What happened? For a recording, tell us which item and side, and roughly where." />
+          <textarea value={body} onChange={(event) => setBody(event.target.value)} rows={7} maxLength={10000} required className="input mt-1 w-full" placeholder={isQuality ? 'What is wrong with the recording? Tick the recordings below and say where you hear it.' : 'What happened?'} />
         </label>
-        {signedIn && <AttachmentPicker files={files} setFiles={setFiles} />}
+        {signedIn && recordings.length > 0 && (isQuality || Object.keys(chosenForOrder).length > 0) && (
+          <RecordingPicker recordings={recordings} value={chosenForOrder} onChange={setChosen} />
+        )}
+        {signedIn && isQuality && !orderNumber && (
+          <p className="text-xs text-muted">Choose the order above to pick the recordings concerned.</p>
+        )}
+        {signedIn && (
+          <AttachmentPicker
+            files={files}
+            setFiles={setFiles}
+            label={isQuality ? 'Attach photos or PDF (for a damaged CD, USB stick or original)' : 'Attach photos or PDF'}
+          />
+        )}
         {error && <p className="text-sm text-red-700" role="alert">{error}</p>}
         <button type="submit" disabled={loading || status === 'loading'} className="btn-primary">{loading ? 'Sending…' : 'Send request'}</button>
       </form>

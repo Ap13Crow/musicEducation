@@ -831,9 +831,17 @@ enum LibraryVisibility {
   RELEASE_PENDING
 }
 
+# The digitisation order a private recording was made for (owner and admins).
+type LibraryItemOrder {
+  number: String!
+  statusLabel: String!
+}
+
 type LibraryItem {
   id: ID!
   visibility: LibraryVisibility!
+  # Owner and admins: the digitisation order this recording was made for.
+  fromOrder: LibraryItemOrder
   # The viewer owns this item (their upload or digitised record).
   isMine: Boolean!
   # The same work in the other form, matched by composer plus catalogue
@@ -2991,12 +2999,31 @@ input SupportAttachmentInput {
   name: String!
 }
 
+input SupportRecordingInput {
+  itemId: ID!
+  # Where in the recording, e.g. "1:23" or "side B, 2:10".
+  at: String
+  note: String
+}
+
+# A recording a support message is about. The recording stays private:
+# the customer and staff (admins) can open it.
+type SupportRecordingRef {
+  itemId: ID!
+  title: String!
+  at: String
+  note: String
+}
+
 input CreateSupportTicketInput {
   type: String!
   subject: String!
   body: String!
   orderNumber: String
   attachments: [SupportAttachmentInput!]
+  # Signed in, with an order: the order's recordings the request is about
+  # (a quality problem), with where in the recording it is.
+  recordings: [SupportRecordingInput!]
   # Guests only
   guestEmail: String
   guestName: String
@@ -3053,6 +3080,7 @@ type SupportMessage {
   internal: Boolean!
   createdAt: DateTime!
   attachments: [SupportAttachment!]!
+  recordings: [SupportRecordingRef!]!
 }
 
 type SupportTicketEvent {
@@ -3312,7 +3340,9 @@ type Query {
   myLibraryFolders: [LibraryFolder!]!
   myLibraryFavorites(page: Int, limit: Int): LibraryItemConnection!
   # The signed-in user's own non-public items (e.g. digitised records).
-  myPrivateLibraryItems(page: Int, limit: Int): LibraryItemConnection!
+  # The viewer's private recordings: their own uploads and the recordings
+  # of their digitisation orders; orderNumber narrows to one order.
+  myPrivateLibraryItems(page: Int, limit: Int, orderNumber: String): LibraryItemConnection!
   # Public (no sign-in): the digitisation service's offer and an exact quote.
   digitisationOffer: DigitisationOffer!
   digitisationQuote(input: DigitisationQuoteInput!): DigitisationQuote!

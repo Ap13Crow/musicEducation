@@ -2332,6 +2332,9 @@ model TicketMessage {
   body        String
   // [{ name, sha256, contentType, size }] in the Library store.
   attachments Json          @default("[]")
+  // Quality requests: the order's recordings concerned,
+  // [{ itemId, title, at, note }] (068-support-recordings.sql).
+  recordings  Json          @default("[]")
   internal    Boolean       @default(false)
   createdAt   DateTime      @default(now())
   ticket      SupportTicket @relation(fields: [ticketId], references: [id], onDelete: Restrict)
