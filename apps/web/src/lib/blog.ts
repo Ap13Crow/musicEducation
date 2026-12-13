@@ -4,13 +4,13 @@
 export const BLOG_AUTHOR_FIELDS = 'id displayName imageUrl isTeacher teacherProfileId headline';
 
 export const BLOG_CARD_FIELDS = `
-  id kind slug shortId title excerpt coverImageUrl coverImageAlt category categoryLabel tags readingMinutes publishedAt url
+  id kind slug shortId title excerpt coverImageUrl coverImageAlt category categoryLabel tags readingMinutes commentCount publishedAt url
   author { ${BLOG_AUTHOR_FIELDS} }
 `;
 
 export const BLOG_POST_FIELDS = `
   id kind slug shortId title summary excerpt body coverImageUrl coverImageAlt category categoryLabel tags language status
-  readingMinutes publishedAt contentUpdatedAt createdAt updatedAt url shareUrl isMine heldReasons removedReason
+  readingMinutes commentCount publishedAt contentUpdatedAt createdAt updatedAt url shareUrl isMine heldReasons removedReason
   author { ${BLOG_AUTHOR_FIELDS} }
 `;
 
@@ -33,7 +33,7 @@ export type BlogAuthor = { id: string; displayName: string; imageUrl: string | n
 
 export type BlogCard = {
   id: string; kind: string; slug: string; shortId: string; title: string; excerpt: string; coverImageUrl: string | null; coverImageAlt: string | null;
-  category: string; categoryLabel: string; tags: string[]; readingMinutes: number; publishedAt: string | null; url: string; author: BlogAuthor;
+  category: string; categoryLabel: string; tags: string[]; readingMinutes: number; commentCount: number; publishedAt: string | null; url: string; author: BlogAuthor;
 };
 
 // What the author sees after saving or publishing.

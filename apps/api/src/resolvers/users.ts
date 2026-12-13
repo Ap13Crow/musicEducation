@@ -259,7 +259,7 @@ export const userResolvers = {
   Mutation: {
     async updateProfile(_: unknown, { input }: any, { prisma, user }: GraphQLContext) {
       requireAuth(user);
-      const { displayName, bio, city, country, timezone, language, instruments, musicStyles, notificationEmail, weeklyDigestEmailEnabled } = input;
+      const { displayName, bio, city, country, timezone, language, instruments, musicStyles, notificationEmail, weeklyDigestEmailEnabled, blogCommentEmailEnabled } = input;
       if (language !== undefined && !COURSE_LANGUAGES.includes(language)) {
         throw new GraphQLError('Choose English, German or French as course language.', { extensions: { code: 'BAD_USER_INPUT' } });
       }
@@ -289,8 +289,9 @@ export const userResolvers = {
                 musicStyles: musicStyles ?? [],
                 notificationEmail: normalizedNotificationEmail,
                 weeklyDigestEmailEnabled: weeklyDigestEmailEnabled ?? true,
+                blogCommentEmailEnabled: blogCommentEmailEnabled ?? true,
               },
-              update: { displayName, bio, city, country, timezone, language, instruments, musicStyles, notificationEmail: normalizedNotificationEmail, weeklyDigestEmailEnabled },
+              update: { displayName, bio, city, country, timezone, language, instruments, musicStyles, notificationEmail: normalizedNotificationEmail, weeklyDigestEmailEnabled, blogCommentEmailEnabled: blogCommentEmailEnabled ?? undefined },
             },
           },
         },

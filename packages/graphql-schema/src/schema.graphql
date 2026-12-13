@@ -225,6 +225,7 @@ type UserProfile {
   # Weekly learning digest opt-in. Defaults to true, but the student can
   # turn it off from Profile.
   weeklyDigestEmailEnabled: Boolean!
+  blogCommentEmailEnabled: Boolean!
 }
 
 type TeacherProfile {
@@ -1934,6 +1935,9 @@ enum MailOutboxKind {
   EVENT_CONFIRMATION
   EVENT_CANCELLED
   STUDENT_WEEKLY_DIGEST
+  DIGITISATION
+  SUPPORT
+  BLOG
 }
 
 # A queued/delivered/failed transactional-email attempt (see
@@ -2014,6 +2018,7 @@ input UpdateProfileInput {
   # Pass an empty string to clear a previously-set notification email.
   notificationEmail: String
   weeklyDigestEmailEnabled: Boolean
+  blogCommentEmailEnabled: Boolean
 }
 
 input ApplyAsTeacherInput {
@@ -3234,6 +3239,8 @@ type BlogPost {
   language: String!
   status: BlogStatus!
   readingMinutes: Int!
+  # Visible comments and replies.
+  commentCount: Int!
   publishedAt: DateTime
   # The last change to the text after the first publish ("Updated on").
   contentUpdatedAt: DateTime
@@ -3286,6 +3293,104 @@ type BlogSaveResult {
 }
 
 # One public page for sitemap.xml.
+# Blog comments (docs/plans/blog.md, slice 2). Replies are one level deep.
+enum BlogCommentStatus {
+  VISIBLE
+  HELD
+  REMOVED
+  DELETED
+}
+
+enum BlogCommentReportReason {
+  HATE
+  HARASSMENT
+  SPAM
+  OFF_TOPIC
+  OTHER
+}
+
+type BlogCommentPostRef {
+  id: ID!
+  title: String!
+  slug: String!
+}
+
+type BlogCommentReportInfo {
+  reason: BlogCommentReportReason!
+  createdAt: DateTime!
+}
+
+type BlogComment {
+  id: ID!
+  postId: ID!
+  parentId: ID
+  # Empty for a removed or deleted comment shown as a placeholder (it has
+  # replies), unless the viewer wrote it or is an admin.
+  body: String!
+  status: BlogCommentStatus!
+  author: BlogAuthor!
+  createdAt: DateTime!
+  editedAt: DateTime
+  isMine: Boolean!
+  # The post's author (shown as "Author").
+  byPostAuthor: Boolean!
+  reportedByMe: Boolean!
+  # The comment's own author and admins only.
+  heldReasons: [String!]!
+  removedReason: String
+  replies: [BlogComment!]!
+  # ADMIN only (otherwise null / empty).
+  post: BlogCommentPostRef
+  reportCount: Int
+  reports: [BlogCommentReportInfo!]!
+}
+
+type BlogCommentPage {
+  nodes: [BlogComment!]!
+  totalCount: Int!
+}
+
+type BlogCommentResult {
+  # VISIBLE (live), HELD (an admin checks it first) or BLOCKED (not saved).
+  outcome: String!
+  messages: [String!]!
+  comment: BlogComment
+}
+
+type BlogCommentAccess {
+  canComment: Boolean!
+  # Why not: SIGN_IN, BLOCKED or CLOSED.
+  reason: String
+}
+
+type ModerationRule {
+  id: ID!
+  kind: String!
+  pattern: String!
+  action: String!
+  category: String!
+  note: String
+  enabled: Boolean!
+  createdAt: DateTime!
+}
+
+input ModerationRuleInput {
+  # TEXT (a word, phrase or regular expression) or DOMAIN (a link domain).
+  kind: String!
+  pattern: String!
+  # HOLD, BLOCK or ALLOW (ALLOW only for DOMAIN).
+  action: String!
+  category: String!
+  note: String
+  enabled: Boolean
+}
+
+type BlogCommentBan {
+  user: BlogAuthor!
+  reason: String!
+  createdAt: DateTime!
+}
+
 type SitemapEntry {
   path: String!
   lastModified: DateTime
@@ -3472,6 +3577,17 @@ type Query {
   myBlogPost(id: ID!): BlogPost
   # ADMIN: every post, optionally of one status.
   adminBlogPosts(status: BlogStatus, limit: Int, offset: Int): BlogPostPage!
+  # Comments on a published post, oldest first, with their replies. The
+  # viewer also sees their own held comments.
+  blogComments(postId: ID!): [BlogComment!]!
+  # Whether the viewer may comment (signed in, not blocked).
+  blogCommentAccess: BlogCommentAccess!
+  # ADMIN: comments by status; REPORTED = visible with open reports (3
+  # reports hide a comment: it is then HELD, with its reports).
+  adminBlogComments(status: String, limit: Int, offset: Int): BlogCommentPage!
+  # ADMIN: the filter's extra rules and the people blocked from commenting.
+  adminModerationRules: [ModerationRule!]!
+  adminBlogCommentBans: [BlogCommentBan!]!
   # Public pages for sitemap.xml: courses, teachers, blog, Library items.
   sitemapEntries: [SitemapEntry!]!
   # Public (no sign-in): the digitisation service's offer and an exact quote.
@@ -3543,6 +3659,21 @@ type Mutation {
   removeBlogPost(id: ID!, reason: String!): BlogPost!
   # ADMIN: publish a post the filter held.
   releaseBlogPost(id: ID!): BlogPost!
+  # Every signed-in user: comment on a published post, or reply to a
+  # top-level comment (parentId). Checked by the content filter first.
+  addBlogComment(postId: ID!, parentId: ID, body: String!): BlogCommentResult!
+  editBlogComment(id: ID!, body: String!): BlogCommentResult!
+  deleteBlogComment(id: ID!): Boolean!
+  # Once per person; 3 open reports hide the comment until an admin decides.
+  reportBlogComment(id: ID!, reason: BlogCommentReportReason!): Boolean!
+  # ADMIN moderation.
+  removeBlogComment(id: ID!, reason: String!): BlogComment!
+  releaseBlogComment(id: ID!): BlogComment!
+  dismissBlogCommentReports(id: ID!): BlogComment!
+  saveModerationRule(id: ID, input: ModerationRuleInput!): ModerationRule!
+  deleteModerationRule(id: ID!): Boolean!
+  blockBlogCommenter(userId: ID!, reason: String!): Boolean!
+  unblockBlogCommenter(userId: ID!): Boolean!
 
   # Users
   updateProfile(input: UpdateProfileInput!): User!

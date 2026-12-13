@@ -25,7 +25,7 @@ const GET_PROFILE = gql`
     me {
       id email username displayName role avatarUrl
       profile {
-        bio city country timezone language weeklyDigestEmailEnabled
+        bio city country timezone language weeklyDigestEmailEnabled blogCommentEmailEnabled
         instruments musicStyles onboardingDone
       }
       gamification {
@@ -47,7 +47,7 @@ const UPDATE_PROFILE = gql`
     updateProfile(input: $input) {
       id displayName
       profile {
-        bio city country timezone language instruments musicStyles weeklyDigestEmailEnabled
+        bio city country timezone language instruments musicStyles weeklyDigestEmailEnabled blogCommentEmailEnabled
       }
     }
   }
@@ -63,6 +63,7 @@ type EditState = {
   instruments: string[];
   musicStyles: string;
   weeklyDigestEmailEnabled: boolean;
+  blogCommentEmailEnabled: boolean;
 };
 
 const SKILL_LABELS: Record<string, string> = {
@@ -98,7 +99,7 @@ export default function ProfilePage() {
   const [cropZoom, setCropZoom] = useState(1);
   const [edit, setEdit] = useState<EditState>({
     displayName: '', bio: '', city: '', country: '', timezone: 'Europe/Zurich', language: 'en',
-    instruments: [], musicStyles: '', weeklyDigestEmailEnabled: true,
+    instruments: [], musicStyles: '', weeklyDigestEmailEnabled: true, blogCommentEmailEnabled: true,
   });
 
   const me = data?.me;
@@ -121,6 +122,7 @@ export default function ProfilePage() {
       instruments: me?.profile?.instruments ?? [],
       musicStyles: (me?.profile?.musicStyles ?? []).join(', '),
       weeklyDigestEmailEnabled: me?.profile?.weeklyDigestEmailEnabled ?? true,
+      blogCommentEmailEnabled: me?.profile?.blogCommentEmailEnabled ?? true,
     });
     setEditing(true);
     setSaved(false);
@@ -203,6 +205,7 @@ export default function ProfilePage() {
             instruments: edit.instruments,
             musicStyles,
             weeklyDigestEmailEnabled: edit.weeklyDigestEmailEnabled,
+            blogCommentEmailEnabled: edit.blogCommentEmailEnabled,
           },
         },
       });
@@ -386,6 +389,33 @@ export default function ProfilePage() {
                       me?.profile?.weeklyDigestEmailEnabled === false ? 'bg-gray-100 text-gray-600' : 'bg-green-50 text-green-700'
                     }`}>
                       {me?.profile?.weeklyDigestEmailEnabled === false ? 'Off' : 'On'}
+                    </span>
+                  )}
+                </div>
+
+                <div className="flex items-start gap-3 rounded-lg border border-gray-100 p-3">
+                  <Mail className="mt-0.5 h-4 w-4 text-gray-400" />
+                  <div className="min-w-0 flex-1">
+                    <p className="text-sm font-medium text-gray-700">Blog comments</p>
+                    <p className="mt-0.5 text-xs text-gray-500">
+                      New comments on your posts and replies to your comments.
+                    </p>
+                  </div>
+                  {editing ? (
+                    <label className="inline-flex cursor-pointer items-center gap-2 text-sm text-gray-700">
+                      <input
+                        type="checkbox"
+                        checked={edit.blogCommentEmailEnabled}
+                        onChange={e => setEdit(p => ({ ...p, blogCommentEmailEnabled: e.target.checked }))}
+                        className="h-4 w-4 rounded border-gray-300 text-primary-600"
+                      />
+                      Send
+                    </label>
+                  ) : (
+                    <span className={`rounded-full px-2.5 py-0.5 text-xs font-medium ${
+                      me?.profile?.blogCommentEmailEnabled === false ? 'bg-gray-100 text-gray-600' : 'bg-green-50 text-green-700'
+                    }`}>
+                      {me?.profile?.blogCommentEmailEnabled === false ? 'Off' : 'On'}
                     </span>
                   )}
                 </div>
