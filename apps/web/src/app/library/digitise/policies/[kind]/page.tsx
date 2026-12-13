@@ -53,7 +53,7 @@ export default function DigitisationPolicyPage() {
             <MiniMarkdown source={doc.body ?? ''} className="mt-4" />
           )}
           <p className="mt-10 border-t border-gray-200 pt-4 text-xs text-muted">
-            mymusic.coach is a brand of Bruneau Music &amp; Media Group LLC (Texas, US).
+            MyMusic.Coach is a brand of Bruneau Music &amp; Media Group LLC (Texas, US), the seller of every order. Payments and shipping are currently handled for it by Apollon Care AG (ACS) in Switzerland.
           </p>
         </article>
       )}

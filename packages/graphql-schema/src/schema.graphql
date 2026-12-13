@@ -2705,9 +2705,9 @@ type DigitisationCheckoutPolicy {
   required: Boolean!
 }
 
-# Who sells an order: mymusic.coach is always the storefront; the legal
-# seller is Bruneau Music & Media Group LLC (code LLC) or, for Swiss pilot
-# orders, Apollon Care AG (code APOLLON_CH). policy* = the seller's terms
+# Who sells an order: customers see the brand MyMusic.Coach only; the
+# seller of every order is Bruneau Music & Media Group LLC. code = the
+# channel: LLC, or APOLLON_CH (pilot, processed by Apollon Care AG). policy* = the seller's terms
 # (current version at checkout; the accepted version on an order).
 type DigitisationSeller {
   code: String!
@@ -2715,9 +2715,6 @@ type DigitisationSeller {
   legalName: String!
   country: String!
   sellerLine: String!
-  # Why Apollon Care AG appears on the receipt (it handles payments and
-  # shipping for the brand); null when it is the seller itself.
-  paymentNote: String
   # DROP_OFF (new orders) or COURIER_PICKUP (orders from before)
   deliveryMethod: String!
   policyKind: String!

@@ -3,17 +3,21 @@ import { createHash } from 'node:crypto';
 import { GraphQLError } from 'graphql';
 import { logisticsApiKey } from './logisticsCredentials.js';
 
-// Who sells a digitisation order (docs/plans/digitisation-service.md,
-// "Swiss pilot"). mymusic.coach is the storefront for every order; the
-// contracting seller and the Stripe account that takes the money depend
-// on the order:
+// The two order channels of the digitisation service (docs/plans/
+// digitisation-service.md, "Swiss pilot"). Decided 2026-12-13: customers
+// only ever see the brand MyMusic.Coach, and Bruneau Music & Media Group
+// LLC (BMMG) is the seller of every order. The terms say that payments and
+// shipping are currently handled for it by Apollon Care AG (ACS) in
+// Switzerland; pages, e-mails and Stripe's payment page show no legal set-up.
+// The code decides which account, mode and activation rules apply:
 //
 //  - LLC        Bruneau Music & Media Group LLC (Texas, US). Every order
 //               placed before the Swiss pilot, and every non-Swiss order.
 //               Uses the shared STRIPE_SECRET_KEY / STRIPE_WEBHOOK_SECRET.
-//  - APOLLON_CH Apollon Care AG (Switzerland), seller and lab operator of
+//  - APOLLON_CH the pilot channel processed by Apollon Care AG (ACS):
 //               new orders from the pilot markets (Switzerland, plus DE, FR,
-//               GB, US once listed), all shipped to its Swiss lab. Admin
+//               GB, US once listed), paid into ACS's Stripe account and
+//               shipped to its Swiss lab. The seller is still BMMG. Admin
 //               test orders only until a market is explicitly activated for
 //               live orders. Uses its own, separate Stripe account
 //               (STRIPE_APOLLON_CH_*), never the shared key.
@@ -72,17 +76,19 @@ export const MERCHANTS: Record<MerchantCode, Merchant> = {
   },
   APOLLON_CH: {
     code: 'APOLLON_CH',
-    legalName: 'Apollon Care AG',
-    country: 'CH',
-    sellerLine: 'sold and digitised by Apollon Care AG (Switzerland)',
+    // The seller is BMMG for this channel too; ACS only processes it.
+    legalName: 'Bruneau Music & Media Group LLC',
+    country: 'US',
+    sellerLine: 'a brand of Bruneau Music & Media Group LLC (Texas, US)',
     secretKeyEnv: 'STRIPE_APOLLON_CH_SECRET_KEY',
     webhookSecretEnv: 'STRIPE_APOLLON_CH_WEBHOOK_SECRET',
     accountIdEnv: 'STRIPE_APOLLON_CH_ACCOUNT_ID',
     modeKeyEnv: { TEST: 'STRIPE_APOLLON_CH_TEST_SECRET_KEY', LIVE: 'STRIPE_APOLLON_CH_LIVE_SECRET_KEY' },
     modeWebhookSecretEnv: { TEST: 'STRIPE_APOLLON_CH_TEST_WEBHOOK_SECRET', LIVE: 'STRIPE_APOLLON_CH_LIVE_WEBHOOK_SECRET' },
-    termsKind: 'CH_PILOT_TERMS',
-    policyKinds: ['CH_PILOT_TERMS', 'USAGE_STORAGE_POLICY', 'PACKING_GUIDE', 'ORIGINALS_POLICY'],
-    requiredPolicyKinds: ['CH_PILOT_TERMS', 'USAGE_STORAGE_POLICY'],
+    // BMMG's terms for every order (they name ACS as the processor).
+    termsKind: 'DIGITISATION_TERMS',
+    policyKinds: ['DIGITISATION_TERMS', 'PRICE_POLICY', 'USAGE_STORAGE_POLICY', 'PACKING_GUIDE', 'CUSTOMS_NOTICE', 'ORIGINALS_POLICY'],
+    requiredPolicyKinds: ['DIGITISATION_TERMS', 'USAGE_STORAGE_POLICY'],
   },
 };
 
@@ -363,18 +369,8 @@ export function clearMerchantAccountCache() {
   verified.clear();
 }
 
-// Why the customer sees Apollon Care AG on the receipt (decided
-// 2026-12-13): mymusic.coach is a brand of the LLC, and Apollon Care AG
-// handles its payments and logistics. Shown at checkout, on the order
-// page, in the order e-mails and on Stripe's payment page whenever an
-// LLC order is paid into Apollon's (shared) Stripe account. Apollon's own
-// pilot orders name Apollon as the seller already: no note.
-export const PAYMENT_INTERMEDIARY_NOTE =
-  'mymusic.coach is a brand of Bruneau Music & Media Group LLC. Payments and shipping are handled for it by Apollon Care AG (ACS) in Switzerland.';
-
-export function paymentNote(merchant: Pick<Merchant, 'code'>, env: NodeJS.ProcessEnv = process.env): string | null {
-  return merchant.code === 'LLC' && apollonSharesAccount(env) ? PAYMENT_INTERMEDIARY_NOTE : null;
-}
+// The only name customers see on pages, e-mails and Stripe's payment page.
+export const BRAND = 'MyMusic.Coach';
 
 // What the order page and checkout show: the storefront, the legal seller
 // and the version of the seller's terms that applies.
@@ -382,11 +378,10 @@ export function sellerInfo(merchant: Merchant, policies: Array<{ id: string; kin
   const terms = policies.find((doc) => doc.kind === merchant.termsKind) ?? null;
   return {
     code: merchant.code,
-    storefront: 'mymusic.coach',
+    storefront: BRAND,
     legalName: merchant.legalName,
     country: merchant.country,
     sellerLine: merchant.sellerLine,
-    paymentNote: paymentNote(merchant),
     deliveryMethod,
     policyKind: merchant.termsKind,
     policyId: terms?.id ?? null,

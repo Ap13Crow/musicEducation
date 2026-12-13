@@ -194,7 +194,7 @@ suite('Swiss pilot and drop-off shipping (database)', () => {
   const usAddress = { name: 'Ada Lovelace', street1: '1 Main St', postalCode: '10001', city: 'New York', region: 'NY', country: 'US', phone: '+1 212 555 0100' };
   const deAddress = { name: 'Clara Schumann', street1: 'Hauptstrasse 1', postalCode: '10115', city: 'Berlin', country: 'DE', phone: '+49 30 1234567' };
   const chBasket = (originals = 'RETURN') => ({ country: 'CH', lines: [{ sku: 'CASSETTE', quantity: 2 }], originals, declaredValueCents: 0, insured: false });
-  const chInput = (originals = 'RETURN') => ({ ...chBasket(originals), pickupAddress: chAddress, acceptedPolicyIds: [policies.CH_PILOT_TERMS, policies.USAGE_STORAGE_POLICY] });
+  const chInput = (originals = 'RETURN') => ({ ...chBasket(originals), pickupAddress: chAddress, acceptedPolicyIds: [policies.DIGITISATION_TERMS, policies.USAGE_STORAGE_POLICY] });
 
   // Quotes the order's legs, then places it with those quotes.
   async function quote(input: any, who = 'customer') {
@@ -489,11 +489,13 @@ suite('Swiss pilot and drop-off shipping (database)', () => {
     expect(apollon.calls.sessions).toHaveLength(0);
   });
 
-  it('sells a Swiss order as Apollon Care AG with the quoted label and no pickup day', async () => {
+  it('sells a Swiss order on the ACS channel (seller BMMG) with the quoted label and no pickup day', async () => {
     const checkout = await Q.digitisationCheckout(null, { input: chInput() }, ctx('customer'));
-    expect(checkout.seller).toMatchObject({ code: 'APOLLON_CH', legalName: 'Apollon Care AG', storefront: 'mymusic.coach', policyKind: 'CH_PILOT_TERMS', policyVersion: 2, deliveryMethod: 'DROP_OFF' });
+    // BMMG sells every order under its terms; customers see the brand only.
+    expect(checkout.seller).toMatchObject({ code: 'APOLLON_CH', legalName: 'Bruneau Music & Media Group LLC', storefront: 'MyMusic.Coach', policyKind: 'DIGITISATION_TERMS', policyVersion: 1, deliveryMethod: 'DROP_OFF' });
     expect(checkout.pickupDates).toBeUndefined();
-    await expect(place({ ...chInput(), acceptedPolicyIds: [policies.DIGITISATION_TERMS, policies.USAGE_STORAGE_POLICY] })).rejects.toThrow('Please accept');
+    // BMMG's terms are required; the former Swiss pilot terms do not stand in for them.
+    await expect(place({ ...chInput(), acceptedPolicyIds: [policies.CH_PILOT_TERMS, policies.USAGE_STORAGE_POLICY] })).rejects.toThrow('Please accept');
 
     const started = await place(chInput());
     first = started.number;
@@ -557,7 +559,8 @@ suite('Swiss pilot and drop-off shipping (database)', () => {
     expect(row.shipments[0]).toMatchObject({ direction: 'INBOUND', status: 'LABEL_PURCHASED', carrier: 'SwissPost', service: 'PostPacPriority', carrierAccountId: 'ca_swisspost_apollon', routeId: 'route-ch-in', quotedCents: 1050, costCents: 1050, costCurrency: 'CHF', easypostShipmentId: shipmentId });
     const mails = await prisma.mailOutboxMessage.findMany({ where: { subject: { contains: first } }, orderBy: { createdAt: 'asc' } });
     expect(mails.map((mail) => mail.subject)).toEqual([`Your digitisation order ${first} is confirmed`, `Your prepaid shipping label - order ${first}`]);
-    expect(mails[0].html).toContain('Apollon Care AG');
+    expect(mails[0].html).toContain('MyMusic.Coach');
+    expect(mails[0].html).not.toMatch(/Apollon|Bruneau/);
     expect(mails[1].html).toContain('https://places.post.ch/?q=8001');
 
     // The customer's order page: printable label, tracking, drop-off point.
@@ -1051,7 +1054,7 @@ suite('Swiss pilot and drop-off shipping (database)', () => {
     pickupAddress: marketAddress[market],
     declaredValueCents: 10000,
     insured: false,
-    acceptedPolicyIds: [policies.CH_PILOT_TERMS, policies.USAGE_STORAGE_POLICY],
+    acceptedPolicyIds: [policies.DIGITISATION_TERMS, policies.USAGE_STORAGE_POLICY],
   });
 
   it('lists DE, FR, GB and US as pilot markets: admin test orders on the TEST key, closed to the public - never the LLC', async () => {
@@ -1097,19 +1100,19 @@ suite('Swiss pilot and drop-off shipping (database)', () => {
   });
 
   for (const market of ['DE', 'FR', 'GB', 'US']) {
-    it(`sells a ${market} test order as Apollon Care AG: its terms, its Stripe account, its refunds`, async () => {
+    it(`sells a ${market} test order on the ACS channel: BMMG's terms, ACS's Stripe account, its refunds`, async () => {
       const input = apollonInput(market);
       const { options, ids } = await quote(input, 'admin');
       expect(options.problems).toEqual([]);
       const checkout = await Q.digitisationCheckout(null, { input: { ...input, ...ids } }, ctx('admin'));
       expect(checkout.available).toBe(true);
       expect(checkout.currency).toBe(marketCurrency[market]);
-      expect(checkout.seller).toMatchObject({ code: 'APOLLON_CH', legalName: 'Apollon Care AG', policyKind: 'CH_PILOT_TERMS', sellerLine: 'sold and digitised by Apollon Care AG (Switzerland)', mode: 'TEST' });
-      expect(checkout.policies.map((doc: any) => doc.kind)).toEqual(expect.arrayContaining(['CH_PILOT_TERMS', 'USAGE_STORAGE_POLICY']));
-      expect(checkout.policies.map((doc: any) => doc.kind)).not.toContain('DIGITISATION_TERMS');
+      expect(checkout.seller).toMatchObject({ code: 'APOLLON_CH', legalName: 'Bruneau Music & Media Group LLC', policyKind: 'DIGITISATION_TERMS', mode: 'TEST' });
+      expect(checkout.policies.map((doc: any) => doc.kind)).toEqual(expect.arrayContaining(['DIGITISATION_TERMS', 'USAGE_STORAGE_POLICY']));
+      expect(checkout.policies.map((doc: any) => doc.kind)).not.toContain('CH_PILOT_TERMS');
       expect(checkout.importCharges).toEqual([expect.objectContaining({ customsCase: 'NO_RETURN', procedure: 'Definitive import, DAP' })]);
-      // The LLC's terms do not cover an Apollon order.
-      await expect(M.createDigitisationOrder(null, { input: { ...input, ...ids, acceptedPolicyIds: [policies.DIGITISATION_TERMS, policies.USAGE_STORAGE_POLICY] } }, ctx('admin'))).rejects.toThrow('Please accept');
+      // BMMG's terms are required; the former Swiss pilot terms do not stand in for them.
+      await expect(M.createDigitisationOrder(null, { input: { ...input, ...ids, acceptedPolicyIds: [policies.CH_PILOT_TERMS, policies.USAGE_STORAGE_POLICY] } }, ctx('admin'))).rejects.toThrow('Please accept');
 
       const llcSessions = llc.calls.sessions.length;
       const started = await M.createDigitisationOrder(null, { input: { ...input, ...ids } }, ctx('admin'));

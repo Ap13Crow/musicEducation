@@ -4,7 +4,6 @@ import {
   MERCHANTS,
   checkDigitisationSession,
   apollonSharesAccount,
-  paymentNote,
   keyIsLive,
   liveCredentialFingerprint,
   merchantForNewOrder,
@@ -83,7 +82,7 @@ describe('Swiss pilot: who sells the order', () => {
   it('treats orders and sessions from before the pilot as LLC', () => {
     expect(merchantOf(undefined).code).toBe('LLC');
     expect(merchantOf('SOMETHING').code).toBe('LLC');
-    expect(merchantOf('APOLLON_CH').legalName).toBe('Apollon Care AG');
+    expect(merchantOf('APOLLON_CH').legalName).toBe('Bruneau Music & Media Group LLC');
   });
 
   it('never uses the shared Stripe key or webhook secret for the pilot', () => {
@@ -98,10 +97,10 @@ describe('Swiss pilot: who sells the order', () => {
 
   it('returns the legal seller and the version of its terms', () => {
     const seller = sellerInfo(MERCHANTS.APOLLON_CH, [
-      { id: 'p1', kind: 'DIGITISATION_TERMS', version: 3, title: 'LLC terms' },
-      { id: 'p2', kind: 'CH_PILOT_TERMS', version: 2, title: 'Swiss terms' },
+      { id: 'p1', kind: 'DIGITISATION_TERMS', version: 3, title: 'Terms' },
+      { id: 'p2', kind: 'CH_PILOT_TERMS', version: 2, title: 'Former Swiss terms' },
     ]);
-    expect(seller).toMatchObject({ code: 'APOLLON_CH', storefront: 'mymusic.coach', legalName: 'Apollon Care AG', country: 'CH', deliveryMethod: 'DROP_OFF', policyKind: 'CH_PILOT_TERMS', policyId: 'p2', policyVersion: 2 });
+    expect(seller).toMatchObject({ code: 'APOLLON_CH', storefront: 'MyMusic.Coach', legalName: 'Bruneau Music & Media Group LLC', deliveryMethod: 'DROP_OFF', policyKind: 'DIGITISATION_TERMS', policyId: 'p1', policyVersion: 3 });
     expect(sellerInfo(MERCHANTS.LLC, []).policyVersion).toBeNull();
   });
 
@@ -233,13 +232,14 @@ describe('Swiss pilot: e-mails name the seller', () => {
   const prisma = { adminSetting: { findUnique: async () => null } };
   const order = { number: 'MMC-D-2027-0001', status: 'PAID', currency: 'CHF', totalCents: 9600, lines: [] };
 
-  it('says Apollon Care AG for a pilot order and the LLC otherwise', async () => {
+  it('shows the brand MyMusic.Coach only, for every order', async () => {
     const pilot = await digitisationOrderMail(prisma, 'PILOT_ORDER_CONFIRMED', { ...order, merchant: 'APOLLON_CH' }, { name: 'Ada' }, 'https://mymusic.coach');
-    expect(pilot.html).toContain('Apollon Care AG (Switzerland)');
-    expect(pilot.html).not.toContain('Bruneau');
-    expect(pilot.html).toContain('prepaid shipping label');
     const llc = await digitisationOrderMail(prisma, 'ORDER_CONFIRMED', order, { name: 'Ada' }, 'https://mymusic.coach');
-    expect(llc.html).toContain('Bruneau Music &amp; Media Group LLC (Texas, US)');
+    expect(pilot.html).toContain('prepaid shipping label');
+    for (const mail of [pilot, llc]) {
+      expect(mail.html).toContain('MyMusic.Coach');
+      expect(mail.html).not.toMatch(/Apollon|Bruneau|LLC/);
+    }
   });
 });
 
@@ -344,13 +344,13 @@ describe('Apollon on the shared Stripe account', () => {
   });
 });
 
-describe('Why Apollon Care AG is on the receipt', () => {
-  it('explains the intermediary on LLC orders paid into the shared Apollon account only', () => {
-    const shared = { STRIPE_APOLLON_CH_SHARED_ACCOUNT: 'true' } as any;
-    expect(paymentNote(MERCHANTS.LLC, shared)).toBe('mymusic.coach is a brand of Bruneau Music & Media Group LLC. Payments and shipping are handled for it by Apollon Care AG (ACS) in Switzerland.');
-    // Apollon's own pilot orders name Apollon as the seller already.
-    expect(paymentNote(MERCHANTS.APOLLON_CH, shared)).toBeNull();
-    // A separate LLC account: nothing to explain.
-    expect(paymentNote(MERCHANTS.LLC, {} as any)).toBeNull();
+describe('Brand and seller shown to customers', () => {
+  it('names BMMG as the seller of every order and shows the brand only', () => {
+    for (const merchant of [MERCHANTS.LLC, MERCHANTS.APOLLON_CH]) {
+      const seller = sellerInfo(merchant, [{ id: 'p1', kind: 'DIGITISATION_TERMS', version: 3, title: 'Terms' }]);
+      expect(seller).toMatchObject({ storefront: 'MyMusic.Coach', legalName: 'Bruneau Music & Media Group LLC', policyKind: 'DIGITISATION_TERMS', policyId: 'p1' });
+      expect(merchant.requiredPolicyKinds).toEqual(['DIGITISATION_TERMS', 'USAGE_STORAGE_POLICY']);
+      expect(JSON.stringify(seller)).not.toContain('Apollon');
+    }
   });
 });
