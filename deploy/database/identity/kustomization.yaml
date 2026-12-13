@@ -72,4 +72,5 @@ configMapGenerator:
       - 065-digitisation-shipping.sql
       - 066-digitisation-ch-pilot.sql
       - 067-digitisation-dropoff-routes.sql
+      - 068-support-recordings.sql
       - 069-blog.sql

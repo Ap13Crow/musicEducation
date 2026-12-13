@@ -5,7 +5,7 @@ import Link from 'next/link';
 import { useParams, useRouter, useSearchParams } from 'next/navigation';
 import { gql, useMutation, useQuery } from '@apollo/client';
 import { signIn, useSession } from 'next-auth/react';
-import { ArrowLeft, Check, CircleDot, ExternalLink, Printer, Truck } from 'lucide-react';
+import { ArrowLeft, Check, CircleDot, Download, ExternalLink, Headphones, LifeBuoy, Printer, Truck } from 'lucide-react';
 import { hasRole } from '@/lib/roles';
 import { COUNTRY_NAMES, formatMoney } from '@/lib/digitisation';
 
@@ -20,6 +20,7 @@ const ORDER_FIELDS = `
   events { id type message createdAt }
   shipments { id direction label status statusLabel trackingCode trackingUrl labelUrl forms dropOff lastError createdAt }
   shippingError shippingAttempts
+  recordings { id title } zipUrl
 `;
 const GET_ORDER = gql`query DigitisationOrder($number: String!) { digitisationOrder(number: $number) { ${ORDER_FIELDS} } }`;
 const RECONCILE = gql`mutation ReconcileDigitisationPayment($sessionId: String!) { reconcileDigitisationPayment(sessionId: $sessionId) { ${ORDER_FIELDS} } }`;
@@ -170,6 +171,40 @@ export default function DigitisationOrderPage() {
 
         <div className="mt-8 grid gap-6 lg:grid-cols-[minmax(0,1fr)_20rem]">
           <div className="space-y-6">
+            {order.recordings.length > 0 && (
+              <section className="card border-primary-200 p-5" data-testid="order-recordings">
+                <h2 className="flex items-center gap-2 text-lg font-semibold text-ink">
+                  <Headphones className="h-5 w-5 text-primary-600" /> Your recordings are ready
+                </h2>
+                <p className="mt-1 text-sm text-muted">
+                  {order.recordings.length} recording{order.recordings.length === 1 ? '' : 's'}, private in your Library - only you can play them.
+                </p>
+                <div className="mt-4 flex flex-wrap gap-3">
+                  <Link href={`/library?view=mine&order=${encodeURIComponent(order.number)}`} className="btn-primary inline-flex items-center gap-2" data-testid="order-listen">
+                    <Headphones className="h-4 w-4" /> Listen now
+                  </Link>
+                  {order.zipUrl && (
+                    <a href={order.zipUrl} className="btn-secondary inline-flex items-center gap-2">
+                      <Download className="h-4 w-4" /> Download all (ZIP)
+                    </a>
+                  )}
+                </div>
+                <ul className="mt-4 divide-y divide-gray-100 border-t border-gray-100 text-sm">
+                  {order.recordings.map((recording: any) => (
+                    <li key={recording.id} className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 py-2">
+                      <Link href={`/library/${recording.id}`} className="font-medium text-gray-800 hover:text-primary-700">{recording.title}</Link>
+                      <Link
+                        href={`/support/new?order=${encodeURIComponent(order.number)}&type=QUALITY&item=${encodeURIComponent(recording.id)}`}
+                        className="inline-flex items-center gap-1 text-xs text-gray-500 hover:text-primary-700"
+                      >
+                        <LifeBuoy className="h-3.5 w-3.5" /> Report a problem
+                      </Link>
+                    </li>
+                  ))}
+                </ul>
+              </section>
+            )}
+
             <section className="card p-5">
               <h2 className="mb-3 text-lg font-semibold text-ink">What happened so far</h2>
               <ol className="space-y-3 border-l-2 border-primary-100 pl-4">

@@ -14,6 +14,7 @@ import { ITEM_DRAG_TYPE } from './LibrarySidebar';
 export const CARD_FIELDS = `
   id visibility source category title creator date permalink thumbnailUrl isPublicDomainWork scoreUrl pagesUrl embedUrl audioUrl availableHere
   files { contentType }
+  fromOrder { number }
 `;
 
 export const CATEGORIES = [
@@ -85,6 +86,11 @@ export function LibraryCard({ item, note }: { item: any; note?: string }) {
         </h3>
         <p className="mt-1 text-sm text-gray-600">{[item.creator, item.date].filter(Boolean).join(' · ')}</p>
         {note && <p className="mt-2 text-xs font-medium text-primary-700">{note}</p>}
+        {item.fromOrder && (
+          <Link href={`/library/digitise/orders/${encodeURIComponent(item.fromOrder.number)}`} className="mt-2 text-xs text-primary-700 hover:underline">
+            From order {item.fromOrder.number}
+          </Link>
+        )}
         <a
           href={item.permalink}
           target="_blank"

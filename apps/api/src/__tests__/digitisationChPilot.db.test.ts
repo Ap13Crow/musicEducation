@@ -34,6 +34,8 @@ import { digitisationOrderResolvers, handleDigitisationMerchantWebhook, stripePr
 import { digitisationLabResolvers } from '../resolvers/digitisationLab';
 import { digitisationRouteResolvers } from '../resolvers/digitisationRoutes';
 import { supportResolvers } from '../resolvers/support';
+import { libraryResolvers } from '../resolvers/library';
+import { libraryRecordingResolvers } from '../resolvers/libraryRecordings';
 import { handleStripeWebhook } from '../resolvers/payments';
 import { merchantStripeProvider, CH_PILOT_SETTING, clearMerchantAccountCache } from '../lib/digitisationMerchants';
 import { runShippingBookings, easypostProvider, handleEasyPostWebhook } from '../lib/digitisationShippingService';
@@ -736,6 +738,50 @@ suite('Swiss pilot and drop-off shipping (database)', () => {
     const other = await prisma.digitisationOrder.findFirstOrThrow({ where: { number: { not: first } } });
     const otherToken = (await import('../lib/signedLinks')).linkToken('order-zip', other.id);
     expect(await orderZipEntries(prisma, first, otherToken)).toBeNull();
+  });
+
+  it('links an order and its recordings both ways, only for the customer, and lets a quality request point at them', async () => {
+    const LQ = libraryResolvers.Query as any;
+    const LI = libraryResolvers.LibraryItem as any;
+    const RQ2 = libraryRecordingResolvers.Query as any;
+    const SM = supportResolvers.Mutation as any;
+    const SQ = supportResolvers.Query as any;
+    const view = await Q.digitisationOrder(null, { number: first }, ctx('customer'));
+    const itemId = view.recordings[0].id;
+    const item = await prisma.libraryItem.findUniqueOrThrow({ where: { id: itemId } });
+
+    // Library > My recordings: the order's recordings, also narrowed to the order.
+    const mine = await LQ.myPrivateLibraryItems(null, { page: 1, limit: 50 }, ctx('customer'));
+    expect(mine.nodes.map((node: any) => node.id)).toContain(itemId);
+    const ofOrder = await LQ.myPrivateLibraryItems(null, { page: 1, limit: 50, orderNumber: first }, ctx('customer'));
+    expect(ofOrder.nodes.map((node: any) => node.id)).toEqual([itemId]);
+    expect((await LQ.myPrivateLibraryItems(null, { page: 1, limit: 50, orderNumber: first }, ctx('other'))).nodes).toEqual([]);
+    expect((await LQ.myPrivateLibraryItems(null, { page: 1, limit: 50 }, ctx('other'))).nodes).toEqual([]);
+
+    // The recording names its order - to the customer and admins only.
+    expect(await LI.fromOrder(item, {}, ctx('customer'))).toEqual({ number: first, statusLabel: expect.any(String) });
+    expect(await LI.fromOrder(item, {}, ctx('admin'))).toMatchObject({ number: first });
+    expect(await LI.fromOrder(item, {}, ctx('other'))).toBeNull();
+    expect(await LI.fromOrder(item, {}, { prisma, user: null })).toBeNull();
+
+    // An admin's own "My recordings" (teacher dashboard) never lists a
+    // customer's digitised recordings.
+    const adminOwn = await RQ2.myLibraryRecordings(null, {}, ctx('admin'));
+    expect(adminOwn.map((own: any) => own.id)).not.toContain(itemId);
+
+    // A quality request points at the recording and where the problem is.
+    await expect(
+      SM.createSupportTicket(null, { input: { type: 'QUALITY', subject: 'Click', body: 'A click.', orderNumber: first, recordings: [{ itemId, at: '1:23', note: 'loud click' }] } }, ctx('other')),
+    ).rejects.toThrow();
+    await expect(
+      SM.createSupportTicket(null, { input: { type: 'QUALITY', subject: 'Click', body: 'A click.', orderNumber: first, recordings: [{ itemId }, { itemId: 'someone-elses-item' }] } }, ctx('customer')),
+    ).rejects.toThrow('does not belong to this order');
+    await expect(
+      SM.createSupportTicket(null, { input: { type: 'QUALITY', subject: 'Click', body: 'A click.', recordings: [{ itemId }] } }, ctx('customer')),
+    ).rejects.toThrow('Choose the order');
+    const created = await SM.createSupportTicket(null, { input: { type: 'QUALITY', subject: 'Click on side A', body: 'There is a click.', orderNumber: first, recordings: [{ itemId, at: '1:23', note: 'loud click' }] } }, ctx('customer'));
+    const ticket = await SQ.supportTicket(null, { number: created.number }, ctx('admin'));
+    expect(ticket.messages[0].recordings).toEqual([{ itemId, title: item.title, at: '1:23', note: 'loud click' }]);
   });
 
   it('sends the originals back on the quoted return service when chosen', async () => {
