@@ -8,7 +8,7 @@ test.describe('Public pages', () => {
 
   test('events page renders without a live API', async ({ page }) => {
     await page.goto('/events');
-    await expect(page.getByRole('heading', { name: /Concerts, Workshops, and Masterclasses/i })).toBeVisible();
+    await expect(page.getByRole('heading', { name: /Concerts, Workshops,? and Masterclasses/i })).toBeVisible();
   });
 
   test('admin dashboard requires sign-in when unauthenticated', async ({ page }) => {

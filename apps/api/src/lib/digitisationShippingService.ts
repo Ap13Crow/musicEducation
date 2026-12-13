@@ -45,6 +45,9 @@ import { logger } from '../utils/logger.js';
 //  - buyReturnLabel: the admin sends the originals back;
 //  - handleEasyPostWebhook: tracker updates move the order along and open
 //    a ticket on a delivery problem.
+// New orders no longer use pickups: they ship with a prepaid drop-off label
+// (lib/digitisationDropOff.ts). quoteShipping, bookInbound and
+// buyReturnLabel serve only the courier orders placed before that.
 
 type Db = PrismaClient | any;
 
@@ -57,7 +60,7 @@ export const easypostProvider = {
   },
 };
 
-async function easypostFor(prisma: Db, mode?: CredentialMode) {
+export async function easypostFor(prisma: Db, mode?: CredentialMode) {
   const key = await logisticsApiKey(prisma, 'EASYPOST', mode);
   if (!key) throw new ShippingUnavailableError(`No EasyPost ${mode ?? 'active'} API key is configured (Admin > Digitisation > API keys).`);
   return { client: easypostProvider.client(key.apiKey), mode: key.mode };
@@ -269,7 +272,7 @@ export function rateSnapshot(row: any) {
 }
 
 // ── Support tickets for problems ───────────────────────────────────────────
-async function openSystemTicket(tx: any, order: any, subject: string, body: string) {
+export async function openSystemTicket(tx: any, order: any, subject: string, body: string) {
   const now = new Date();
   const [{ nextval }] = await tx.$queryRaw`SELECT nextval('"SupportTicket_number_seq"')::int AS nextval`;
   const ticket = await tx.supportTicket.create({
@@ -293,7 +296,7 @@ async function openSystemTicket(tx: any, order: any, subject: string, body: stri
   return ticket;
 }
 
-async function queueCustomerMail(tx: any, kind: 'PICKUP_BOOKED' | 'RETURN_SHIPPED', order: any, values: Record<string, string>) {
+export async function queueCustomerMail(tx: any, kind: 'PICKUP_BOOKED' | 'RETURN_SHIPPED' | 'LABEL_READY' | 'PARCEL_RECEIVED' | 'FILES_READY' | 'ORIGINALS_DONATED', order: any, values: Record<string, string>) {
   const user = order.user ?? (await tx.user.findUnique({ where: { id: order.userId }, select: { email: true, profile: { select: { displayName: true, notificationEmail: true } } } }));
   const recipients = recipientAddresses(user?.email ?? null, user?.profile?.notificationEmail);
   if (!recipients.length) return;
@@ -399,7 +402,7 @@ const ORDER_INCLUDE = { lines: true, user: { select: { email: true, profile: { s
 export async function runShippingBookings(prisma: Db, now = new Date()): Promise<{ booked: number; failed: number; onHold: number }> {
   const result = { booked: 0, failed: 0, onHold: 0 };
   const due = await prisma.digitisationOrder.findMany({
-    where: { status: 'PAID', shippingAttempts: { lt: MAX_SHIPPING_ATTEMPTS }, OR: [{ shippingRetryAt: null }, { shippingRetryAt: { lte: now } }] },
+    where: { status: 'PAID', deliveryMethod: 'COURIER_PICKUP', shippingAttempts: { lt: MAX_SHIPPING_ATTEMPTS }, OR: [{ shippingRetryAt: null }, { shippingRetryAt: { lte: now } }] },
     include: ORDER_INCLUDE,
     orderBy: { paidAt: 'asc' },
     take: 10,
@@ -485,6 +488,7 @@ export function scheduleShippingBookings(prisma: Db): void {
 export const RETURN_READY_STATUSES = ['RECEIVED', 'IN_PROGRESS', 'QUALITY_CHECK', 'FILES_READY'];
 
 export async function buyReturnLabel(prisma: Db, order: any, lab: any, actorId: string): Promise<any> {
+  if ((order.deliveryMethod ?? 'COURIER_PICKUP') !== 'COURIER_PICKUP') throw new ShippingInputError('Drop-off orders get their return label on their route (lib/digitisationDropOff.ts).');
   if (order.originalsChoice !== 'RETURN') throw new ShippingInputError('The customer chose not to get the originals back.');
   if (!RETURN_READY_STATUSES.includes(order.status)) throw new ShippingInputError('The originals can be sent back once the parcel has arrived at the lab.');
   const existing = await prisma.digitisationShipment.findFirst({ where: { orderId: order.id, direction: 'RETURN', status: { not: 'CANCELLED' } } });
@@ -577,12 +581,15 @@ export async function handleEasyPostWebhook(prisma: Db, rawBody: Buffer, signatu
   if (!String(event?.description ?? '').startsWith('tracker.') || tracker?.object !== 'Tracker') return 'ignored';
 
   const shipment = await prisma.digitisationShipment.findFirst({
-    where: { OR: [tracker.shipment_id ? { easypostShipmentId: tracker.shipment_id } : undefined, tracker.tracking_code ? { trackingCode: tracker.tracking_code } : undefined].filter(Boolean) },
+    where: { provider: 'EASYPOST', OR: [tracker.shipment_id ? { easypostShipmentId: tracker.shipment_id } : undefined, tracker.tracking_code ? { trackingCode: tracker.tracking_code } : undefined].filter(Boolean) },
     include: { order: true },
   });
   if (!shipment) return 'ignored';
 
-  const status = shipmentStatusFor(String(tracker.status ?? '')) ?? shipment.status;
+  // Before the first scan a drop-off label is just "label ready" (there is
+  // no pickup booked).
+  const mapped = shipmentStatusFor(String(tracker.status ?? '')) ?? shipment.status;
+  const status = mapped === 'PICKUP_BOOKED' && shipment.routeId ? 'LABEL_PURCHASED' : mapped;
   const details: any[] = Array.isArray(tracker.tracking_details) ? tracker.tracking_details : [];
   const last = details[details.length - 1];
   const location = last?.tracking_location ? [last.tracking_location.city, last.tracking_location.country].filter(Boolean).join(', ') : null;
@@ -621,7 +628,7 @@ export async function handleEasyPostWebhook(prisma: Db, rawBody: Buffer, signatu
       await openSystemTicket(
         tx,
         order,
-        `${shipment.direction === 'INBOUND' ? 'Pickup parcel' : 'Return parcel'} problem: ${SHIPMENT_STATUS_LABELS[status] ?? status}`,
+        `${shipment.direction === 'INBOUND' ? 'Inbound parcel' : 'Return parcel'} problem: ${SHIPMENT_STATUS_LABELS[status] ?? status}`,
         `The carrier reported "${tracker.status}" for ${rateLabel(shipment.carrier, shipment.service)} ${tracker.tracking_code ?? ''}.\n\nLast scan: ${entry.message}${location ? ` (${location})` : ''}\nTracking: ${tracker.public_url ?? '-'}`,
       );
     }

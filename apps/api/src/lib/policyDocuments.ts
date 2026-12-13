@@ -3,6 +3,9 @@
 
 export const POLICY_KINDS = [
   { kind: 'DIGITISATION_TERMS', label: 'Terms of service (digitisation)', required: true },
+  // Swiss pilot: the contract terms of Apollon Care AG, the seller of Swiss
+  // orders (lib/digitisationMerchants.ts). Required for those orders only.
+  { kind: 'CH_PILOT_TERMS', label: 'Terms of service - Switzerland (Apollon Care AG)', required: false },
   { kind: 'PRICE_POLICY', label: 'Prices, payment and refunds', required: false },
   { kind: 'USAGE_STORAGE_POLICY', label: 'Use and storage of your recordings', required: true },
   { kind: 'PACKING_GUIDE', label: 'Packing guide', required: false },

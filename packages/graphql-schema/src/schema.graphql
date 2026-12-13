@@ -2593,8 +2593,8 @@ input DigitisationCheckoutInput {
   originals: String!
   declaredValueCents: Int
   insured: Boolean
-  # Courier rates chosen from digitisationShippingOptions (slice 4). With
-  # them the summary shows live prices instead of the flat estimate.
+  # Quotes from digitisationShippingOptions. With them the summary shows
+  # the quoted transport instead of the flat estimate.
   inboundRateId: ID
   returnRateId: ID
 }
@@ -2607,20 +2607,31 @@ input DigitisationShippingInput {
   originals: String!
   declaredValueCents: Int
   insured: Boolean
+  # The customer's (sender's) address; the field keeps its old name.
   pickupAddress: DigitisationAddressInput!
   returnAddress: DigitisationAddressInput
 }
 
+# The quoted transport of one leg on its route (no pickup: the customer
+# drops the parcel off with a prepaid label).
 type DigitisationShippingOption {
   id: ID!
-  # INBOUND (pickup to our studio) or RETURN (originals back)
+  # INBOUND (to our studio) or RETURN (originals back)
   leg: String!
   carrier: String!
   service: String!
   label: String!
   deliveryDays: Int
+  # In the order currency (what the customer pays)
   amountCents: Int!
   currency: String!
+  # What the carrier account quoted, in its currency
+  rawCents: Int!
+  rawCurrency: String!
+  expiresAt: DateTime!
+  # Where the parcel is handed in (inbound only)
+  dropOffCarrier: String
+  dropOffUrl: String
 }
 
 type DigitisationShippingOptions {
@@ -2643,6 +2654,11 @@ type DigitisationShipment {
   trackingUrl: String
   # The printable label (only on the customer's own order / for admins).
   labelUrl: String
+  # Customs paperwork to print with an international label: [{ type, url }].
+  forms: JSON!
+  # Inbound: where to hand the parcel in { eligible, carrierName, url }.
+  dropOff: JSON
+  # Orders from before drop-off shipping only.
   pickupConfirmation: String
   events: JSON!
   lastError: String
@@ -2657,11 +2673,10 @@ input CreateDigitisationOrderInput {
   originals: String!
   declaredValueCents: Int
   insured: Boolean
+  # The customer's (sender's) address; the field keeps its old name.
   pickupAddress: DigitisationAddressInput!
-  # Omit to return to the pickup address.
+  # Omit to return to the sender address.
   returnAddress: DigitisationAddressInput
-  # YYYY-MM-DD, one of digitisationCheckout.pickupDates
-  pickupDate: String!
   acceptedPolicyIds: [ID!]!
   customerNotes: String
   inboundRateId: ID
@@ -2690,8 +2705,31 @@ type DigitisationCheckoutPolicy {
   required: Boolean!
 }
 
+# Who sells an order: mymusic.coach is always the storefront; the legal
+# seller is Bruneau Music & Media Group LLC (code LLC) or, for Swiss pilot
+# orders, Apollon Care AG (code APOLLON_CH). policy* = the seller's terms
+# (current version at checkout; the accepted version on an order).
+type DigitisationSeller {
+  code: String!
+  storefront: String!
+  legalName: String!
+  country: String!
+  sellerLine: String!
+  # DROP_OFF (new orders) or COURIER_PICKUP (orders from before)
+  deliveryMethod: String!
+  policyKind: String!
+  policyId: ID
+  policyVersion: Int
+  policyTitle: String
+  # Apollon orders: LIVE (activated market) or TEST (admin test order, Stripe test payment)
+  mode: String
+}
+
 type DigitisationCheckout {
   available: Boolean!
+  # Null when the order cannot be placed for this country (e.g. Swiss
+  # orders while the pilot is switched off).
+  seller: DigitisationSeller
   problems: [String!]!
   priceVersionId: ID!
   currency: String!
@@ -2704,8 +2742,29 @@ type DigitisationCheckout {
   # Shipping is a flat estimate until live courier rates are connected.
   shippingEstimated: Boolean!
   lab: DigitisationCheckoutLab
-  pickupDates: [String!]!
   policies: [DigitisationCheckoutPolicy!]!
+  # Estimated import charges of cross-border legs, separate from shipping.
+  importCharges: [DigitisationImportCharge!]!
+  # Admin trying a route that is not live yet (EasyPost TEST key).
+  adminTrial: Boolean!
+  "The parcel crosses a border: a customs declaration (declared value) is needed."
+  customsDeclaration: Boolean!
+}
+
+type DigitisationImportCharge {
+  # INBOUND or RETURN
+  leg: String!
+  amountCents: Int!
+  # CUSTOMER_AT_CHECKOUT (a checkout line), CUSTOMER_ON_DELIVERY (shown only)
+  payer: String!
+  charged: Boolean!
+  # RETURN (originals come back) or NO_RETURN: each has its own treatment
+  customsCase: String!
+  procedure: String!
+  # Listed separately; never part of the transport price
+  dutyCents: Int!
+  taxCents: Int!
+  brokerageCents: Int!
 }
 
 type DigitisationPaymentStart {
@@ -2727,18 +2786,31 @@ type DigitisationOrderCustomer {
   name: String
 }
 
+type DigitisationOrderRecording {
+  id: ID!
+  title: String!
+}
+
 type DigitisationOrder {
   id: ID!
   number: String!
   status: String!
   statusLabel: String!
+  seller: DigitisationSeller!
+  # DROP_OFF (new orders) or COURIER_PICKUP (orders from before)
+  deliveryMethod: String!
+  # The private Library items made for this order.
+  recordings: [DigitisationOrderRecording!]!
+  # Signed ZIP download of all recordings (owner and admins, once ready).
+  zipUrl: String
   labCode: String!
   country: String!
   currency: String!
   originalsChoice: String!
   pickupAddress: JSON!
   returnAddress: JSON
-  pickupDate: String!
+  # Orders from before drop-off shipping only.
+  pickupDate: String
   declaredValueCents: Int!
   insured: Boolean!
   totalCents: Int!
@@ -2746,7 +2818,7 @@ type DigitisationOrder {
   itemCount: Int!
   lines: [DigitisationCheckoutLine!]!
   shipments: [DigitisationShipment!]!
-  # Admin only: why the automatic pickup booking failed, and how often.
+  # Admin only: why the automatic label purchase failed, and how often.
   shippingError: String
   shippingAttempts: Int
   acceptedPolicies: JSON!
@@ -2761,6 +2833,148 @@ type DigitisationOrder {
   events: [DigitisationOrderEvent!]!
   # Admins only.
   customer: DigitisationOrderCustomer
+}
+
+# ── Swiss pilot and lab workflow ────────────────────────────────────────────
+type DigitisationChPilotStatus {
+  # The launch (and rollback) switch: AdminSetting digitisation.chPilot.enabled
+  enabled: Boolean!
+  stripeConfigured: Boolean!
+  # TEST or LIVE (from the key), null when not configured
+  stripeMode: String
+  accountVerified: Boolean!
+  webhookConfigured: Boolean!
+  # The CH -> CH shipping routes (Admin > Shipping routes).
+  shippingRouteEnabled: Boolean!
+  returnRouteEnabled: Boolean!
+  # There is no courier pickup.
+  pickupEnabled: Boolean!
+  # Markets sold by Apollon (CH plus the listed pilot origins) and those
+  # explicitly activated for live, public orders. The others take admin
+  # test orders only (Stripe TEST key) and are closed to the public.
+  markets: [String!]!
+  liveMarkets: [String!]!
+  problems: [String!]!
+}
+
+# ── Shipping routes (drop-off) ──────────────────────────────────────────────
+# One per market (customer country) and direction, OFF until its live checks
+# pass: RATE (a real price in the expected currency, matching the carrier
+# portal), LABEL (printable), DROPOFF (a drop-off point accepted it: first
+# carrier scan); INVOICE (final invoice vs quote) is reported.
+type DigitisationRouteCheck {
+  name: String!
+  required: Boolean!
+  recorded: Boolean!
+  passed: Boolean
+  # LIVE or TEST
+  mode: String
+  at: DateTime
+  by: ID
+  amountCents: Int
+  portalAmountCents: Int
+  currency: String
+  trackingCode: String
+  location: String
+  firstScanAt: DateTime
+  quotedCents: Int
+  # INVOICE: carrier invoice number, carrier charges vs quote, customs
+  # charges listed apart { DUTY, IMPORT_TAX, BROKERAGE } (null = not stated)
+  invoiceRef: String
+  carrierCents: Int
+  adjustmentCents: Int
+  customsCharges: JSON
+  missingCustoms: [String!]
+  # INVOICE: the carrier and broker documents reconciled together
+  documents: JSON
+  # CUSTOMS_RETURN / CUSTOMS_NO_RETURN: the clearance of a test parcel
+  customsCase: String
+  entryRef: String
+  procedure: String
+  payer: String
+  declaredValueCents: Int
+  dutyCents: Int
+  taxCents: Int
+  brokerageCents: Int
+  estimate: JSON
+  exemption: String
+  conditionsMet: Boolean
+  # The cleared test parcel held wet-cleaned records
+  wetCleaned: Boolean
+  evidence: String
+  # Why the check did not pass
+  reasons: [String!]
+  note: String
+}
+
+type DigitisationRoute {
+  id: ID!
+  market: String!
+  direction: String!
+  labCode: String!
+  enabled: Boolean!
+  provider: String!
+  carrierAccountIds: [String!]!
+  carrier: String
+  service: String
+  rateCurrency: String
+  providerOptions: JSON!
+  # { RETURN?: treatment, NO_RETURN?: treatment }
+  customs: JSON!
+  dropOff: JSON
+  notes: String
+  crossBorder: Boolean!
+  # Per customs case: [{ customsCase, open, openForWetCleaned, reason }] -
+  # an option stays closed until its treatment is confirmed by a clearance.
+  customsStatus: JSON!
+  checks: [DigitisationRouteCheck!]!
+  # Why it cannot be switched on (empty = it can).
+  blockers: [String!]!
+  updatedAt: DateTime!
+}
+
+input DigitisationRouteInput {
+  labCode: String
+  # EASYPOST (UPS only once a direct adapter exists)
+  provider: String
+  carrierAccountIds: [String!]
+  carrier: String
+  service: String
+  rateCurrency: String
+  # JSON: EasyPost shipment options (incoterm, duty_payment...)
+  providerOptions: String
+  # JSON: { "RETURN": {...}, "NO_RETURN": {...} }, each { "procedure",
+  # "payer" (CUSTOMER_AT_CHECKOUT, CUSTOMER_ON_DELIVERY, LAB), "dutyPercent",
+  # "taxPercent", "brokerageCents", "currency", "exemption", "conditions" }
+  customs: String
+  dropOff: DigitisationDropOffInput
+  notes: String
+}
+
+input DigitisationDropOffInput {
+  carrierName: String
+  # https link to the carrier's drop-off finder; {postalCode}, {country}, {city}
+  url: String
+}
+
+type DigitisationRouteQuotePreview {
+  mode: String!
+  amountCents: Int
+  currency: String
+  carrier: String
+  service: String
+  # The carrier account EasyPost priced on (one of the route's).
+  carrierAccountId: String
+  problem: String
+}
+
+input DigitisationRecordingInput {
+  title: String!
+  composer: String
+  performers: String
+  date: String
+  # LIBRARY_RECORDING uploads of the admin
+  tracks: [LibraryRecordingTrackInput!]!
 }
 
 # ── Support tickets (slice 5c) ──────────────────────────────────────────────
@@ -3114,11 +3328,18 @@ type Query {
   adminAuditLog(area: String, limit: Int): [AdminAuditEntry!]!
   # Digitisation orders (slice 3). digitisationCheckout is public.
   digitisationCheckout(input: DigitisationCheckoutInput!): DigitisationCheckout!
-  # Signed in: live courier rates for the pickup and the return (EasyPost).
+  # Signed in: the quoted transport of each leg on its route (EasyPost).
   digitisationShippingOptions(input: DigitisationShippingInput!): DigitisationShippingOptions!
   myDigitisationOrders: [DigitisationOrder!]!
   digitisationOrder(number: String!): DigitisationOrder!
   adminDigitisationOrders(status: String, limit: Int): [DigitisationOrder!]!
+  # ADMIN: Swiss pilot configuration and launch switch state.
+  digitisationChPilotStatus: DigitisationChPilotStatus!
+  # ADMIN: shipping routes and a dry-run quote (nothing is bought).
+  digitisationRoutes: [DigitisationRoute!]!
+  # mode TEST or LIVE (default: the active EasyPost mode). Works while the
+  # route is off; creates an EasyPost shipment but buys nothing.
+  previewDigitisationRouteQuote(market: String!, direction: String!, address: DigitisationAddressInput!, itemCount: Int, declaredValueCents: Int, mode: String): DigitisationRouteQuotePreview!
   # Support (slice 5c). supportTicket is open to its owner, admins and
   # guests with the key from our e-mail.
   supportTicketTypes: [SupportTicketType!]!
@@ -3254,13 +3475,34 @@ type Mutation {
   createDigitisationOrder(input: CreateDigitisationOrderInput!): DigitisationPaymentStart!
   payDigitisationOrder(number: String!): DigitisationPaymentStart!
   reconcileDigitisationPayment(sessionId: String!): DigitisationOrder!
-  # Before the pickup is booked: unpaid orders are cancelled, paid ones
+  # Before the label is issued: unpaid orders are cancelled, paid ones
   # refunded in full.
   cancelDigitisationOrder(number: String!, reason: String): DigitisationOrder!
-  # ADMIN: book the label + pickup again now (after a failure / on hold).
-  retryDigitisationShipping(number: String!): DigitisationOrder!
-  # ADMIN: buy the return label for the originals (status RETURN_SHIPPED).
-  buyDigitisationReturnLabel(number: String!): DigitisationOrder!
+  # ADMIN: issue the label again now (after a failure / on hold). A
+  # drop-off order held for a higher carrier price needs approvedCostCents
+  # (carrier currency; the lab pays the difference, never the customer).
+  retryDigitisationShipping(number: String!, approvedCostCents: Int): DigitisationOrder!
+  # ADMIN: buy the return label for the originals (status RETURN_SHIPPED),
+  # only when the customer asked for them back.
+  buyDigitisationReturnLabel(number: String!, approvedCostCents: Int): DigitisationOrder!
+  # ADMIN, Swiss pilot: launch/rollback switch (on only when configured).
+  setDigitisationChPilot(enabled: Boolean!): DigitisationChPilotStatus!
+  # ADMIN: pilot origins sold by Apollon besides CH (DE, FR, GB, US)
+  setDigitisationApollonMarkets(markets: [String!]!): DigitisationChPilotStatus!
+  # ADMIN: explicit live activation of one market (confirm: "LIVE <market>")
+  setDigitisationApollonLive(market: String!, live: Boolean!, confirm: String): DigitisationChPilotStatus!
+  # ADMIN, shipping routes: configure (switches the route off and clears
+  # its checks when account/service/currency change), record a live check,
+  # and the per-route launch/rollback switch.
+  updateDigitisationRoute(market: String!, direction: String!, input: DigitisationRouteInput!): DigitisationRoute!
+  recordDigitisationRouteCheck(market: String!, direction: String!, check: String!, input: JSON!): DigitisationRoute!
+  setDigitisationRouteEnabled(market: String!, direction: String!, enabled: Boolean!): DigitisationRoute!
+  # ADMIN, lab workflow (any order).
+  receiveDigitisationParcel(number: String!, itemCount: Int!, note: String): DigitisationOrder!
+  advanceDigitisationOrder(number: String!, status: String!): DigitisationOrder!
+  addDigitisationRecording(number: String!, input: DigitisationRecordingInput!): DigitisationOrder!
+  # DONATE / DISPOSE orders: originals passed on, order complete.
+  completeDigitisationOrder(number: String!, note: String): DigitisationOrder!
   # Anyone; guests give their e-mail and get a key for the ticket link.
   createSupportTicket(input: CreateSupportTicketInput!): SupportTicketCreated!
   replySupportTicket(number: String!, key: String, body: String!, attachments: [SupportAttachmentInput!]): SupportTicket!

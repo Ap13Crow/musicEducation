@@ -18,7 +18,8 @@ import {
 } from '../lib/pricing.js';
 import { grantCredits } from '../lib/lessonCredits.js';
 import type { GraphQLContext } from '../types.js';
-import { applyPaidDigitisationCheckout } from './digitisationOrders.js';
+import { applyPaidDigitisationCheckout, verifyDigitisationSession } from './digitisationOrders.js';
+import { logger } from '../utils/logger.js';
 
 // No explicit apiVersion - the SDK pins and sends its own default (the
 // installed stripe package version determines it), per the integration
@@ -258,6 +259,16 @@ export async function handleStripeWebhook(prisma: import('@my-music-coach/databa
     // also what repairs a delivery that created the Payment row but then
     // crashed (process killed, DB hiccup) before reaching them, which an
     // early return would instead leave stuck half-processed forever.
+    // A digitisation session that is not an LLC order (e.g. a Swiss pilot
+    // order of Apollon Care AG, which has its own account and endpoint) is
+    // refused here before anything is recorded.
+    if (type === 'digitisation') {
+      const verified = await verifyDigitisationSession(prisma, session, 'LLC', { eventAccount: (event as any).account ?? null });
+      if (!verified.ok) {
+        logger.error({ sessionId: session.id, reason: verified.reason }, 'Digitisation payment rejected on the LLC webhook');
+        return;
+      }
+    }
     const payment = await recordSucceededCheckoutPayment(prisma, session);
     // The confirmation email is gated on this durable marker, not on
     // "did I just create the Payment row" - that heuristic has its own gap:

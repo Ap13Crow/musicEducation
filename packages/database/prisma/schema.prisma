@@ -1653,6 +1653,9 @@ model LibraryItem {
   // (uploadedById) and admins see it - e.g. a customer's digitised records
   // (apps/api/src/lib/libraryVisibility.ts).
   visibility         LibraryVisibility @default(PUBLIC)
+  // A customer's digitised recording: the order it was made for.
+  digitisationOrderId String?
+  digitisationOrder  DigitisationOrder? @relation("DigitisationOrderRecordings", fields: [digitisationOrderId], references: [id], onDelete: SetNull)
   eventRecordings    EventRecording[]
   ingestedAt         DateTime @default(now())
   updatedAt          DateTime @updatedAt
@@ -1663,6 +1666,7 @@ model LibraryItem {
   @@index([year])
   @@index([uploadedById])
   @@index([visibility])
+  @@index([digitisationOrderId])
 }
 
 enum LibraryVisibility {
@@ -2068,6 +2072,31 @@ model AdminAuditLog {
   @@index([area, createdAt])
 }
 
+// The shipping route of one market and direction (067): carrier account
+// and exact service, customs set-up and the live checks that must pass
+// before it is enabled (apps/api/src/lib/digitisationRoutes.ts).
+model DigitisationRoute {
+  id                 String   @id
+  market             String
+  direction          String
+  labCode            String
+  enabled            Boolean  @default(false)
+  provider           String   @default("EASYPOST")
+  carrierAccountIds  String[] @default([])
+  carrier            String?
+  service            String?
+  rateCurrency       String?
+  providerOptions    Json     @default("{}")
+  customs            Json     @default("{}")
+  dropOff            Json?
+  checks             Json     @default("{}")
+  notes              String?
+  updatedById        String?
+  updatedAt          DateTime @default(now()) @updatedAt
+
+  @@unique([market, direction])
+}
+
 // A digitisation order (slice 3). Status: PENDING_PAYMENT → PAID →
 // PICKUP_BOOKED → IN_TRANSIT → RECEIVED → IN_PROGRESS → QUALITY_CHECK →
 // FILES_READY → RETURN_SHIPPED → COMPLETED, or ON_HOLD / CANCELLED /
@@ -2085,8 +2114,9 @@ model DigitisationOrder {
   originalsChoice    String
   pickupAddress      Json
   returnAddress      Json?
-  // YYYY-MM-DD, the day the customer chose for the pickup.
-  pickupDate         String
+  // YYYY-MM-DD, the pickup day of orders from before drop-off shipping
+  // (COURIER_PICKUP); null for drop-off orders.
+  pickupDate         String?
   declaredValueCents Int                     @default(0)
   insured            Boolean                 @default(false)
   priceVersionId     String
@@ -2106,8 +2136,17 @@ model DigitisationOrder {
   shippingAttempts   Int                     @default(0)
   shippingRetryAt    DateTime?
   shippingError      String?
+  // Swiss pilot (066): who sells the order - LLC or APOLLON_CH
+  // (apps/api/src/lib/digitisationMerchants.ts) - and the Stripe account
+  // that takes the money. Fixed at creation; a trigger refuses changes.
+  merchant           String                  @default("LLC")
+  merchantAccountRef String?
+  // DROP_OFF (every new order: prepaid label, handed in at a carrier
+  // location); COURIER_PICKUP only on orders from before (067).
+  deliveryMethod     String                  @default("COURIER_PICKUP")
   createdAt          DateTime                @default(now())
   updatedAt          DateTime                @default(now()) @updatedAt
+  libraryItems       LibraryItem[]           @relation("DigitisationOrderRecordings")
   tickets            SupportTicket[]
   shipments          DigitisationShipment[]
   user               User                    @relation(fields: [userId], references: [id])
@@ -2118,6 +2157,7 @@ model DigitisationOrder {
   @@index([userId, createdAt])
   @@index([status, createdAt])
   @@index([status, shippingRetryAt])
+  @@index([merchant, status])
 }
 
 // A courier rate offered at checkout (slice 4). The order keeps the chosen
@@ -2130,8 +2170,20 @@ model DigitisationRateQuote {
   // TEST or LIVE EasyPost key
   mode               String
   labCode            String
-  easypostShipmentId String
-  easypostRateId     String
+  // EASYPOST (or a direct carrier adapter) and the route quoted (067).
+  provider           String   @default("EASYPOST")
+  routeId            String?
+  carrierAccountId   String?
+  declaredValueCents Int?
+  // Packed box: { lengthCm, widthCm, heightCm, weightKg }.
+  parcel             Json?
+  // Where to hand the parcel in (lib/digitisationRoutes.ts DropOffInfo).
+  dropOff            Json?
+  // Set when an order takes this quote: its EasyPost shipment can be bought
+  // only once, so a quote is never shared between orders.
+  usedAt             DateTime?
+  easypostShipmentId String?
+  easypostRateId     String?
   carrier            String
   service            String
   deliveryDays       Int?
@@ -2158,13 +2210,27 @@ model DigitisationShipment {
   mode               String
   carrier            String
   service            String
-  easypostShipmentId String            @unique
+  // EASYPOST (or a direct carrier adapter later).
+  provider           String            @default("EASYPOST")
+  easypostShipmentId String?           @unique
   easypostRateId     String?
   easypostPickupId   String?
   pickupConfirmation String?
   trackingCode       String?
   trackingUrl        String?
   labelUrl           String?
+  // Drop-off orders (067): the route, account and quoted price; when the
+  // purchase was asked for (looked up before any retry); customs forms
+  // [{ type, url }] and the drop-off information.
+  routeId             String?
+  carrierAccountId    String?
+  quotedCents         Int?
+  quotedCurrency      String?
+  purchaseRequestedAt DateTime?
+  forms               Json              @default("[]")
+  dropOff             Json?
+  // A higher carrier price an admin accepted (the lab pays the difference).
+  approvedCostCents   Int?
   // CREATED, LABEL_PURCHASED, PICKUP_BOOKED, IN_TRANSIT, OUT_FOR_DELIVERY,
   // DELIVERED, EXCEPTION, RETURNED, CANCELLED
   status             String            @default("CREATED")

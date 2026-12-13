@@ -35,7 +35,8 @@ import { isOwnedUploadUrl, localKeyFromUrl } from '../lib/storage.js';
 import { isPdf } from '../lib/policyDocuments.js';
 import { auditAdminChange } from '../lib/adminAudit.js';
 import { getFrontendUrl } from './payments.js';
-import { stripeProvider } from './digitisationOrders.js';
+import './digitisationOrders.js';
+import { stripeForOrder } from '../lib/digitisationMerchants.js';
 import { logger } from '../utils/logger.js';
 
 // Support tickets (docs/plans/digitisation-service.md, slice 5c): customers
@@ -493,7 +494,8 @@ export const supportResolvers = {
       });
       if (claimed.count === 0) badInput('The order changed meanwhile - please reload.');
       try {
-        await stripeProvider.get().refunds.create(
+        // The account and mode that took the payment (LLC or Apollon; test or live).
+        await stripeForOrder(order!).refunds.create(
           { payment_intent: order!.checkoutOrder!.stripePaymentIntentId!, amount },
           { idempotencyKey: `support-refund-${order!.id}-${order!.refundedCents}-${amount}` },
         );

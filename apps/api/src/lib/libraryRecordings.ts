@@ -182,6 +182,37 @@ export async function probeAudio(bytes: Buffer): Promise<number | null> {
   }
 }
 
+export type IngestedTrack = { label: string; sourceUrl: string; contentType: string; durationSeconds: number | null; sha256: string; key: string };
+
+// The uploaded audio files of a recording: each must be the uploader's own
+// LIBRARY_RECORDING upload and real audio; it is then moved into the
+// content-addressed store. Shared by teacher uploads and the digitisation
+// lab (resolvers/digitisationLab.ts), whose masters belong to a customer.
+export async function ingestUploadedTracks(prisma: PrismaClient, uploaderId: string, rawTracks: unknown, title: string): Promise<IngestedTrack[]> {
+  const tracks: any[] = Array.isArray(rawTracks) ? rawTracks : [];
+  if (tracks.length === 0) badInput('Add at least one audio file.');
+  if (tracks.length > MAX_TRACKS) badInput(`A recording can have at most ${MAX_TRACKS} tracks.`);
+
+  // Each upload: ours, real audio, then moved into the content-addressed store.
+  const files: IngestedTrack[] = [];
+  for (const [index, track] of tracks.entries()) {
+    const key = typeof track?.fileUrl === 'string' ? localKeyFromUrl(track.fileUrl) : null;
+    if (!key || !isOwnedUploadUrl(track.fileUrl, 'LIBRARY_RECORDING', uploaderId)) {
+      badInput('Each file must come from requestUploadUrl(purpose: LIBRARY_RECORDING).');
+    }
+    const { bytes, contentType: storedType } = await readStoredUpload(key!, MAX_UPLOAD_BYTES).catch(() =>
+      badInput(`File ${index + 1} was not uploaded completely - please upload it again.`),
+    );
+    const contentType = AUDIO_TYPES[storedType.toLowerCase()];
+    if (!contentType) badInput(`File ${index + 1} is not a supported audio format (MP3, M4A/AAC, WAV or FLAC).`);
+    const durationSeconds = await probeAudio(bytes).catch(() => badInput(`File ${index + 1} does not contain audio we can play.`));
+    const sha256 = await storeLibraryObject(prisma, bytes, contentType);
+    const label = text(track.label, `the title of track ${index + 1}`, 200, false) ?? (tracks.length === 1 ? title : `Track ${index + 1}`);
+    files.push({ label, sourceUrl: track.fileUrl, contentType, durationSeconds, sha256, key: key! });
+  }
+  return files;
+}
+
 export async function createLibraryRecording(prisma: PrismaClient, user: User, input: CreateRecordingInput) {
   if (!libraryMediaStoreConfigured()) {
     throw new GraphQLError('Recording uploads are not configured on this deployment yet.', { extensions: { code: 'STORAGE_NOT_CONFIGURED' } });
@@ -192,27 +223,7 @@ export async function createLibraryRecording(prisma: PrismaClient, user: User, i
   if (input.rightsConfirmed !== true) {
     badInput('Please confirm that you made this recording, that it violates no existing rights, and that you grant mymusic.coach the rights to use it.');
   }
-  const tracks = Array.isArray(input.tracks) ? input.tracks : [];
-  if (tracks.length === 0) badInput('Add at least one audio file.');
-  if (tracks.length > MAX_TRACKS) badInput(`A recording can have at most ${MAX_TRACKS} tracks.`);
-
-  // Each upload: ours, real audio, then moved into the content-addressed store.
-  const files: Array<{ label: string; sourceUrl: string; contentType: string; durationSeconds: number | null; sha256: string; key: string }> = [];
-  for (const [index, track] of tracks.entries()) {
-    const key = typeof track?.fileUrl === 'string' ? localKeyFromUrl(track.fileUrl) : null;
-    if (!key || !isOwnedUploadUrl(track.fileUrl, 'LIBRARY_RECORDING', user.id)) {
-      badInput('Each file must come from requestUploadUrl(purpose: LIBRARY_RECORDING).');
-    }
-    const { bytes, contentType: storedType } = await readStoredUpload(key, MAX_UPLOAD_BYTES).catch(() =>
-      badInput(`File ${index + 1} was not uploaded completely - please upload it again.`),
-    );
-    const contentType = AUDIO_TYPES[storedType.toLowerCase()];
-    if (!contentType) badInput(`File ${index + 1} is not a supported audio format (MP3, M4A/AAC, WAV or FLAC).`);
-    const durationSeconds = await probeAudio(bytes).catch(() => badInput(`File ${index + 1} does not contain audio we can play.`));
-    const sha256 = await storeLibraryObject(prisma, bytes, contentType);
-    const label = text(track.label, `the title of track ${index + 1}`, 200, false) ?? (tracks.length === 1 ? labels.title : `Track ${index + 1}`);
-    files.push({ label, sourceUrl: track.fileUrl, contentType, durationSeconds, sha256, key });
-  }
+  const files = await ingestUploadedTracks(prisma, user.id, input.tracks, labels.title);
 
   const grantedAt = new Date();
   const created = await prisma.libraryItem.create({

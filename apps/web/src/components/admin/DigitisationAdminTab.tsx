@@ -11,6 +11,7 @@ import { RightsSection } from './digitisation/RightsSection';
 import { EmailsSection } from './digitisation/EmailsSection';
 import { AuditLogSection } from './digitisation/AuditLogSection';
 import { OrdersSection } from './digitisation/OrdersSection';
+import { RoutesSection } from './digitisation/RoutesSection';
 import { formatMoney } from '@/lib/digitisation';
 
 // Admin → Digitisation (docs/plans/digitisation-service.md, slices 2 + 5b):
@@ -23,6 +24,7 @@ const SECTIONS = [
   { id: 'orders', label: 'Orders' },
   { id: 'prices', label: 'Service & prices' },
   { id: 'labs', label: 'Labs' },
+  { id: 'routes', label: 'Shipping routes' },
   { id: 'keys', label: 'API keys' },
   { id: 'policies', label: 'Documents' },
   { id: 'rights', label: 'Copyright' },
@@ -51,6 +53,7 @@ export function DigitisationAdminTab() {
       {section === 'orders' && <OrdersSection />}
       {section === 'prices' && <PricesSection />}
       {section === 'labs' && <LabsSection />}
+      {section === 'routes' && <RoutesSection />}
       {section === 'keys' && <LogisticsKeysSection />}
       {section === 'policies' && <PoliciesSection />}
       {section === 'rights' && <RightsSection />}
@@ -192,7 +195,7 @@ function PricesSection() {
         </div>
         {!enabled && (
           <p className="mt-3 rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-900">
-            Shipping (live courier pickups) and support tickets are not built yet - keep the service closed until they are. Admins can already place test orders; they are charged for real and can be cancelled for a full refund.
+            Each market opens only once its shipping route has passed its live checks (Shipping routes). Admins can try a configured route while EasyPost runs on the test key; payments are real and can be cancelled for a full refund.
           </p>
         )}
       </section>

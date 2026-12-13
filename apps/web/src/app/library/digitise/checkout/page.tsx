@@ -5,28 +5,31 @@ import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { gql, useMutation, useQuery } from '@apollo/client';
 import { signIn, useSession } from 'next-auth/react';
-import { ArrowLeft, Lock, PackageCheck, ShieldCheck, Truck, UserPlus } from 'lucide-react';
+import { ArrowLeft, Home, Lock, PackageCheck, ShieldCheck, UserPlus } from 'lucide-react';
 import {
   COUNTRY_NAMES,
   DIGITISE_DRAFT_KEY,
   EMPTY_ADDRESS,
   draftToInput,
   formatMoney,
-  formatPickupDate,
   policySlug,
   type AddressForm,
   type DigitiseDraft,
 } from '@/lib/digitisation';
 
-// Checkout of the digitisation service (slice 3): account, pickup address,
-// pickup day, insurance, acceptance of the terms, then payment with Stripe.
+// Checkout of the digitisation service: account, the customer's address,
+// the quoted prepaid label to our studio (and the return), insurance,
+// acceptance of the terms, then payment with Stripe. There is no pickup:
+// after payment the customer prints the label and drops the parcel off.
 // The selection comes from the configurator (localStorage), so it survives
 // creating an account on the way.
 
 const GET_CHECKOUT = gql`
   query DigitisationCheckout($input: DigitisationCheckoutInput!) {
     digitisationCheckout(input: $input) {
-      available problems currency itemCount serviceCents totalCents shippingEstimated pickupDates
+      available problems currency itemCount serviceCents totalCents shippingEstimated adminTrial customsDeclaration
+      seller { legalName sellerLine mode }
+      importCharges { leg amountCents payer charged customsCase procedure dutyCents taxCents brokerageCents }
       lines { sku label quantity totalCents }
       extraLines { sku label quantity totalCents }
       lab { code name country }
@@ -39,7 +42,7 @@ const GET_SHIPPING = gql`
   query DigitisationShippingOptions($input: DigitisationShippingInput!) {
     digitisationShippingOptions(input: $input) {
       mode problems
-      inbound { id label deliveryDays amountCents currency }
+      inbound { id label deliveryDays amountCents currency dropOffCarrier dropOffUrl }
       returnOptions { id label deliveryDays amountCents currency }
     }
   }
@@ -77,7 +80,7 @@ function AddressFields({ value, onChange, country, idPrefix }: { value: AddressF
         <span className="font-medium text-gray-700">Country</span>
         <input value={COUNTRY_NAMES[country] ?? country} disabled className="input mt-1 w-full bg-gray-50" />
       </label>
-      {input('phone', 'Phone (for the courier)', { autoComplete: 'tel', inputMode: 'tel', required: true, placeholder: '+' })}
+      {input('phone', 'Phone (printed on the label)', { autoComplete: 'tel', inputMode: 'tel', required: true, placeholder: '+' })}
     </div>
   );
 }
@@ -138,7 +141,6 @@ export default function DigitiseCheckoutPage() {
   const [pickup, setPickup] = useState<AddressForm>(EMPTY_ADDRESS);
   const [sameReturn, setSameReturn] = useState(true);
   const [returnAddress, setReturnAddress] = useState<AddressForm>(EMPTY_ADDRESS);
-  const [pickupDate, setPickupDate] = useState('');
   const [declaredValue, setDeclaredValue] = useState('');
   const [insured, setInsured] = useState(false);
   const [notes, setNotes] = useState('');
@@ -153,21 +155,27 @@ export default function DigitiseCheckoutPage() {
   const base = draft ? draftToInput(draft) : null;
   const declaredValueCents = Math.round((Number(declaredValue.replace(',', '.')) || 0) * 100);
 
-  // Live courier rates once the address is complete (debounced, so typing
-  // does not ask the courier on every key).
+  // The quoted transport once the address is complete (debounced, so
+  // typing does not ask the carrier on every key).
   const country = draft?.country ?? 'US';
   const wantReturn = draft?.originals === 'RETURN';
+  // Parcels to the Swiss lab from abroad carry a customs declaration: the
+  // value is needed even without insurance. The server knows the route's lab
+  // (every pilot market ships to Switzerland; assume so until it answers).
+  const [customs, setCustoms] = useState<{ country: string; value: boolean } | null>(null);
+  const crossBorder = customs?.country === country ? customs.value : country !== 'CH';
+  const declared = insured || crossBorder ? declaredValueCents : 0;
   const shippingInput = useMemo(() => {
     if (!signedIn || !base?.lines.length || !addressComplete(pickup, country)) return null;
     if (wantReturn && !sameReturn && !addressComplete(returnAddress, country)) return null;
     return {
       ...base,
-      declaredValueCents: insured ? declaredValueCents : 0,
+      declaredValueCents: declared,
       insured: insured && declaredValueCents > 0,
       pickupAddress: toAddressInput({ ...pickup, email: '' }, country),
       returnAddress: wantReturn && !sameReturn ? toAddressInput(returnAddress, country) : null,
     };
-  }, [signedIn, JSON.stringify(base), JSON.stringify(pickup), JSON.stringify(returnAddress), sameReturn, insured, declaredValueCents, country, wantReturn]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [signedIn, JSON.stringify(base), JSON.stringify(pickup), JSON.stringify(returnAddress), sameReturn, insured, declared, country, wantReturn]); // eslint-disable-line react-hooks/exhaustive-deps
   const [shippingDebounced, setShippingDebounced] = useState<any>(null);
   useEffect(() => {
     const timer = setTimeout(() => setShippingDebounced(shippingInput), 900);
@@ -192,19 +200,20 @@ export default function DigitiseCheckoutPage() {
       base && base.lines.length
         ? {
             ...base,
-            declaredValueCents: insured ? declaredValueCents : 0,
+            declaredValueCents: declared,
             insured: insured && declaredValueCents > 0,
             inboundRateId: shipping && inboundRateId ? inboundRateId : null,
             returnRateId: shipping && wantReturn && returnRateId ? returnRateId : null,
           }
         : null,
-    [JSON.stringify(base), insured, declaredValueCents, inboundRateId, returnRateId, Boolean(shipping), wantReturn], // eslint-disable-line react-hooks/exhaustive-deps
+    [JSON.stringify(base), insured, declared, inboundRateId, returnRateId, Boolean(shipping), wantReturn], // eslint-disable-line react-hooks/exhaustive-deps
   );
   const { data, previousData, loading, error: checkoutError } = useQuery(GET_CHECKOUT, { variables: { input: checkoutInput }, skip: !checkoutInput });
   const checkout = (data ?? previousData)?.digitisationCheckout;
+  const customsAnswer = data?.digitisationCheckout?.customsDeclaration;
   useEffect(() => {
-    if (checkout?.pickupDates?.length && !checkout.pickupDates.includes(pickupDate)) setPickupDate(checkout.pickupDates[0]);
-  }, [checkout?.pickupDates]); // eslint-disable-line react-hooks/exhaustive-deps
+    if (typeof customsAnswer === 'boolean') setCustoms({ country, value: customsAnswer });
+  }, [customsAnswer, country]);
 
   if (!loaded) return null;
   if (!draft || !base?.lines.length) {
@@ -234,11 +243,10 @@ export default function DigitiseCheckoutPage() {
         variables: {
           input: {
             ...base,
-            declaredValueCents: insured ? declaredValueCents : 0,
+            declaredValueCents: declared,
             insured: insured && declaredValueCents > 0,
             pickupAddress: toAddressInput({ ...pickup, email: pickup.email || session?.user?.email || '' }, draft!.country),
             returnAddress: draft!.originals === 'RETURN' && !sameReturn ? toAddressInput(returnAddress, draft!.country) : null,
-            pickupDate,
             inboundRateId,
             returnRateId: wantReturn ? returnRateId : null,
             acceptedPolicyIds: (checkout?.policies ?? []).filter((doc: any) => accepted[doc.id]).map((doc: any) => doc.id),
@@ -281,16 +289,15 @@ export default function DigitiseCheckoutPage() {
             ) : (
               <form id="checkout-form" onSubmit={onSubmit} className="space-y-6">
                 <fieldset className="card space-y-4 p-5">
-                  <legend className="sr-only">Pickup</legend>
-                  <h2 className="flex items-center gap-2 text-lg font-semibold text-ink"><Truck className="h-5 w-5 text-primary-600" /> Pickup</h2>
-                  <AddressFields value={pickup} onChange={setPickup} country={draft.country} idPrefix="pickup" />
-                  <label className="block text-sm">
-                    <span className="font-medium text-gray-700">Pickup day</span>
-                    <select value={pickupDate} onChange={(event) => setPickupDate(event.target.value)} className="input mt-1 w-full max-w-sm" required>
-                      {(checkout?.pickupDates ?? []).map((day: string) => <option key={day} value={day}>{formatPickupDate(day)}</option>)}
-                    </select>
-                    <span className="mt-1 block text-xs text-muted">The courier comes during business hours. We e-mail the label and a packing slip before.</span>
-                  </label>
+                  <legend className="sr-only">Your address</legend>
+                  <h2 className="flex items-center gap-2 text-lg font-semibold text-ink"><Home className="h-5 w-5 text-primary-600" /> Your address</h2>
+                  <AddressFields value={pickup} onChange={setPickup} country={draft.country} idPrefix="sender" />
+                  {crossBorder && (
+                    <label className="block text-sm">
+                      <span className="font-medium text-gray-700">Value of your recordings ({currency}), for the customs declaration</span>
+                      <input value={declaredValue} onChange={(event) => setDeclaredValue(event.target.value)} inputMode="decimal" className="input mt-1 w-40" placeholder="200" required />
+                    </label>
+                  )}
                   {draft.originals === 'RETURN' && (
                     <div className="space-y-3 border-t border-gray-100 pt-4">
                       <label className="flex items-center gap-2 text-sm">
@@ -303,22 +310,33 @@ export default function DigitiseCheckoutPage() {
                 </fieldset>
 
                 <fieldset className="card space-y-4 p-5" data-testid="checkout-courier">
-                  <legend className="sr-only">Courier</legend>
-                  <h2 className="flex items-center gap-2 text-lg font-semibold text-ink"><PackageCheck className="h-5 w-5 text-primary-600" /> Courier</h2>
+                  <legend className="sr-only">Shipping</legend>
+                  <h2 className="flex items-center gap-2 text-lg font-semibold text-ink"><PackageCheck className="h-5 w-5 text-primary-600" /> Shipping</h2>
+                  <p className="text-sm text-muted">
+                    After payment you get a prepaid label. Print it, stick it on the box and hand the parcel in at a drop-off point near you - no need to wait at home for a courier.
+                  </p>
                   {!shippingInput ? (
-                    <p className="text-sm text-muted">Enter your address above to see the courier options and prices.</p>
+                    <p className="text-sm text-muted">Enter your address above{crossBorder ? ' and the value of your recordings' : ''} to see the shipping price.</p>
                   ) : pendingRates && !shipping ? (
-                    <p className="text-sm text-muted">Asking the couriers for prices…</p>
+                    <p className="text-sm text-muted">Asking the carrier for the price…</p>
                   ) : shipping ? (
                     <div className={`space-y-4 ${pendingRates ? 'opacity-60' : ''}`}>
                       {shipping.problems.map((problem: string) => <p key={problem} className="rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-900">{problem}</p>)}
                       {shipping.inbound.length > 0 && (
-                        <CourierChoice title="Pickup at your door" name="inbound-rate" options={shipping.inbound} value={inboundRateId} onChange={setInboundRateId} />
+                        <>
+                          <CourierChoice title="Prepaid label to our studio" name="inbound-rate" options={shipping.inbound} value={inboundRateId} onChange={setInboundRateId} />
+                          {shipping.inbound[0]?.dropOffUrl && (
+                            <p className="text-xs text-muted">
+                              You hand the parcel in at a {shipping.inbound[0].dropOffCarrier ?? 'carrier'} drop-off point.{' '}
+                              <a href={shipping.inbound[0].dropOffUrl} target="_blank" rel="noopener noreferrer" className="text-primary-700 underline">Find one near you</a>
+                            </p>
+                          )}
+                        </>
                       )}
                       {wantReturn && shipping.returnOptions.length > 0 && (
                         <CourierChoice title="Return of your originals" name="return-rate" options={shipping.returnOptions} value={returnRateId} onChange={setReturnRateId} />
                       )}
-                      <p className="text-xs text-muted">Live courier prices, charged at cost.{shipping.mode === 'TEST' ? ' Test mode: no real courier is booked.' : ''}</p>
+                      <p className="text-xs text-muted">The carrier's price for your parcel, quoted for 2 hours.{shipping.mode === 'TEST' ? ' Test mode: no real label is bought.' : ''}</p>
                     </div>
                   ) : null}
                 </fieldset>
@@ -380,10 +398,16 @@ export default function DigitiseCheckoutPage() {
                     <span className="font-semibold text-ink">Total</span>
                     <span className="text-xl font-bold tabular-nums text-ink" data-testid="checkout-total">{formatMoney(checkout.totalCents, currency)}</span>
                   </div>
-                  {checkout.shippingEstimated && <p className="text-xs text-muted">Shipping is an estimate until you choose the courier.</p>}
-                  {['FR', 'DE', 'GB'].includes(draft.country) && checkout.lab?.country !== draft.country && (
-                    <p className="text-xs text-muted">When your parcel comes back from Switzerland, your country may charge import VAT and a carrier fee on the service value.</p>
-                  )}
+                  {checkout.shippingEstimated && <p className="text-xs text-muted">Shipping is an estimate until you enter your address.</p>}
+                  {checkout.importCharges
+                    .filter((charge: any) => !charge.charged && charge.payer === 'CUSTOMER_ON_DELIVERY')
+                    .map((charge: any) => (
+                      <p key={charge.leg} className="text-xs text-muted">
+                        Not included: estimated duty and import tax of about {formatMoney(charge.dutyCents + charge.taxCents, currency)} and customs clearance of about {formatMoney(charge.brokerageCents, currency)} {charge.leg === 'RETURN' ? 'when your originals come back' : 'on arrival'}, paid to the carrier on delivery. The actual amounts are set by customs.
+                      </p>
+                    ))}
+                  {checkout.seller?.mode === 'TEST' && <p className="rounded-lg bg-sky-50 px-3 py-2 text-xs text-sky-900">Test order: paid with a Stripe test payment - nothing is charged. Live orders open per country only after explicit activation.</p>}
+                  {checkout.adminTrial && <p className="rounded-lg bg-sky-50 px-3 py-2 text-xs text-sky-900">Admin test: this shipping route is not live yet (EasyPost test key).</p>}
                   {checkout.problems.map((problem: string) => <p key={problem} className="rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-900">{problem}</p>)}
                 </>
               )}
@@ -397,8 +421,8 @@ export default function DigitiseCheckoutPage() {
               >
                 <Lock className="h-4 w-4" /> {creating ? 'Opening payment…' : checkout ? `Pay ${formatMoney(checkout.totalCents, currency)}` : 'Pay'}
               </button>
-              <p className="text-center text-xs text-muted">Secure card payment with Stripe. You can cancel for a full refund until the courier is booked.</p>
-              <p className="text-center text-xs text-muted">Seller: Bruneau Music &amp; Media Group LLC (Texas, US), operating mymusic.coach.</p>
+              <p className="text-center text-xs text-muted">Secure card payment with Stripe. You can cancel for a full refund until your shipping label is issued.</p>
+              <p className="text-center text-xs text-muted">{checkout?.seller ? `mymusic.coach - ${checkout.seller.sellerLine}.` : 'Seller: Bruneau Music & Media Group LLC (Texas, US), operating mymusic.coach.'}</p>
             </div>
           </aside>
         </div>

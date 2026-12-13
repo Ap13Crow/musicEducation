@@ -22,6 +22,11 @@ import { scheduleMembershipSettlement } from './lib/membershipRevenue.js';
 import { scheduleSupportAutomation } from './lib/supportAutomation.js';
 import { WebhookSignatureError, handleEasyPostWebhook, scheduleShippingBookings } from './lib/digitisationShippingService.js';
 import { verifyAttachmentToken } from './lib/supportTickets.js';
+import { handleDigitisationMerchantWebhook } from './resolvers/digitisationOrders.js';
+import { merchantSecretKey, merchantWebhookSecret } from './lib/digitisationMerchants.js';
+import { verifyLinkToken } from './lib/signedLinks.js';
+import { orderZipEntries, streamOrderZip } from './lib/digitisationZip.js';
+import { scheduleDropOffLabels } from './lib/digitisationDropOff.js';
 import { libraryFolderShareUrl, libraryQrCode, libraryShareUrl } from './lib/libraryLinks.js';
 import { libraryMediaStoreConfigured, putStoredUpload, sendLibraryObject, sendStoredUpload } from './lib/libraryMediaStore.js';
 import { isPrivateItem, mediaRequestAllowed } from './lib/libraryVisibility.js';
@@ -72,6 +77,28 @@ async function main() {
       } catch (error) {
         logger.warn({ error }, 'Stripe webhook rejected');
         return res.status(400).send('Invalid Stripe webhook');
+      }
+    });
+  }
+
+  // Swiss pilot: Apollon Care AG's own Stripe account sends its events here
+  // (https://mymusic.coach/api/webhooks/stripe-apollon-ch, proxied by the
+  // web app), signed with its own endpoint secret. Never the shared one.
+  if (merchantSecretKey('APOLLON_CH') && merchantWebhookSecret('APOLLON_CH')) {
+    app.post('/webhooks/stripe-apollon-ch', express.raw({ type: 'application/json' }), async (req, res) => {
+      const signature = req.headers['stripe-signature'];
+      if (typeof signature !== 'string') return res.status(400).send('Missing stripe-signature header');
+      try {
+        const result = await handleDigitisationMerchantWebhook(prisma, req.body, signature, 'APOLLON_CH');
+        return res.json({ received: true, result });
+      } catch (error: any) {
+        if (error?.type === 'StripeSignatureVerificationError') {
+          logger.warn({ error: error.message }, 'Swiss pilot Stripe webhook rejected');
+          return res.status(400).send('Invalid Stripe webhook');
+        }
+        // Anything else is ours: 500 so Stripe delivers the event again.
+        logger.error({ error }, 'Swiss pilot Stripe webhook failed');
+        return res.status(500).send('Webhook failed');
       }
     });
   }
@@ -434,6 +461,24 @@ async function main() {
     }
   });
 
+  // All recordings of a digitisation order as one ZIP (stored, streamed).
+  // Signed link only: the order page gives it to the owner and admins.
+  app.get('/digitisation/orders/:number/recordings.zip', async (req, res) => {
+    try {
+      const found = await orderZipEntries(prisma, req.params.number, req.query.t);
+      if (!found) return res.status(404).send('Not found');
+      res.setHeader('content-type', 'application/zip');
+      res.setHeader('cache-control', 'private, no-store');
+      res.setHeader('content-disposition', `attachment; filename="${found.order.number}-recordings.zip"`);
+      await streamOrderZip(res, found.entries);
+      res.end();
+    } catch (error) {
+      logger.error({ error, order: req.params.number }, 'Recordings ZIP failed');
+      if (!res.headersSent) res.status(500).send('ZIP unavailable');
+      else res.destroy();
+    }
+  });
+
   app.get('/library/items/:id/thumbnail', async (req, res) => {
     try {
       const thumbnail = await prisma.libraryItemThumbnail.findUnique({
@@ -728,6 +773,8 @@ async function main() {
   scheduleMembershipSettlement(prisma);
   scheduleSupportAutomation(prisma);
   scheduleShippingBookings(prisma);
+  // Prepaid drop-off labels of paid orders (lib/digitisationDropOff.ts).
+  scheduleDropOffLabels(prisma);
 }
 
 async function shutdown(signal: string) {

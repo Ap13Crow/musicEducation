@@ -126,18 +126,25 @@ export function customsFor(input: {
   media: Array<{ sku: string; quantity: number }>;
   declaredValueUsdCents: number;
   signer: string;
+  // Drop-off routes: whether the originals come back, and the procedure
+  // confirmed for that case (named on the declaration).
+  customsCase?: 'RETURN' | 'NO_RETURN';
+  procedure?: string | null;
 }): EpCustomsInfo | null {
   if (input.fromCountry === input.toCountry) return null;
   const media = input.media.filter((line) => line.quantity > 0 && MEDIA_CUSTOMS[line.sku]);
   const total = media.reduce((sum, line) => sum + line.quantity, 0);
   if (total === 0) throw new ShippingInputError('No recordings to declare.');
   const perItemUsd = Math.max(1, input.declaredValueUsdCents / 100 / total);
+  const explanation =
+    input.leg === 'RETURN'
+      ? 'Customer-owned sound recordings returned after digitisation'
+      : input.customsCase === 'NO_RETURN'
+        ? 'Customer-owned sound recordings sent for digitisation, not to be returned (donated or recycled)'
+        : 'Customer-owned sound recordings sent for digitisation, to be returned';
   return {
-    contents_type: 'other',
-    contents_explanation:
-      input.leg === 'INBOUND'
-        ? 'Customer-owned sound recordings sent for digitisation, to be returned'
-        : 'Customer-owned sound recordings returned after digitisation',
+    contents_type: input.customsCase && input.leg === 'RETURN' ? 'returned_goods' : 'other',
+    contents_explanation: (input.procedure ? `${explanation}. ${input.procedure}` : explanation).slice(0, 255),
     customs_certify: true,
     customs_signer: input.signer.slice(0, 60),
     eel_pfc: 'NOEEI 30.37(a)',
@@ -289,8 +296,11 @@ export const SHIPMENT_STATUS_LABELS: Record<string, string> = {
 // The order status a tracker update moves the order to, or null.
 export function orderStatusAfterTracking(direction: Leg, shipmentStatus: string, orderStatus: string): string | null {
   if (direction === 'INBOUND') {
-    if ((shipmentStatus === 'IN_TRANSIT' || shipmentStatus === 'OUT_FOR_DELIVERY') && orderStatus === 'PICKUP_BOOKED') return 'IN_TRANSIT';
-    if (shipmentStatus === 'DELIVERED' && (orderStatus === 'PICKUP_BOOKED' || orderStatus === 'IN_TRANSIT')) return 'RECEIVED';
+    // LABEL_READY: a Swiss pilot order whose prepaid label the customer has
+    // not handed in yet (no pickup is ever booked for those).
+    const awaiting = orderStatus === 'PICKUP_BOOKED' || orderStatus === 'LABEL_READY';
+    if ((shipmentStatus === 'IN_TRANSIT' || shipmentStatus === 'OUT_FOR_DELIVERY') && awaiting) return 'IN_TRANSIT';
+    if (shipmentStatus === 'DELIVERED' && (awaiting || orderStatus === 'IN_TRANSIT')) return 'RECEIVED';
     return null;
   }
   if (shipmentStatus === 'DELIVERED' && orderStatus === 'RETURN_SHIPPED') return 'COMPLETED';

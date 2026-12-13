@@ -11,7 +11,7 @@ const RESET = gql`mutation ResetDigitisationEmailTemplate($kind: String!) { rese
 
 const SAMPLE: Record<string, string> = {
   name: 'Ada', orderNumber: 'MMC-D-2027-0042', orderUrl: 'https://mymusic.coach/library/digitise/orders/MMC-D-2027-0042',
-  total: '$487', pickupDate: 'Tue 12 Jan', carrier: 'DHL Express', trackingUrl: 'https://dhl.com/track/123',
+  total: '$487', pickupDate: 'Tue 12 Jan', carrier: 'DHL Express', trackingUrl: 'https://dhl.com/track/123', dropOffUrl: 'https://locator.dhl.com/?postal=10115',
   itemCount: '9', libraryUrl: 'https://mymusic.coach/library?view=mine', decision: 'passed on for reuse',
   ticketNumber: 'MMC-S-2027-0007', ticketUrl: 'https://mymusic.coach/support/MMC-S-2027-0007', status: 'Waiting for you',
 };

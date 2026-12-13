@@ -42,8 +42,9 @@ export function draftToInput(draft: DigitiseDraft) {
     lines: Object.entries(draft.media)
       .filter(([, counts]) => counts.quantity > 0)
       .map(([sku, counts]) => ({ sku, quantity: counts.quantity, restoration: counts.restoration, remaster: counts.remaster, long: counts.long })),
-    usbStick: draft.usbStick,
-    cdCopies: draft.cdCopies,
+    // Physical copies only within Switzerland (cross-border delivery is digital).
+    usbStick: draft.country === 'CH' && draft.usbStick,
+    cdCopies: draft.country === 'CH' ? draft.cdCopies : 0,
     originals: draft.originals,
   };
 }
