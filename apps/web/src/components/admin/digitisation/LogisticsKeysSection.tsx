@@ -41,7 +41,7 @@ function ProviderCard({ provider, onChange }: { provider: any; onChange: () => v
   const apiOrigin = typeof window === 'undefined' ? '' : window.location.origin;
 
   async function switchMode(mode: string) {
-    if (mode === 'LIVE' && !window.confirm('Switch to LIVE? Real labels and pickups will be bought and charged to the account.')) return;
+    if (mode === 'LIVE' && !window.confirm('Switch to LIVE? Real shipping labels will be bought and charged to the account.')) return;
     setMessage(null);
     try {
       await setMode({ variables: { provider: provider.provider, mode } });

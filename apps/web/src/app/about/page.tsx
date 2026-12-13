@@ -2,9 +2,9 @@ export default function AboutPage() {
   return (
     <main className="px-6 py-16">
       <section className="mx-auto max-w-4xl">
-        <h1 className="mb-6 text-4xl font-bold">About My Music Coach</h1>
+        <h1 className="mb-6 text-4xl font-bold">About MyMusic.Coach</h1>
         <p className="mb-6 text-gray-700">
-          My Music Coach is an open-source, international music platform for every instrument, style and level. It brings
+          MyMusic.Coach is an open-source, international music platform for every instrument, style and level. It brings
           four things together: finding a teacher, exploring courses, discovering events and browsing a library of scores
           and recordings - connected by a community of musicians.
         </p>

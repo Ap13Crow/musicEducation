@@ -95,7 +95,7 @@ export function validateLabInput(labCountry: string, input: LabInput) {
   const badService = [...data.inboundServices, ...data.returnServices].find((entry) => !/^[A-Za-z0-9]+(:[A-Za-z0-9_]+)?$/.test(entry));
   if (badService) throw new LabInputError(`"${badService}" is not an EasyPost name - use a carrier like DHLExpress or USPS, or carrier:service like USPS:Priority.`);
   const unknown = data.routingCountries.filter((code) => !SERVED.has(code));
-  if (unknown.length) throw new LabInputError(`We do not collect from ${unknown.join(', ')}.`);
+  if (unknown.length) throw new LabInputError(`We do not serve ${unknown.join(', ')}.`);
   if (!Number.isFinite(data.pickupLeadDays) || data.pickupLeadDays < 0 || data.pickupLeadDays > 30) {
     throw new LabInputError('The earliest pickup must be 0 to 30 working days after payment.');
   }
@@ -114,9 +114,7 @@ export function validateLabInput(labCountry: string, input: LabInput) {
       .filter(([, value]) => !value)
       .map(([label]) => label);
     if (labCountry === 'US' && !data.region) missing.push('state');
-    if (missing.length) throw new LabInputError(`An open lab needs its ${missing.join(', ')} for the couriers.`);
-    if (data.routingCountries.length === 0) throw new LabInputError('An open lab must serve at least one country.');
-    if (data.pickupDays.length === 0) throw new LabInputError('An open lab needs at least one pickup day.');
+    if (missing.length) throw new LabInputError(`An open lab needs its ${missing.join(', ')} for shipping labels and customs papers.`);
     if (data.parcelPresets.length === 0) throw new LabInputError('An open lab needs at least one parcel preset.');
   }
   return data;

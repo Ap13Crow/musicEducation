@@ -21,7 +21,7 @@ export const STATUS_LABELS: Record<TicketStatus, string> = {
   NEW: 'Received',
   OPEN: 'We are on it',
   WAITING_CUSTOMER: 'Waiting for your reply',
-  WAITING_CARRIER: 'Waiting for the courier',
+  WAITING_CARRIER: 'Waiting for the carrier',
   WAITING_LAB: 'With our studio',
   RESOLVED: 'Resolved',
   CLOSED: 'Closed',
@@ -33,7 +33,7 @@ export const RESOLUTION_CODES = [
   { code: 'REFUND', label: 'Refund' },
   { code: 'REDO_TRANSFER', label: 'Transfer redone' },
   { code: 'RESHIP', label: 'Sent again' },
-  { code: 'CARRIER_CLAIM', label: 'Courier claim' },
+  { code: 'CARRIER_CLAIM', label: 'Carrier claim' },
   { code: 'NO_ACTION', label: 'No action needed' },
 ] as const;
 

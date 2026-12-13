@@ -28,9 +28,16 @@ const toLocalInput = (iso: string) => {
   return new Date(date.getTime() - date.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
 };
 
-export function PoliciesSection() {
+// The site-wide legal pages, edited under Admin > Legal pages.
+export const SITE_LEGAL_KINDS = ['PLATFORM_TERMS', 'PRIVACY_POLICY'];
+
+// `only`: the document kinds to edit here. Without it, every kind except the
+// site-wide legal pages. Retired kinds without any version are not shown.
+export function PoliciesSection({ only }: { only?: string[] } = {}) {
   const { data, loading, error, refetch } = useQuery(GET_KINDS, { fetchPolicy: 'cache-and-network' });
-  const kinds: any[] = data?.policyDocumentKinds ?? [];
+  const kinds: any[] = (data?.policyDocumentKinds ?? []).filter((entry: any) =>
+    (only ? only.includes(entry.kind) : !SITE_LEGAL_KINDS.includes(entry.kind)) && (entry.kind !== 'CH_PILOT_TERMS' || entry.versions.length > 0),
+  );
   const [selected, setSelected] = useState<string | null>(null);
   const kind = kinds.find((entry) => entry.kind === selected) ?? kinds[0];
 

@@ -7,18 +7,18 @@ import { gql, useMutation, useQuery } from '@apollo/client';
 import { signIn, useSession } from 'next-auth/react';
 import { ArrowLeft, Check, CircleDot, ExternalLink, Printer, Truck } from 'lucide-react';
 import { hasRole } from '@/lib/roles';
-import { COUNTRY_NAMES, formatMoney, formatPickupDate } from '@/lib/digitisation';
+import { COUNTRY_NAMES, formatMoney } from '@/lib/digitisation';
 
 // One digitisation order: where it is, its timeline, what was ordered, the
 // packing slip to put in the box, and cancel / pay now while that is still
 // possible. Stripe returns here after payment (?session_id=…).
 
 const ORDER_FIELDS = `
-  id number status statusLabel currency totalCents itemCount originalsChoice pickupDate pickupAddress returnAddress
+  id number status statusLabel currency totalCents itemCount originalsChoice pickupAddress returnAddress
   insured declaredValueCents shippingEstimated canCancel canPay createdAt paidAt customerNotes
   lines { sku label quantity totalCents }
   events { id type message createdAt }
-  shipments { id direction label status statusLabel trackingCode trackingUrl labelUrl forms dropOff pickupConfirmation lastError createdAt }
+  shipments { id direction label status statusLabel trackingCode trackingUrl labelUrl forms dropOff lastError createdAt }
   shippingError shippingAttempts
 `;
 const GET_ORDER = gql`query DigitisationOrder($number: String!) { digitisationOrder(number: $number) { ${ORDER_FIELDS} } }`;
@@ -207,9 +207,8 @@ export default function DigitisationOrderPage() {
                 <h3 className="flex items-center gap-2 text-sm font-semibold text-ink"><Truck className="h-4 w-4 text-primary-600" /> Shipping</h3>
                 {order.shipments.map((shipment: any) => (
                   <div key={shipment.id} className="space-y-1 text-sm">
-                    <p className="font-medium text-gray-800">{shipment.direction === 'INBOUND' ? (order.pickupDate ? 'Pickup to our studio' : 'Your parcel to our studio') : 'Return of your originals'}</p>
+                    <p className="font-medium text-gray-800">{shipment.direction === 'INBOUND' ? 'Your parcel to our studio' : 'Return of your originals'}</p>
                     <p className="text-gray-700">{shipment.label} · <span className={shipment.status === 'EXCEPTION' || shipment.status === 'RETURNED' ? 'text-red-700' : ''}>{shipment.statusLabel}</span></p>
-                    {shipment.pickupConfirmation && <p className="text-xs text-muted">Pickup confirmation {shipment.pickupConfirmation}</p>}
                     {shipment.trackingCode && (
                       <p className="text-xs text-muted">
                         Tracking {shipment.trackingCode}
@@ -228,10 +227,8 @@ export default function DigitisationOrderPage() {
                     ))}
                     {shipment.direction === 'INBOUND' && ['LABEL_PURCHASED', 'PICKUP_BOOKED'].includes(shipment.status) && (
                       <p className="text-xs text-muted">
-                        {order.pickupDate
-                          ? 'Stick the label on the outside of the box. The courier brings no label.'
-                          : `Stick the label on the outside of the box${(shipment.forms ?? []).length ? ' and put the customs papers in a pouch on it' : ''}, then hand the parcel in at a ${shipment.dropOff?.carrierName ?? 'carrier'} drop-off point.`}
-                        {shipment.dropOff?.url && !order.pickupDate && (
+                        {`Stick the label on the outside of the box${(shipment.forms ?? []).length ? ' and put the customs papers in a pouch on it' : ''}, then hand the parcel in at a ${shipment.dropOff?.carrierName ?? 'carrier'} drop-off point.`}
+                        {shipment.dropOff?.url && (
                           <> <a href={shipment.dropOff.url} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-0.5 text-primary-700 hover:underline">Find a drop-off point <ExternalLink className="h-3 w-3" /></a></>
                         )}
                       </p>
@@ -249,9 +246,9 @@ export default function DigitisationOrderPage() {
                 {['PAID', 'ON_HOLD'].includes(order.status) && order.paidAt && (
                   <>
                     <button type="button" disabled={retrying} onClick={() => adminAction(() => retryShipping({ variables: { number: order.number } }), 'Label job ran - see the shipping card and the timeline.')} className="btn-secondary w-full">
-                      {retrying ? 'Working…' : order.pickupDate ? 'Book label and pickup again' : 'Issue label again'}
+                      {retrying ? 'Working…' : 'Issue label again'}
                     </button>
-                    {!order.pickupDate && (
+                    {(
                       <button
                         type="button"
                         disabled={retrying}
@@ -292,7 +289,7 @@ export default function DigitisationOrderPage() {
             )}
             <section className="card space-y-4 p-5">
               <div>
-                <h3 className="mb-1 text-sm font-semibold text-ink">{order.pickupDate ? `Pickup on ${formatPickupDate(order.pickupDate)}` : 'Sent from'}</h3>
+                <h3 className="mb-1 text-sm font-semibold text-ink">Sent from</h3>
                 <Address value={order.pickupAddress} />
               </div>
               <div>
@@ -327,7 +324,7 @@ export default function DigitisationOrderPage() {
       <section className="hidden p-10 text-black print:block">
         <p className="text-sm">mymusic.coach - digitisation service</p>
         <h1 className="mt-2 text-4xl font-bold">{order.number}</h1>
-        <p className="mt-2">{order.pickupAddress?.name} · {order.itemCount} item{order.itemCount === 1 ? '' : 's'}{order.pickupDate ? ` · pickup ${formatPickupDate(order.pickupDate)}` : ''}</p>
+        <p className="mt-2">{order.pickupAddress?.name} · {order.itemCount} item{order.itemCount === 1 ? '' : 's'}</p>
         <table className="mt-6 w-full text-left">
           <thead><tr><th className="border-b py-1">Item</th><th className="border-b py-1 text-right">Quantity</th></tr></thead>
           <tbody>

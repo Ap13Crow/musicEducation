@@ -113,7 +113,7 @@ kubectl -n mymusic-coach rollout status deployment/api deployment/web deployment
 
 ## Legal documents stay in step with the code
 
-The site's legal texts are versioned `PolicyDocument`s, edited in Admin → Digitisation → Documents:
+The site's legal texts are versioned `PolicyDocument`s, edited in Admin → Legal pages (terms, privacy) and Admin → Digitisation → Documents (digitisation documents):
 - `PLATFORM_TERMS` is shown at `/terms`;
 - `PRIVACY_POLICY` is shown at `/privacy`;
 - `DIGITISATION_TERMS` and `USAGE_STORAGE_POLICY` are shown on the digitisation policy pages.

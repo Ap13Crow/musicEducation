@@ -25,7 +25,7 @@ export default function SupportPage() {
         <Link href="/support/new" className="btn-primary inline-flex items-center gap-1.5"><Plus className="h-4 w-4" /> New request</Link>
       </div>
       <p className="mb-6 max-w-2xl text-muted">
-        A problem with a pickup, a recording, your originals or a payment? Open a request - we answer within one working day and keep you updated here and by e-mail until it is solved.
+        A problem with a parcel, a recording, your originals or a payment? Open a request - we answer within one working day and keep you updated here and by e-mail until it is solved.
       </p>
       {status === 'unauthenticated' ? (
         <p className="text-sm text-muted">You can open a request without an account. Signed in, you also see all your requests here.</p>

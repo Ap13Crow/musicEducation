@@ -304,7 +304,9 @@ export function DigitiseConfigurator({ embedded = false }: { embedded?: boolean 
                             {unit !== undefined && <p className="mt-0.5 text-sm font-medium text-primary-700">{formatMoney(unit, currency)} each</p>}
                           </div>
                         </div>
-                        <Stepper label={sku.label} value={counts.quantity} onChange={(quantity) => setMedia(sku.sku, { quantity })} />
+                        <div className="ml-9 sm:ml-0">
+                          <Stepper label={sku.label} value={counts.quantity} onChange={(quantity) => setMedia(sku.sku, { quantity })} />
+                        </div>
                       </div>
                       {counts.quantity > 0 && (
                         <div className="mt-4 space-y-3 rounded-lg bg-surface p-3 sm:ml-9">
@@ -337,18 +339,22 @@ export function DigitiseConfigurator({ embedded = false }: { embedded?: boolean 
               {/* Extras */}
               <div className="card space-y-4 p-5">
                 <h2 className="text-lg font-semibold text-ink">Extras</h2>
-                <p className="flex items-center gap-2 text-sm text-gray-700">
-                  <Check className="h-4 w-4 text-emerald-600" /> Included: archive master, FLAC and MP3 files, download, private Library folder.
+                <p className="flex items-start gap-3 text-sm text-gray-700">
+                  <Check className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600" />
+                  <span>Included: archive master, FLAC and MP3 files, download, private Library folder.</span>
                 </p>
                 {!physicalCopies && (priceOf('USB_STICK') !== undefined || priceOf('CD_COPY') !== undefined) && (
-                  <p className="text-sm text-muted">USB sticks and CD copies are available in Switzerland only for now. Your recordings are always ready to download.</p>
+                  <p className="flex items-start gap-3 text-sm text-muted">
+                    <Usb className="mt-0.5 h-4 w-4 shrink-0 text-gray-400" />
+                    <span>USB sticks and CD copies are available in Switzerland only for now. Your recordings are always ready to download.</span>
+                  </p>
                 )}
                 {physicalCopies && priceOf('USB_STICK') !== undefined && (
                   <label className="flex cursor-pointer items-start gap-3">
-                    <input type="checkbox" checked={draft.usbStick} onChange={(event) => update({ usbStick: event.target.checked })} className="mt-1 h-4 w-4" />
+                    <input type="checkbox" checked={draft.usbStick} onChange={(event) => update({ usbStick: event.target.checked })} className="mt-0.5 h-4 w-4 shrink-0" />
                     <span className="text-sm">
-                      <span className="flex items-center gap-1.5 font-medium text-ink"><Usb className="h-4 w-4" /> USB stick with all files</span>
-                      <span className="text-muted">Sent with your originals. +{formatMoney(priceOf('USB_STICK')!, currency)}</span>
+                      <span className="block font-medium text-ink">USB stick with all files</span>
+                      <span className="block text-muted">Sent with your originals. +{formatMoney(priceOf('USB_STICK')!, currency)}</span>
                     </span>
                   </label>
                 )}
@@ -359,11 +365,11 @@ export function DigitiseConfigurator({ embedded = false }: { embedded?: boolean 
                         type="checkbox"
                         checked={draft.cdCopies > 0}
                         onChange={(event) => update({ cdCopies: event.target.checked ? 1 : 0 })}
-                        className="mt-1 h-4 w-4"
+                        className="mt-0.5 h-4 w-4 shrink-0"
                       />
                       <span className="text-sm">
-                        <span className="flex items-center gap-1.5 font-medium text-ink"><Disc className="h-4 w-4" /> Audio CD copies</span>
-                        <span className="text-muted">Sent with your originals, up to {MAX_CD_COPIES} copies. +{formatMoney(priceOf('CD_COPY')!, currency)} per disc</span>
+                        <span className="block font-medium text-ink">Audio CD copies</span>
+                        <span className="block text-muted">Sent with your originals, up to {MAX_CD_COPIES} copies. +{formatMoney(priceOf('CD_COPY')!, currency)} per disc</span>
                       </span>
                     </label>
                     {draft.cdCopies > 0 && (
@@ -377,9 +383,9 @@ export function DigitiseConfigurator({ embedded = false }: { embedded?: boolean 
                   </div>
                 )}
                 {customHour !== undefined && (
-                  <p className="flex items-start gap-2 text-sm text-muted">
+                  <p className="flex items-start gap-3 text-sm text-muted">
                     <Sparkles className="mt-0.5 h-4 w-4 shrink-0 text-primary-600" />
-                    Something special - reel tapes, a damaged disc, a full album production? Custom studio work is {formatMoney(customHour, currency)} per hour, quoted on request.
+                    <span>Something special - reel tapes, a damaged disc, a full album production? Custom studio work is {formatMoney(customHour, currency)} per hour, quoted on request.</span>
                   </p>
                 )}
               </div>
@@ -394,10 +400,11 @@ export function DigitiseConfigurator({ embedded = false }: { embedded?: boolean 
                   { value: 'DISPOSE', icon: Recycle, title: 'Recycle them', text: 'No return postage. Disposed of responsibly.' },
                 ] as const).map((choice) => (
                   <label key={choice.value} className={`flex cursor-pointer items-start gap-3 rounded-lg border p-3 ${draft.originals === choice.value ? 'border-primary-500 bg-primary-50' : 'border-gray-200'}`}>
-                    <input type="radio" name="originals" value={choice.value} checked={draft.originals === choice.value} onChange={() => update({ originals: choice.value })} className="mt-1" />
+                    <input type="radio" name="originals" value={choice.value} checked={draft.originals === choice.value} onChange={() => update({ originals: choice.value })} className="mt-0.5 h-4 w-4 shrink-0" />
+                    <choice.icon className="mt-0.5 h-4 w-4 shrink-0 text-primary-600" />
                     <span className="text-sm">
-                      <span className="flex items-center gap-1.5 font-medium text-ink"><choice.icon className="h-4 w-4" /> {choice.title}</span>
-                      <span className="text-muted">{choice.text}</span>
+                      <span className="block font-medium text-ink">{choice.title}</span>
+                      <span className="block text-muted">{choice.text}</span>
                     </span>
                   </label>
                 ))}

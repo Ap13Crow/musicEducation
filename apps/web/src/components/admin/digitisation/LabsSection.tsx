@@ -7,7 +7,7 @@ import { Field, Message, Section, errorText, when } from './shared';
 
 const LAB_FIELDS = `
   code enabled name legalName street1 street2 postalCode city region country phone email
-  routingCountries pickupDays pickupLeadDays receivingHours inboundServices returnServices
+  receivingHours
   parcelPresets { name maxItems lengthCm widthCm heightCm weightKg }
   notes complete updatedAt updatedBy
 `;
@@ -18,15 +18,6 @@ const UPDATE_LAB = gql`
     updateDigitisationLab(code: $code, input: $input) { ${LAB_FIELDS} }
   }
 `;
-
-const COUNTRIES = [
-  { code: 'US', name: 'United States' },
-  { code: 'FR', name: 'France' },
-  { code: 'DE', name: 'Germany' },
-  { code: 'GB', name: 'United Kingdom' },
-  { code: 'CH', name: 'Switzerland' },
-];
-const DAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
 
 type Preset = { name: string; maxItems: string; lengthCm: string; widthCm: string; heightCm: string; weightKg: string };
 
@@ -51,8 +42,6 @@ function LabEditor({ lab, onSaved }: { lab: any; onSaved: () => void }) {
   useEffect(() => {
     setForm({
       ...lab,
-      inboundServices: lab.inboundServices.join(', '),
-      returnServices: lab.returnServices.join(', '),
       parcelPresets: lab.parcelPresets.map((preset: any) =>
         Object.fromEntries(Object.entries(preset).filter(([key]) => key !== '__typename').map(([key, value]) => [key, String(value)])),
       ) as Preset[],
@@ -64,14 +53,11 @@ function LabEditor({ lab, onSaved }: { lab: any; onSaved: () => void }) {
   const input = (key: string, props: Record<string, any> = {}) => (
     <input value={form[key] ?? ''} onChange={(event) => set({ [key]: event.target.value })} className="input w-full" {...props} />
   );
-  const toggleIn = (key: 'routingCountries' | 'pickupDays', value: any) =>
-    set({ [key]: form[key].includes(value) ? form[key].filter((entry: any) => entry !== value) : [...form[key], value] });
   const setPreset = (index: number, patch: Partial<Preset>) =>
     set({ parcelPresets: form.parcelPresets.map((preset: Preset, i: number) => (i === index ? { ...preset, ...patch } : preset)) });
 
   async function onSave() {
     setMessage(null);
-    const split = (text: string) => text.split(',').map((entry) => entry.trim()).filter(Boolean);
     try {
       await save({
         variables: {
@@ -87,12 +73,7 @@ function LabEditor({ lab, onSaved }: { lab: any; onSaved: () => void }) {
             region: form.region || null,
             phone: form.phone || null,
             email: form.email || null,
-            routingCountries: form.routingCountries,
-            pickupDays: form.pickupDays,
-            pickupLeadDays: Number(form.pickupLeadDays) || 0,
             receivingHours: form.receivingHours || null,
-            inboundServices: split(form.inboundServices),
-            returnServices: split(form.returnServices),
             parcelPresets: form.parcelPresets.map((preset: Preset) => ({
               name: preset.name,
               maxItems: Math.trunc(Number(preset.maxItems)),
@@ -120,7 +101,7 @@ function LabEditor({ lab, onSaved }: { lab: any; onSaved: () => void }) {
           {lab.complete ? (
             <span className="inline-flex items-center gap-1 text-green-700"><CheckCircle2 className="h-4 w-4" /> Address complete</span>
           ) : (
-            <span className="inline-flex items-center gap-1 text-amber-700"><AlertTriangle className="h-4 w-4" /> Address, phone or e-mail missing - couriers need them</span>
+            <span className="inline-flex items-center gap-1 text-amber-700"><AlertTriangle className="h-4 w-4" /> Address, phone or e-mail missing - needed on shipping labels and customs papers</span>
           )}
           {lab.updatedBy && <span className="ml-2 text-gray-500">Last change {when(lab.updatedAt)} by {lab.updatedBy}</span>}
         </>
@@ -145,45 +126,18 @@ function LabEditor({ lab, onSaved }: { lab: any; onSaved: () => void }) {
           <Field label={lab.country === 'US' ? 'State' : 'Region (optional)'}>{input('region')}</Field>
           <Field label="Country"><input value={lab.country} disabled className="input w-full bg-gray-50" /></Field>
         </div>
-        <Field label="Phone (for the courier)">{input('phone', { placeholder: '+41 …', inputMode: 'tel' })}</Field>
-        <Field label="E-mail (for the courier)">{input('email', { type: 'email' })}</Field>
+        <Field label="Phone (on labels and customs papers)">{input('phone', { placeholder: '+41 …', inputMode: 'tel' })}</Field>
+        <Field label="E-mail (on labels and customs papers)">{input('email', { type: 'email' })}</Field>
       </div>
 
       <div className="mt-6 grid gap-4 md:grid-cols-2">
-        <div>
-          <p className="text-sm font-medium text-gray-700">Collects from</p>
-          <div className="mt-2 flex flex-wrap gap-2">
-            {COUNTRIES.map((country) => (
-              <label key={country.code} className={`cursor-pointer rounded-full border px-3 py-1 text-sm ${form.routingCountries.includes(country.code) ? 'border-primary-500 bg-primary-50 text-primary-800' : 'border-gray-200 text-gray-600'}`}>
-                <input type="checkbox" className="sr-only" checked={form.routingCountries.includes(country.code)} onChange={() => toggleIn('routingCountries', country.code)} />
-                {country.name}
-              </label>
-            ))}
-          </div>
-          <p className="mt-1 text-xs text-gray-500">An order goes to an open lab in the customer&rsquo;s own country first, otherwise to another open lab serving it.</p>
-        </div>
-        <div>
-          <p className="text-sm font-medium text-gray-700">Pickup days</p>
-          <div className="mt-2 flex flex-wrap gap-2">
-            {DAYS.map((day, index) => (
-              <label key={day} className={`cursor-pointer rounded-full border px-3 py-1 text-sm ${form.pickupDays.includes(index + 1) ? 'border-primary-500 bg-primary-50 text-primary-800' : 'border-gray-200 text-gray-600'}`}>
-                <input type="checkbox" className="sr-only" checked={form.pickupDays.includes(index + 1)} onChange={() => toggleIn('pickupDays', index + 1)} />
-                {day}
-              </label>
-            ))}
-          </div>
-          <div className="mt-3 grid grid-cols-2 gap-3">
-            <Field label="Earliest pickup" hint="working days after payment">{input('pickupLeadDays', { inputMode: 'numeric' })}</Field>
-            <Field label="Receiving hours">{input('receivingHours', { placeholder: 'Mon-Fri 9-17' })}</Field>
-          </div>
-        </div>
-        <Field label="Courier services for pickups" hint="EasyPost names, comma-separated: a carrier (DHLExpress, USPS, UPS, FedExDefault) or carrier:service (USPS:Priority, USPS:GroundAdvantage). Empty = all carriers.">{input('inboundServices')}</Field>
-        <Field label="Courier services for returns" hint="Same format. Empty = all carriers.">{input('returnServices')}</Field>
+        <Field label="Parcel receiving hours" hint="When carriers can deliver parcels to the lab.">{input('receivingHours', { placeholder: 'Mon-Fri 9-17' })}</Field>
+        <p className="self-end text-xs text-gray-500">Which countries send to this lab, and with which carrier service, is set per market under Shipping routes.</p>
       </div>
 
       <div className="mt-6">
         <p className="text-sm font-medium text-gray-700">Parcel presets</p>
-        <p className="text-xs text-gray-500">The smallest box that fits the order&rsquo;s number of items is used for courier quotes.</p>
+        <p className="text-xs text-gray-500">The smallest box that fits the order&rsquo;s number of items is used for the carrier quote and the label.</p>
         <div className="mt-2 overflow-x-auto">
           <table className="w-full min-w-[40rem] text-sm">
             <thead>

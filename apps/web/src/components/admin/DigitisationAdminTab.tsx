@@ -107,7 +107,8 @@ function PricesSection() {
 
   const [grid, setGrid] = useState<Grid>({});
   const [tiers, setTiers] = useState<{ minItems: string; percent: string }[]>([]);
-  const [buffer, setBuffer] = useState('5');
+  // No shipping buffer since drop-off shipping (carrier price as quoted); the stored value is passed through unchanged.
+  const [buffer, setBuffer] = useState('0');
   const [insurance, setInsurance] = useState('2');
   const [note, setNote] = useState('');
   const [message, setMessage] = useState<{ ok: boolean; text: string } | null>(null);
@@ -272,10 +273,6 @@ function PricesSection() {
             </div>
           </div>
           <div className="space-y-3 text-sm">
-            <label className="flex items-center gap-2">
-              Shipping buffer on live courier rates
-              <input value={buffer} inputMode="decimal" onChange={(event) => setBuffer(event.target.value)} className="input w-16 px-2 py-1" /> %
-            </label>
             <label className="flex items-center gap-2">
               Insurance, of the declared value
               <input value={insurance} inputMode="decimal" onChange={(event) => setInsurance(event.target.value)} className="input w-16 px-2 py-1" /> %

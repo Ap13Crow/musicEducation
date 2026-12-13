@@ -62,7 +62,11 @@ describe('digitisation labs', () => {
     expect(lab.parcelPresets.map((preset) => preset.name)).toEqual(['Small', 'Big']);
   });
 
-  it('needs everything a courier needs before a lab opens', () => {
+  it('opens a lab without pickup days or courier services (drop-off shipping)', () => {
+    expect(() => validateLabInput('CH', { ...full, pickupDays: [], routingCountries: [], inboundServices: [], returnServices: [] })).not.toThrow();
+  });
+
+  it('needs everything a label needs before a lab opens', () => {
     expect(() => validateLabInput('CH', { ...full, street1: '' })).toThrow('street');
     expect(() => validateLabInput('US', { ...full, routingCountries: ['US'] })).toThrow('state');
     expect(() => validateLabInput('CH', { ...full, parcelPresets: [] })).toThrow('parcel preset');

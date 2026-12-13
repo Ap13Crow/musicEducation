@@ -236,7 +236,8 @@ export const digitisationAdminResolvers = {
     async digitisationEmailTemplates(_: unknown, __: unknown, { prisma, user }: GraphQLContext) {
       requireRole(user, 'ADMIN');
       const rows = await prisma.adminSetting.findMany({ where: { key: { startsWith: EMAIL_TEMPLATE_SETTING_PREFIX } } });
-      return EMAIL_TEMPLATES.map((definition) => {
+      // PICKUP_BOOKED only served orders from before drop-off shipping (none exist).
+      return EMAIL_TEMPLATES.filter((definition) => definition.kind !== 'PICKUP_BOOKED').map((definition) => {
         const stored = rows.find((row: any) => row.key === `${EMAIL_TEMPLATE_SETTING_PREFIX}${definition.kind}`)?.value;
         return {
           kind: definition.kind,
@@ -277,7 +278,10 @@ export const digitisationAdminResolvers = {
       if (!lab) notFound('Unknown lab.');
       let data;
       try {
-        data = validateLabInput(lab!.country, input ?? {});
+        // Pickup-era fields the admin form no longer sends keep their stored values.
+        const legacy = { routingCountries: lab!.routingCountries, pickupDays: lab!.pickupDays, pickupLeadDays: lab!.pickupLeadDays, inboundServices: lab!.inboundServices, returnServices: lab!.returnServices };
+        const given = Object.fromEntries(Object.entries(input ?? {}).filter(([, value]) => value !== undefined && value !== null));
+        data = validateLabInput(lab!.country, { ...legacy, ...given } as any);
       } catch (error) {
         if (error instanceof LabInputError) badInput(error.message);
         throw error;

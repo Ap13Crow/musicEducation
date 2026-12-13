@@ -433,7 +433,7 @@ export default function BecomeTeacherPage() {
       return null;
     }
     if (index === 3) {
-      if (!form.motivation.trim()) return 'Tell us why you want to teach on My Music Coach — this is for our reviewers only, never shown publicly.';
+      if (!form.motivation.trim()) return 'Tell us why you want to teach on MyMusic.Coach — this is for our reviewers only, never shown publicly.';
       return null;
     }
     if (index === 4) {
@@ -514,7 +514,7 @@ export default function BecomeTeacherPage() {
       <section className="mx-auto max-w-4xl">
         <h1 className="mb-4 text-4xl font-bold">Become a Teacher</h1>
         <p className="mb-8 text-gray-600">
-          Join My Music Coach as a verified instructor and teach motivated students online or in person.
+          Join MyMusic.Coach as a verified instructor and teach motivated students online or in person.
         </p>
 
         <div className="grid gap-6 sm:grid-cols-3">
@@ -529,7 +529,7 @@ export default function BecomeTeacherPage() {
           ) : status !== 'authenticated' ? (
             <div className="card max-w-md p-6">
               <p className="mb-4 text-sm text-gray-600">
-                You&rsquo;ll need a My Music Coach account first — creating one takes a minute, then you&rsquo;ll
+                You&rsquo;ll need a MyMusic.Coach account first — creating one takes a minute, then you&rsquo;ll
                 come straight back here to finish your application.
               </p>
               <button onClick={() => signIn('keycloak', { callbackUrl: '/become-teacher' }, { prompt: 'create' })} className="btn-primary px-8 py-3">
@@ -745,7 +745,7 @@ export default function BecomeTeacherPage() {
               {stepIndex === 3 && (
                 <div className="space-y-2">
                   <label className="block text-sm font-medium">
-                    Why do you want to teach on My Music Coach?
+                    Why do you want to teach on MyMusic.Coach?
                     <textarea
                       rows={5}
                       className="input mt-1 w-full"

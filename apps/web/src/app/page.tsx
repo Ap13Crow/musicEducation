@@ -176,7 +176,7 @@ export default function HomePage() {
             ))}
           </div>
           <p className="text-center text-xs text-muted">
-            © {new Date().getFullYear()} My Music Coach · mymusic.coach. Open-source · Built with ❤️ for musicians.
+            © {new Date().getFullYear()} MyMusic.Coach · mymusic.coach. Open-source · Built with ❤️ for musicians.
           </p>
         </div>
       </footer>

@@ -96,7 +96,7 @@ export function validateAddress(input: any, label: string): PostalAddress {
   };
   if (!POSTAL_PATTERNS[country].test(address.postalCode)) throw new OrderInputError(`${label}: the postal code does not look right for ${country}.`);
   if (!/^\+?[0-9 ()./-]{6,}$/.test(address.phone) || address.phone.replace(/\D/g, '').length < 6) {
-    throw new OrderInputError(`${label}: the phone number is not valid - the courier may need to call.`);
+    throw new OrderInputError(`${label}: the phone number is not valid - the carrier may need to call.`);
   }
   if (address.email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(address.email)) throw new OrderInputError(`${label}: the e-mail address is not valid.`);
   return address;
