@@ -63,3 +63,18 @@ export function cancellationDeadline(startsAt: Date, cancellationDays: number): 
 export function isLateCancellation(startsAt: Date, cancellationDays: number, now: Date = new Date()): boolean {
   return now.getTime() >= cancellationDeadline(startsAt, cancellationDays).getTime();
 }
+
+/**
+ * Whether a cancellation counts as late (no refund, package credit kept).
+ * Only a confirmed lesson can be late, and only the student cancels late:
+ * when the teacher cancels, the student always gets the money or the
+ * package credit back (terms of use). null: the lesson was never confirmed.
+ */
+export function cancellationIsLate(
+  booking: { confirmed: boolean; startsAt: Date; cancellationDays: number },
+  by: 'STUDENT' | 'TEACHER',
+  now: Date = new Date(),
+): boolean | null {
+  if (!booking.confirmed) return null;
+  return by === 'STUDENT' && isLateCancellation(booking.startsAt, booking.cancellationDays, now);
+}

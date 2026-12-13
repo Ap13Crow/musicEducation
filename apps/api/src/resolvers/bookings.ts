@@ -5,7 +5,7 @@ import { awardXpOnce } from './xp.js';
 import { bookingConfirmedEmailContent, bookingCancelledEmailContent, bookingRequestEmailContent } from '../lib/emails.js';
 import { enqueueMail, recipientAddresses } from '../lib/mailOutbox.js';
 import { buildBookingIcs } from '../lib/ics.js';
-import { isWithinBookingWindow, isLateCancellation, APPROVAL_HOLD_HOURS } from '../lib/bookingPolicy.js';
+import { isWithinBookingWindow, cancellationIsLate, APPROVAL_HOLD_HOURS } from '../lib/bookingPolicy.js';
 import { reserveInstrumentCapacity } from '../lib/capacity.js';
 import { getBookableSlots, LESSON_DURATION_MINUTES } from '../lib/bookableSlots.js';
 import { consumeCredit, restoreCredit } from '../lib/lessonCredits.js';
@@ -503,9 +503,12 @@ export const bookingResolvers = {
       // Only a confirmed lesson can be "late" or "on time" - a still-
       // PENDING request being withdrawn/rejected was never a commitment to
       // charge against.
-      const lateCancellation = wasConfirmed
-        ? isLateCancellation(booking.startsAt, booking.teacherProfile.cancellationDays)
-        : null;
+      // Only the student can cancel late: when the teacher cancels, the
+      // student always gets the money or the package credit back.
+      const lateCancellation = cancellationIsLate(
+        { confirmed: wasConfirmed, startsAt: booking.startsAt, cancellationDays: booking.teacherProfile.cancellationDays },
+        isTeacher ? 'TEACHER' : 'STUDENT',
+      );
       if (wasConfirmed && lateCancellation === false && booking.paymentId) {
         await refundStripePaymentForBooking(prisma, bookingId);
       }

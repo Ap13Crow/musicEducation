@@ -1,6 +1,6 @@
 import {
   isValidLeadDays, isValidCancellationDays, isValidPolicyPair,
-  bookingDeadline, isWithinBookingWindow, cancellationDeadline, isLateCancellation,
+  bookingDeadline, isWithinBookingWindow, cancellationDeadline, isLateCancellation, cancellationIsLate,
 } from '../lib/bookingPolicy';
 
 describe('isValidLeadDays / isValidCancellationDays boundaries', () => {
@@ -78,5 +78,24 @@ describe('cancellationDeadline / isLateCancellation', () => {
     expect(isLateCancellation(lessonStart, 2, atDeadline)).toBe(true);
     const afterDeadline = new Date('2026-09-10T13:00:00.000Z'); // same day, right before the lesson
     expect(isLateCancellation(lessonStart, 2, afterDeadline)).toBe(true);
+  });
+});
+
+describe('cancellationIsLate', () => {
+  const startsAt = new Date('2026-12-20T15:00:00Z');
+  const now = new Date('2026-12-19T15:00:00Z'); // 1 day before, inside a 2-day window
+  const lesson = { confirmed: true, startsAt, cancellationDays: 2 };
+
+  it('is late when the student cancels inside the cancellation window', () => {
+    expect(cancellationIsLate(lesson, 'STUDENT', now)).toBe(true);
+  });
+
+  it('is never late when the teacher cancels, so the student is refunded', () => {
+    expect(cancellationIsLate(lesson, 'TEACHER', now)).toBe(false);
+  });
+
+  it('is on time before the window and undefined for an unconfirmed request', () => {
+    expect(cancellationIsLate(lesson, 'STUDENT', new Date('2026-12-10T15:00:00Z'))).toBe(false);
+    expect(cancellationIsLate({ ...lesson, confirmed: false }, 'STUDENT', now)).toBeNull();
   });
 });

@@ -1,11 +1,15 @@
-// Customer-facing documents of the digitisation service, versioned in
-// PolicyDocument. Pure helpers, unit-tested.
+// Customer-facing legal documents, versioned in PolicyDocument and edited in
+// Admin > Digitisation > Documents: the platform's terms of use and privacy
+// policy (shown at /terms and /privacy) and the documents of the
+// digitisation service. Pure helpers, unit-tested.
 
 export const POLICY_KINDS = [
+  { kind: 'PLATFORM_TERMS', label: 'Terms of use (whole platform, /terms)', required: false },
+  { kind: 'PRIVACY_POLICY', label: 'Privacy policy (whole platform, /privacy)', required: false },
   { kind: 'DIGITISATION_TERMS', label: 'Terms of service (digitisation)', required: true },
-  // Swiss pilot: the contract terms of Apollon Care AG, the seller of Swiss
-  // orders (lib/digitisationMerchants.ts). Required for those orders only.
-  { kind: 'CH_PILOT_TERMS', label: 'Terms of service - Switzerland (Apollon Care AG)', required: false },
+  // Former Swiss pilot terms. Since 2026-12-13 Bruneau Music & Media Group
+  // LLC sells every order under DIGITISATION_TERMS; kept for old versions.
+  { kind: 'CH_PILOT_TERMS', label: 'Former Swiss pilot terms (no longer used)', required: false },
   { kind: 'PRICE_POLICY', label: 'Prices, payment and refunds', required: false },
   { kind: 'USAGE_STORAGE_POLICY', label: 'Use and storage of your recordings', required: true },
   { kind: 'PACKING_GUIDE', label: 'Packing guide', required: false },
