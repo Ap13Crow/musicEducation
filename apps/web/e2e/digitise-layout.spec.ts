@@ -84,6 +84,9 @@ for (const path of ['/library/digitise', '/library?tab=digitise']) {
     await expect(bar).toBeInViewport();
     const barBox = await bar.boundingBox();
     expect(Math.round(barBox!.y + barBox!.height)).toBe(844);
+    // The end of the site footer is not hidden under the bar.
+    const footerEnd = await page.getByTestId('site-footer-end').boundingBox();
+    expect(footerEnd!.y + footerEnd!.height).toBeLessThanOrEqual(barBox!.y);
 
     // The questions follow the form directly.
     const main = await page.getByTestId('digitise-main').boundingBox();

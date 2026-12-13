@@ -45,8 +45,8 @@ const OFFERS = [
   {
     icon: BookOpen,
     title: 'Learn together',
-    text: 'Follow teachers and fellow musicians, share progress in the feed and join the discussions.',
-    href: '/feed',
+    text: 'Teachers write about practice, repertoire and technique on the blog. Ask questions and join the conversation in the comments.',
+    href: '/blog',
   },
 ];
 

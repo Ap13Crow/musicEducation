@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useMemo, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import Link from 'next/link';
 import { gql, useQuery } from '@apollo/client';
 import { useSession } from 'next-auth/react';
@@ -353,7 +353,7 @@ export function DigitiseConfigurator({ embedded = false }: { embedded?: boolean 
         {(offerLoading || !draft) && !offer ? (
           <p className="text-gray-500">Loading prices…</p>
         ) : offer && draft ? (
-          <div className={`${PAGE_GRID} pb-24 lg:pb-0`}>
+          <div className={PAGE_GRID}>
             <div className="space-y-6" data-testid="digitise-main">
               {/* Country */}
               <div className="card p-5">
@@ -573,12 +573,28 @@ function MobileOrderBar({ open, onOpenChange, itemCount, total, children }: {
     return () => { document.body.style.overflow = previous; window.removeEventListener('keydown', onKey); };
   }, [open, onOpenChange]);
 
+  // Tell the site footer how much room the bar takes at the bottom of the
+  // screen (0 from lg, where the bar is hidden), so its end stays visible.
+  const barRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const bar = barRef.current;
+    if (!bar) return;
+    const root = document.documentElement;
+    const update = () => root.style.setProperty('--fixed-bottom-bar', `${bar.offsetHeight}px`);
+    update();
+    const observer = new ResizeObserver(update);
+    observer.observe(bar);
+    window.addEventListener('resize', update);
+    return () => { observer.disconnect(); window.removeEventListener('resize', update); root.style.removeProperty('--fixed-bottom-bar'); };
+  }, []);
+
   return (
     <div className="lg:hidden">
       {open && (
         <div className="fixed inset-0 z-40 bg-black/40" aria-hidden="true" onClick={() => onOpenChange(false)} />
       )}
       <div
+        ref={barRef}
         className="fixed inset-x-0 bottom-0 z-50 border-t border-line bg-white shadow-[0_-4px_16px_rgba(0,0,0,0.08)]"
         style={{ paddingBottom: 'env(safe-area-inset-bottom)' }}
         data-testid="digitise-order-bar"
