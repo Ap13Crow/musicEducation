@@ -111,6 +111,28 @@ kubectl -n mymusic-coach rollout status deployment/api deployment/web deployment
 - One vertical slice per PR. Add tests with behavior changes; prefer contract tests at boundaries
   and conflict tests for booking/payment. Preserve unrelated changes; keep commits focused.
 
+## Legal documents stay in step with the code
+
+The site's legal texts are versioned `PolicyDocument`s, edited in Admin → Digitisation → Documents:
+- `PLATFORM_TERMS` is shown at `/terms`;
+- `PRIVACY_POLICY` is shown at `/privacy`;
+- `DIGITISATION_TERMS` and `USAGE_STORAGE_POLICY` are shown on the digitisation policy pages.
+
+A change can affect what these documents say. In that case, update the affected document in the
+same piece of work, as a new version saved and published through `savePolicyDraft` /
+`publishPolicyDocument` (versioned and audited). Do not edit published rows. Examples:
+- a new feature, or a change to roles and their rights or duties;
+- fees, payouts, refunds, cancellation or booking rules;
+- age limits;
+- personal data collected, or who receives it (new providers, AI services);
+- how long data is kept, or cookies;
+- uploads and rights grants;
+- the digitisation process or its options.
+
+Say in the PR which document needs or got a new version. Customers see only the brand
+"MyMusic.Coach". Bruneau Music & Media Group LLC is the seller of every order. Apollon Care AG
+(ACS) is named only in the legal documents, as currently handling payments and logistics.
+
 ## Required workflow
 
 1. Read this file and any nearer `AGENTS.md`.
