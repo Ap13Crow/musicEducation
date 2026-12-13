@@ -3,6 +3,8 @@ kind: Kustomization
 
 resources:
   - ../../../workloads/application
+  # Production only (apps/moderation): stage 2 of the blog content filter.
+  - moderation.yaml
 
 images:
   - name: mymusiccoach/api
@@ -14,6 +16,12 @@ images:
   - name: mymusiccoach/worker
     newName: ghcr.io/ap13crow/mymusiccoach-worker
     newTag: bootstrap
+  # Pinned, not replaced at deploy time: the git tree hash of apps/moderation
+  # (git rev-parse HEAD:apps/moderation). Rebuild and push the image, then
+  # update this tag, whenever apps/moderation changes.
+  - name: mymusiccoach/moderation
+    newName: ghcr.io/ap13crow/mymusiccoach-moderation
+    newTag: 5f65f956d0b203fce57009aa09e24fa89cc603c0
 
 patches:
   - target:
@@ -39,6 +47,9 @@ patches:
                     value: https://mymusic.coach
                   - name: FRONTEND_URL
                     value: https://mymusic.coach
+                  # Stage 2 of the blog content filter (moderation.yaml).
+                  - name: MODERATION_URL
+                    value: http://moderation:8000
                   - name: KEYCLOAK_ISSUER
                     value: https://auth.mymusic.coach/realms/mymusic-coach
                   - name: KEYCLOAK_ADMIN_CLIENT_ID

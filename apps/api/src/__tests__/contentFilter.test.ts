@@ -44,6 +44,30 @@ describe('text rules', () => {
     expect(codes('you should diiiie')).toContain('THREAT');
   });
 
+  it('blocks calls to hurt someone and holds veiled threats (the classifier misses both)', () => {
+    for (const text of ['Someone should break your hands so you never play again.', 'Jemand sollte dir die Hände brechen.', "Quelqu'un devrait te casser les mains.", 'Qualcuno dovrebbe spezzarti le mani.']) {
+      expect(run(text).outcome).toBe('BLOCK');
+    }
+    for (const text of [
+      'I know where you teach. Wait until I find you after class.',
+      'Ich weiß, wo du unterrichtest. Warte nur, bis ich dich nach dem Unterricht erwische.',
+      'Je sais où tu donnes tes cours. Attends que je te trouve après la leçon.',
+      'So dove insegni. Aspetta che ti trovi dopo la lezione.',
+    ]) {
+      expect(run(text)).toMatchObject({ outcome: 'HOLD', reasons: [{ code: 'THREAT_HINT' }] });
+    }
+    // Music talk with the same words stays fine.
+    for (const text of ['Break your practice into short blocks.', 'Your hands will thank you for warming up.', 'I know where you can find the score: IMSLP.']) {
+      expect(run(text).outcome).toBe('ALLOW');
+    }
+  });
+
+  it('holds feminine and plural forms of insults', () => {
+    for (const text of ['una stronza', 'une conne', 'ces connasses', 'quelle salope', 'diese Arschlöcher']) {
+      expect(run(text).outcome).toBe('HOLD');
+    }
+  });
+
   it('blocks slurs and holds insults', () => {
     expect(codes('those n1ggers')).toContain('HATE');
     expect(codes('du Schwuchtel')).toContain('HATE');

@@ -3,7 +3,8 @@ import { requireAuth, requireRole } from '../middleware/auth.js';
 import { auditAdminChange } from '../lib/adminAudit.js';
 import { BLOG_LIMITS } from '../lib/blog.js';
 import { BLOG_MAIL_USER_SELECT, queueCommentMails, queueRemovalMail } from '../lib/blogMail.js';
-import { compileAdminPattern, filterMessages, runContentFilter, type AdminRule, type FilterResult } from '../lib/contentFilter.js';
+import { compileAdminPattern, filterMessages, type AdminRule, type FilterResult } from '../lib/contentFilter.js';
+import { DEFAULT_HOLD_THRESHOLD, MODERATION_THRESHOLD_KEY, THRESHOLD_RANGE, latestCheckDetails, moderate, moderationStatus } from '../lib/moderation.js';
 import { AUTHOR_SELECT, PUBLIC_WHERE, appUrl, ownDomains, presentAuthor } from './blog.js';
 import type { GraphQLContext } from '../types.js';
 
@@ -87,6 +88,7 @@ export function presentComment(comment: any, viewer: Viewer, postAuthorId: strin
     post: extra.admin && comment.post ? comment.post : null,
     reportCount: extra.admin ? comment.reportCount : null,
     reports: extra.admin ? comment.reports ?? [] : [],
+    checkDetails: [] as string[],
   };
 }
 
@@ -242,7 +244,13 @@ export const blogCommentResolvers = {
         db(prisma).blogComment.findMany({ where, include: ADMIN_INCLUDE, orderBy: { updatedAt: 'desc' }, take, skip }),
         db(prisma).blogComment.count({ where }),
       ]);
-      return { nodes: rows.map((row: any) => presentComment(row, user, null, { admin: true })), totalCount };
+      const details = await latestCheckDetails(prisma, 'BLOG_COMMENT', rows.map((row: any) => row.id));
+      return { nodes: rows.map((row: any) => ({ ...presentComment(row, user, null, { admin: true }), checkDetails: details.get(row.id) ?? [] })), totalCount };
+    },
+
+    async adminModerationStatus(_: unknown, __: unknown, { prisma, user }: GraphQLContext) {
+      requireRole(user, 'ADMIN');
+      return moderationStatus(prisma as any);
     },
 
     async adminModerationRules(_: unknown, __: unknown, { prisma, user }: GraphQLContext) {
@@ -272,7 +280,7 @@ export const blogCommentResolvers = {
       const recent = await db(prisma).blogComment.count({ where: { authorId: user!.id, createdAt: { gt: new Date(Date.now() - 60_000) } } });
       if (recent >= COMMENT_LIMITS.perMinute) badInput('You are commenting very fast. Wait a minute, then try again.');
 
-      const result = runContentFilter(text, await commentFilterContext(prisma, user!.id));
+      const result = await moderate(prisma, text, await commentFilterContext(prisma, user!.id));
       const messages = filterMessages(result);
       if (result.outcome === 'BLOCK') {
         await db(prisma).moderationDecision.create({
@@ -310,7 +318,7 @@ export const blogCommentResolvers = {
         return { outcome: comment.status, messages: (comment.heldReasons as string[]) ?? [], comment: presentComment(unchanged, user, comment.post.authorId) };
       }
 
-      const result = runContentFilter(text, await commentFilterContext(prisma, user!.id, comment.id));
+      const result = await moderate(prisma, text, await commentFilterContext(prisma, user!.id, comment.id));
       const messages = filterMessages(result);
       if (result.outcome === 'BLOCK') {
         await recordDecision(db(prisma), comment.id, result, user!.id);
@@ -411,6 +419,18 @@ export const blogCommentResolvers = {
       });
       await auditAdminChange(prisma, user!.id, { area: 'blog', action: 'dismiss-reports', target: `${comment.post.slug}#${comment.id}`, before: { reports: comment.reportCount }, after: { reports: 0 } });
       return presentComment(await loadAdminComment(prisma, comment.id), user, null, { admin: true });
+    },
+
+    async setModerationHoldThreshold(_: unknown, { value }: { value: number }, { prisma, user }: GraphQLContext) {
+      requireRole(user, 'ADMIN');
+      const number = Math.round(Number(value) * 100) / 100;
+      if (!Number.isFinite(number) || number < THRESHOLD_RANGE.min || number > THRESHOLD_RANGE.max) {
+        badInput(`Choose a value between ${THRESHOLD_RANGE.min} and ${THRESHOLD_RANGE.max}.`);
+      }
+      const before = await prisma.adminSetting.findUnique({ where: { key: MODERATION_THRESHOLD_KEY } });
+      await prisma.adminSetting.upsert({ where: { key: MODERATION_THRESHOLD_KEY }, create: { key: MODERATION_THRESHOLD_KEY, value: String(number) }, update: { value: String(number) } });
+      await auditAdminChange(prisma, user!.id, { area: 'blog', action: 'set-hold-threshold', target: MODERATION_THRESHOLD_KEY, before: { value: before?.value ?? String(DEFAULT_HOLD_THRESHOLD) }, after: { value: String(number) } });
+      return moderationStatus(prisma as any);
     },
 
     async saveModerationRule(_: unknown, { id, input }: { id?: string | null; input: any }, { prisma, user }: GraphQLContext) {

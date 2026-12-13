@@ -207,6 +207,19 @@ suite('Blog comments (database)', () => {
     expect((await Q.blogCommentAccess(null, {}, ctx('dan'))).canComment).toBe(true);
   });
 
+  it('shows admins the service status and the latest check per comment, and lets them set the threshold', async () => {
+    const status = await Q.adminModerationStatus(null, {}, ctx('admin'));
+    expect(status).toMatchObject({ enabled: false, ready: false, holdThreshold: 0.8 });
+    await expect(M.setModerationHoldThreshold(null, { value: 0.3 }, ctx('admin'))).rejects.toThrow('between 0.5 and 0.99');
+    await expect(M.setModerationHoldThreshold(null, { value: 0.7 }, ctx('anna'))).rejects.toThrow('FORBIDDEN');
+    expect((await M.setModerationHoldThreshold(null, { value: 0.7 }, ctx('admin'))).holdThreshold).toBe(0.7);
+    expect((await Q.adminModerationStatus(null, {}, ctx('admin'))).holdThreshold).toBe(0.7);
+    const held = await M.addBlogComment(null, { postId, body: 'You will regret this, I know where you teach.' }, ctx('ben'));
+    expect(held.outcome).toBe('HELD');
+    const queue = await Q.adminBlogComments(null, { status: 'HELD' }, ctx('admin'));
+    expect(queue.nodes.find((c: any) => c.id === held.comment.id).checkDetails).toEqual(['REGEX · THREAT_HINT · you will regret this']);
+  });
+
   it('closes comments when the post goes off the blog, and e-mails the author when an admin removes the post', async () => {
     await PM.removeBlogPost(null, { id: postId, reason: 'Copied from another website.' }, ctx('admin'));
     expect(await Q.blogComments(null, { postId }, ctx(null))).toEqual([]);

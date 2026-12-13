@@ -3256,6 +3256,8 @@ type BlogPost {
   # Author and admins: why the filter held it, why an admin removed it.
   heldReasons: [String!]!
   removedReason: String
+  # ADMIN list only: the latest automatic check, one line per finding.
+  checkDetails: [String!]!
 }
 
 type BlogPostPage {
@@ -3343,6 +3345,8 @@ type BlogComment {
   post: BlogCommentPostRef
   reportCount: Int
   reports: [BlogCommentReportInfo!]!
+  # ADMIN lists only: the latest automatic check, one line per finding.
+  checkDetails: [String!]!
 }
 
 type BlogCommentPage {
@@ -3383,6 +3387,18 @@ input ModerationRuleInput {
   category: String!
   note: String
   enabled: Boolean
+}
+
+# The Python moderation service (stage 2 of the content filter).
+type ModerationStatus {
+  # MODERATION_URL is configured (production).
+  enabled: Boolean!
+  ready: Boolean!
+  model: String
+  revision: String
+  # Toxicity score from which texts are held for an admin.
+  holdThreshold: Float!
+  error: String
 }
 
 type BlogCommentBan {
@@ -3587,6 +3603,7 @@ type Query {
   adminBlogComments(status: String, limit: Int, offset: Int): BlogCommentPage!
   # ADMIN: the filter's extra rules and the people blocked from commenting.
   adminModerationRules: [ModerationRule!]!
+  adminModerationStatus: ModerationStatus!
   adminBlogCommentBans: [BlogCommentBan!]!
   # Public pages for sitemap.xml: courses, teachers, blog, Library items.
   sitemapEntries: [SitemapEntry!]!
@@ -3671,6 +3688,8 @@ type Mutation {
   releaseBlogComment(id: ID!): BlogComment!
   dismissBlogCommentReports(id: ID!): BlogComment!
   saveModerationRule(id: ID, input: ModerationRuleInput!): ModerationRule!
+  # 0.5-0.99; lower holds more.
+  setModerationHoldThreshold(value: Float!): ModerationStatus!
   deleteModerationRule(id: ID!): Boolean!
   blockBlogCommenter(userId: ID!, reason: String!): Boolean!
   unblockBlogCommenter(userId: ID!): Boolean!

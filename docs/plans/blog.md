@@ -108,6 +108,14 @@ Every post, article and comment passes two stages before it is visible. The resu
     - **Detoxify `multilingual`** (Apache-2.0). Proven, but its multilingual training data has no German.
     - **The TextDetox XLM-RoBERTa classifier.** It includes German; its licence must be checked before use.
   - Expect roughly 50–150 ms per comment on the CPU and about 1.5 GB of memory.
+- **Decided in slice 3 (2026-12-13, details in `apps/moderation/eval/README.md`):**
+  - **TextDetox XLM-R large v2** at a pinned revision.
+    - On our 81-text sample set it caught 34 of 41 harmful texts with no false alarms; Detoxify caught 23, and only 1 of 10 German ones.
+    - It gives one toxicity score, not categories.
+  - **The model only holds, from a score of 0.8** (adjustable in Admin → Blog → Filter rules). It never refuses. Refusals stay with the reviewable word rules, which also keeps us within the model licence (no fully automated adverse decisions, see `apps/moderation/NOTICE.md`).
+  - **The model misses veiled threats** ("I know where you teach…", "break your hands"). These became stage 1 rules: held, or refused for calls to hurt someone.
+  - **Long articles are scored in passages**, and the worst passage counts.
+  - **The service runs in production only.** Development and tests run the word rules alone. The image is pinned to the git tree hash of `apps/moderation`.
 - **Extra checks in Python:**
   - language detection (`langdetect`), so the right word lists and thresholds apply;
   - link analysis: follow redirects to the final domain in a sandbox (the API itself never does), then apply the link rules to that domain.
