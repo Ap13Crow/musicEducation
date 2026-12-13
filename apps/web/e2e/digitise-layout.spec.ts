@@ -47,3 +47,56 @@ for (const path of ['/library/digitise', '/library?tab=digitise']) {
     });
   }
 }
+
+// Phones: the order is a bar fixed to the bottom of the screen (total and
+// checkout), never a block in the page flow after the questions or footer.
+for (const path of ['/library/digitise', '/library?tab=digitise']) {
+  test(`digitise order stays at the bottom of the screen on a phone - ${path}`, async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await mockApi(page);
+    await page.addInitScript(() => {
+      try {
+        window.localStorage.setItem('mmc-digitise-draft', JSON.stringify({ country: 'CH', media: { CASSETTE: { quantity: 2, restoration: 0, remaster: 0, long: 0 } }, usbStick: false, cdCopies: 0, originals: 'RETURN' }));
+      } catch { /* storage blocked */ }
+    });
+    await page.route('**/graphql', async (route) => {
+      const body = route.request().postDataJSON();
+      if (body?.operationName !== 'DigitisationQuote') return route.fallback();
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ data: { digitisationQuote: {
+          priceVersionId: OFFER.priceVersionId, currency: 'CHF', itemCount: 2, discountPercent: 0, discountCents: 0, totalCents: 8200, unavailable: [],
+          lines: [{ sku: 'CASSETTE', label: 'Cassette', quantity: 2, unitCents: 3400, totalCents: 6800, discountable: true }, { sku: 'CARE_HANDLING', label: 'Care and handling', quantity: 1, unitCents: 1400, totalCents: 1400, discountable: false }],
+          nextTier: { minItems: 10, percent: 10, itemsToGo: 8 },
+        } } }),
+      });
+    });
+    await page.goto(path);
+    await expect(page.getByTestId('digitise-main')).toBeVisible();
+
+    // The desktop column is not shown; the bar is on screen at the top...
+    await expect(page.getByTestId('digitise-summary-column')).toBeHidden();
+    const bar = page.getByTestId('digitise-order-bar');
+    await expect(bar).toBeInViewport();
+    // ...and still at the very bottom of the page, below the footer.
+    await page.evaluate(() => window.scrollTo(0, document.body.scrollHeight));
+    await expect(bar).toBeInViewport();
+    const barBox = await bar.boundingBox();
+    expect(Math.round(barBox!.y + barBox!.height)).toBe(844);
+
+    // The questions follow the form directly.
+    const main = await page.getByTestId('digitise-main').boundingBox();
+    const questions = await page.getByTestId('digitise-questions').boundingBox();
+    expect(questions!.y).toBeGreaterThan(main!.y + main!.height);
+
+    // Tapping the bar opens the whole order with its total and checkout.
+    await page.getByTestId('digitise-order-toggle').click();
+    const sheet = page.getByTestId('digitise-summary-sheet');
+    await expect(sheet).toBeInViewport();
+    await expect(sheet.getByTestId('digitise-total-mobile')).toHaveText(/82/);
+    await expect(sheet.getByTestId('digitise-continue-mobile')).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(sheet).toBeHidden();
+  });
+}
