@@ -119,6 +119,26 @@ export function presentPost(post: any, viewer: Viewer) {
 // What anyone may see: published posts by active authors.
 export const PUBLIC_WHERE = { status: 'PUBLISHED', author: { status: 'ACTIVE' } } as const;
 
+// The blog search: every word must appear somewhere in the post (title,
+// summary, text, a tag or the writer's name), in any order.
+export function searchWords(search: unknown): string[] {
+  if (typeof search !== 'string') return [];
+  return [...new Set(search.slice(0, 100).toLowerCase().split(/\s+/).map((word) => word.replace(/^[#"'(]+|["'),.!?:;]+$/g, '')).filter(Boolean))].slice(0, 8);
+}
+
+function searchCondition(word: string) {
+  const contains = { contains: word, mode: 'insensitive' };
+  return {
+    OR: [
+      { title: contains },
+      { summary: contains },
+      { body: contains },
+      { tags: { has: word } },
+      { author: { profile: { displayName: contains } } },
+    ],
+  };
+}
+
 function canSee(post: any, viewer: Viewer): boolean {
   if (post.status === 'PUBLISHED' && post.author?.status === 'ACTIVE') return true;
   if (isAdmin(viewer)) return true;
@@ -188,6 +208,8 @@ export const blogResolvers = {
       if (filter?.category) where.category = filter.category;
       if (filter?.authorId) where.authorId = filter.authorId;
       if (filter?.tag) where.tags = { has: String(filter.tag).toLowerCase() };
+      const words = searchWords(filter?.search);
+      if (words.length) where.AND = words.map(searchCondition);
       const { take, skip } = pageArgs(limit, offset);
       const [rows, totalCount] = await Promise.all([
         (prisma as any).blogPost.findMany({ where, include: POST_INCLUDE, orderBy: { publishedAt: 'desc' }, take, skip }),
