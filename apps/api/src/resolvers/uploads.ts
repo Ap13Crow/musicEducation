@@ -36,7 +36,7 @@ export const uploadResolvers = {
       { user }: GraphQLContext,
     ) {
       requireAuth(user);
-      if (purpose === 'COURSE_SLIDE' || purpose === 'LIBRARY_RECORDING') {
+      if (purpose === 'COURSE_SLIDE' || purpose === 'LIBRARY_RECORDING' || purpose === 'BLOG_IMAGE') {
         requireRole(user, 'TEACHER', 'ADMIN');
       } else if (purpose === 'POLICY_DOCUMENT') {
         requireRole(user, 'ADMIN');

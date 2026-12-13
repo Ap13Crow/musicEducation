@@ -30,6 +30,7 @@ import { digitisationOrderResolvers } from './digitisationOrders.js';
 import { digitisationLabResolvers } from './digitisationLab.js';
 import { digitisationRouteResolvers } from './digitisationRoutes.js';
 import { supportResolvers } from './support.js';
+import { blogResolvers } from './blog.js';
 import { DateTimeResolver, JSONResolver } from 'graphql-scalars';
 
 // Only DateTime and JSON are actually declared as `scalar` in schema.graphql
@@ -77,4 +78,5 @@ export const resolvers = mergeResolvers([
   digitisationLabResolvers,
   digitisationRouteResolvers,
   supportResolvers,
+  blogResolvers,
 ]);
