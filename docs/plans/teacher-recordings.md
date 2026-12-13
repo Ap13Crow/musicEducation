@@ -1,6 +1,6 @@
 # Plan: teachers' own recordings - private or published, with storage plans
 
-Status: draft for review (2026-12-13).
+Status: decisions taken (2026-12-13) - see "Decisions" below.
 
 ## What the user asked for
 - **Who:** teachers and admins upload their own recordings.
@@ -8,6 +8,13 @@ Status: draft for review (2026-12-13).
 - **Copyright:** publishing goes through the copyright check that is already planned (digitisation plan, "Copyright rule for public release").
 - **Storage:** 5 GB free for teachers, unlimited for admins.
 - **Extra space for teachers:** 20 GB, 50 GB, 100 GB or 200 GB for CHF 5, 10, 15 or 20 a month.
+
+## Decisions (2026-12-13)
+1. **Paid space is on top of the free 5 GB:** 25, 55, 105 or 205 GB in total.
+2. **Published recordings live in the Library** and don't count towards the teacher's space. Teachers use them in their courses as planned: the owner always can, and others can if the recording is public domain.
+3. **When a plan ends,** the teacher downloads their private recordings as a .zip file to their computer. They have a **10-day grace period with 3 e-mail reminders**. After that, private recordings above the free 5 GB are deleted.
+4. **CHF is the baseline price.** Each user sees and pays it converted into their own currency, rounded.
+5. **Yes:** private recordings can be used in the teacher's own lessons and courses. Enrolled students play them there; they don't appear in the Library.
 
 ## What exists today
 | Piece | Where | State |
@@ -35,7 +42,7 @@ Status: draft for review (2026-12-13).
 - **Usage:** the bytes of the files someone uploaded, counted per recording, in their **private and pending** recordings.
   - Restored versions (noise reduction) and thumbnails don't count; we create those.
   - A file uploaded twice by the same person counts once. Files are stored once anyway.
-- **Published recordings don't count** (open question 2): they become Library content, which we host.
+- **Published recordings don't count** (decision 2): they are Library content.
 - **Limits:**
   - teacher: 5 GB free, plus the plan they buy;
   - admin: no limit;
@@ -65,22 +72,29 @@ This builds digitisation slice 6 once, for both digitised items and teacher uplo
 | Storage 50 | +50 GB | 55 GB | CHF 10 / month |
 | Storage 100 | +100 GB | 105 GB | CHF 15 / month |
 | Storage 200 | +200 GB | 205 GB | CHF 20 / month |
-*(Assumes the space is extra on top of the 5 GB; open question 1.)*
+*(The space is on top of the free 5 GB; decision 1.)*
 
 - **Checkout:** Stripe Checkout in subscription mode, as for Plus (`lib/membership.ts`). A new `StorageSubscription` row holds the user, the plan, the Stripe subscription id, the status and the current period end.
 - **Changing plan:** prorated by Stripe, through the Stripe customer portal ("Manage plan") or our own upgrade buttons.
 - **Prices are admin settings,** like the Plus offer: Admin → Settings → Storage plans, with the space and CHF price per plan.
-- **Ending a plan or a failed payment:**
-  - Nothing is deleted.
-  - If usage is above the limit, new uploads are blocked, and private recordings can still be played, downloaded, deleted or published.
-  - Reminder e-mails go out after 0, 30 and 60 days.
-  - After **90 days** over the limit, the newest private recordings beyond the limit are deleted, after a final notice 14 days before (open question 3).
-- **Currency:** CHF only at first, the same as Plus (open question 4).
+- **Ending a plan** (decision 3):
+  - **When it is cancelled,** the plan runs until the end of the paid month. My recordings shows how much is above the free 5 GB and offers **"Download all as .zip"**, which reuses the ZIP builder from digitisation delivery and is streamed in the browser.
+  - **When it ends while usage is above 5 GB:**
+    - new uploads are blocked;
+    - a **10-day grace period** starts, with **3 e-mail reminders** on day 0, day 5 and day 9, each with the download link and the amount above the limit;
+    - during the grace period the teacher can also delete recordings, publish them, or buy a plan again, which ends the grace period.
+  - **On day 10,** private recordings are deleted, newest first, until usage is back to 5 GB. A last e-mail lists what was deleted.
+  - Recordings used in the teacher's courses are deleted only after the others. The course shows "Recording no longer available".
+- **A failed payment** follows Stripe's retries. Once Stripe ends the subscription, the same 10-day grace period applies.
+- **Currency** (decision 4):
+  - **Rates:** CHF is the baseline. The price is converted at the European Central Bank reference rate (refreshed daily by the worker) into the user's currency: CHF, EUR, USD or GBP, as in the digitisation service.
+  - **Rounding:** to a whole unit, for example CHF 5 → EUR 5, CHF 15 → USD 19.
+  - **Billing:** Stripe charges in that currency. The amount is fixed when the subscription starts and changes only when the plan changes. Admins see the converted prices before they go on sale.
 - **Taxes:** prices include VAT if any applies, as for Plus; this needs the same tax advice as Plus.
 
 ### 5. Using private recordings
 - The owner can play and download them, and see their details.
-- Private recordings can be attached to the teacher's **own lessons and courses**, where enrolled students play them through signed links (open question 5). They don't appear in the Library, in search or to other teachers.
+- Private recordings can be attached to the teacher's **own lessons and courses**, where enrolled students play them through signed links (decision 5). They don't appear in the Library, in search or to other teachers.
 
 ## Data model (migration 071)
 - **`LibraryItem.uploadedById`**, already there for uploads; it is the owner for quota purposes.
@@ -107,7 +121,7 @@ Terms and privacy are updated and versioned on deploy:
 - **Terms:**
   - private uploads (the owner keeps all rights; we only store them);
   - the quota and storage plans (price, monthly billing, cancellation at any time with effect at the end of the period);
-  - what happens over the limit (blocked uploads, the 90-day deletion with notice);
+  - what happens over the limit when a plan ends (download as .zip, a 10-day grace period with 3 reminders, then deletion above the free 5 GB);
   - publishing (rights grant, copyright rules, admin approval, no unpublishing);
   - that we do not check private recordings for copyright, which remains the uploader's responsibility.
 - **Privacy:** private recordings and their storage; Stripe for the plans.
@@ -115,15 +129,8 @@ Terms and privacy are updated and versioned on deploy:
 ## Slices
 1. **Private uploads, delete, and the quota (5 GB / unlimited)**, with the usage bar and admin overrides. No payments yet.
 2. **Publish:** the copyright check, release requests, admin approval and e-mails. This also completes digitisation slice 6.
-3. **Storage plans:** Stripe subscriptions, plan management, the over-limit rules and reminder e-mails, and the admin settings for plans and prices.
-4. **Private recordings in the teacher's own lessons and courses,** if wanted (open question 5).
+3. **Storage plans:** Stripe subscriptions in the user's currency, plan management, the ZIP download, the grace period and reminder e-mails, and the admin settings for plans and prices.
+4. **Private recordings in the teacher's own lessons and courses.**
 5. **Capacity overview and warnings,** and the off-site backup check, before the plans go on sale.
 
 Every slice gets API, database and browser tests, and the legal update where functions change.
-
-## Open questions for the user
-1. **Extra or total?** Is "20 GB for CHF 5" extra space on top of the free 5 GB (25 GB in total), or 20 GB in total? The plan assumes extra.
-2. **Do published recordings count** towards the teacher's space? The plan says no, because they become Library content.
-3. **Over the limit after a plan ends:** delete the newest private recordings beyond the limit after 90 days, with notice? Or keep them indefinitely with uploads blocked? Keeping them costs disk space we are not paid for.
-4. **Currency:** CHF only, or local currencies (EUR, USD, GBP) like the digitisation service?
-5. **Private recordings in teaching:** should teachers be able to use their private recordings in their own lessons and courses, playable by their students but not in the Library?
