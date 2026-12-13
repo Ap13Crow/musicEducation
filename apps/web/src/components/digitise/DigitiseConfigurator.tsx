@@ -86,7 +86,7 @@ function Stepper({ value, onChange, max = MAX, label }: { value: number; onChang
 
 const STEPS = [
   { icon: Package, title: 'Choose', text: 'Tell us what you have. You see the exact price right away.' },
-  { icon: Truck, title: 'We collect', text: 'A courier picks your parcel up at home on the day you choose.' },
+  { icon: Truck, title: 'Send your parcel', text: 'Print the prepaid label we send you and drop the parcel off at a carrier point near you.' },
   { icon: Wand2, title: 'We digitise', text: 'Careful transfer in our studio, with restoration and mastering if you like.' },
   { icon: Lock, title: 'Listen privately', text: 'Your recordings appear in your Library, visible only to you. Download them any time.' },
 ];
@@ -98,7 +98,7 @@ const FAQ = [
   },
   {
     q: 'How do I send my recordings?',
-    a: 'At checkout we quote the carrier price for your parcel. After payment you get a prepaid label: print it, stick it on the box and hand the parcel in at a drop-off point near you. You pay the shipping at cost; parcels from abroad also carry the customs papers we prepare for you.',
+    a: 'After payment you get a prepaid label by e-mail and on your order page. Print it, stick it on the box and hand the parcel in at a drop-off point near you. Shipping is charged at the carrier price shown at checkout. If you send from abroad, we prepare the customs papers for you.',
   },
   {
     q: 'What do I get?',
@@ -106,11 +106,15 @@ const FAQ = [
   },
   {
     q: 'What happens to my originals?',
-    a: 'We send them back to you - or, if you prefer, we pass them on for reuse or recycle them responsibly, and you save the return shipping.',
+    a: 'You choose: we send them back to you, or we pass them on for reuse or recycle them responsibly and you save the return postage. Checkout shows which options are available for your country.',
   },
   {
-    q: 'Where do you collect from?',
-    a: 'From the United States, France, Germany, the United Kingdom and Switzerland. Prices are in your local currency.',
+    q: 'Can I get a USB stick or CD copies?',
+    a: 'Yes, in Switzerland. From other countries your recordings are delivered as downloads for now - always in full quality.',
+  },
+  {
+    q: 'Where can I send from?',
+    a: 'From Switzerland, Germany, France, the United Kingdom and the United States. Prices are in your local currency.',
   },
 ];
 
@@ -193,7 +197,7 @@ export function DigitiseConfigurator({ embedded = false }: { embedded?: boolean 
       <>
         <Disc3 className="mx-auto mb-4 h-12 w-12 text-primary-600" />
         <h2 className="text-3xl font-bold text-ink">Digitise your cassettes, CDs and records</h2>
-        <p className="mt-4 text-muted">This service opens soon. We&rsquo;ll collect your recordings at home, digitise them with care and keep them privately in your Library.</p>
+        <p className="mt-4 text-muted">This service opens soon. Send us your recordings with a prepaid label - we digitise them with care and keep them privately in your Library.</p>
       </>
     );
     return embedded ? (
@@ -232,7 +236,7 @@ export function DigitiseConfigurator({ embedded = false }: { embedded?: boolean 
       {previewNotice}
       <h2 className="mb-2 text-2xl font-bold text-ink">Digitise your cassettes, CDs and records</h2>
       <p className="mb-6 max-w-3xl text-muted">
-        We collect your originals at home, transfer them with care in our studio and keep the recordings privately in your
+        Send us your originals with a prepaid label - we transfer them with care in our studio and keep the recordings privately in your
         Library. Then we send the originals back - or pass them on, if you prefer.
       </p>
       {steps}
@@ -252,7 +256,7 @@ export function DigitiseConfigurator({ embedded = false }: { embedded?: boolean 
         </p>
         <h1 className="mb-3 text-3xl font-bold text-ink sm:text-4xl">Digitise your cassettes, CDs and records</h1>
         <p className="max-w-3xl text-muted">
-          We collect your originals at home, transfer them with care in our studio and keep the recordings privately in your
+          Send us your originals with a prepaid label - we transfer them with care in our studio and keep the recordings privately in your
           Library. Then we send the originals back - or pass them on, if you prefer.
         </p>
         {steps}
@@ -269,7 +273,7 @@ export function DigitiseConfigurator({ embedded = false }: { embedded?: boolean 
             <div className="space-y-6">
               {/* Country */}
               <div className="card p-5">
-                <label htmlFor="country" className="text-sm font-semibold text-ink">Where should we collect your parcel?</label>
+                <label htmlFor="country" className="text-sm font-semibold text-ink">Where are you sending from?</label>
                 <select
                   id="country"
                   value={draft.country}
@@ -337,7 +341,7 @@ export function DigitiseConfigurator({ embedded = false }: { embedded?: boolean 
                   <Check className="h-4 w-4 text-emerald-600" /> Included: archive master, FLAC and MP3 files, download, private Library folder.
                 </p>
                 {!physicalCopies && (priceOf('USB_STICK') !== undefined || priceOf('CD_COPY') !== undefined) && (
-                  <p className="text-sm text-muted">From outside Switzerland your recordings are delivered as downloads; USB sticks and CD copies are not available yet.</p>
+                  <p className="text-sm text-muted">USB sticks and CD copies are available in Switzerland only for now. Your recordings are always ready to download.</p>
                 )}
                 {physicalCopies && priceOf('USB_STICK') !== undefined && (
                   <label className="flex cursor-pointer items-start gap-3">
@@ -385,9 +389,9 @@ export function DigitiseConfigurator({ embedded = false }: { embedded?: boolean 
                 <legend className="sr-only">Your originals</legend>
                 <h2 className="text-lg font-semibold text-ink">Your originals afterwards</h2>
                 {([
-                  { value: 'RETURN', icon: RotateCcw, title: 'Send them back to me', text: 'The return shipping is added at checkout.' },
-                  { value: 'DONATE', icon: Gift, title: 'Pass them on for reuse', text: 'No return shipping. We find them a new home.' },
-                  { value: 'DISPOSE', icon: Recycle, title: 'Recycle them', text: 'No return shipping. Disposed of responsibly.' },
+                  { value: 'RETURN', icon: RotateCcw, title: 'Send them back to me', text: 'Return postage is added at checkout.' },
+                  { value: 'DONATE', icon: Gift, title: 'Pass them on for reuse', text: 'No return postage. We find them a new home.' },
+                  { value: 'DISPOSE', icon: Recycle, title: 'Recycle them', text: 'No return postage. Disposed of responsibly.' },
                 ] as const).map((choice) => (
                   <label key={choice.value} className={`flex cursor-pointer items-start gap-3 rounded-lg border p-3 ${draft.originals === choice.value ? 'border-primary-500 bg-primary-50' : 'border-gray-200'}`}>
                     <input type="radio" name="originals" value={choice.value} checked={draft.originals === choice.value} onChange={() => update({ originals: choice.value })} className="mt-1" />
@@ -432,8 +436,8 @@ export function DigitiseConfigurator({ embedded = false }: { embedded?: boolean 
                       </p>
                     )}
                     <p className="text-xs text-muted">
-                      Shipping to our studio{draft.originals === 'RETURN' ? ' and back' : ''} is quoted at checkout for your address - you drop the parcel off with a prepaid label.
-                      {['FR', 'DE', 'GB', 'US'].includes(draft.country) && ' Parcels to our Swiss studio carry customs papers; estimated import charges are shown separately at checkout. When your parcel comes back, your country may charge import tax or duty on the service value.'}
+                      Postage{draft.originals === 'RETURN' ? ' both ways' : ''} is shown at checkout for your address. After payment you print a prepaid label and drop the parcel off.
+                      {['FR', 'DE', 'GB', 'US'].includes(draft.country) && ' From abroad we prepare the customs papers for you; any import charges are shown at checkout.'}
                     </p>
                   </>
                 )}

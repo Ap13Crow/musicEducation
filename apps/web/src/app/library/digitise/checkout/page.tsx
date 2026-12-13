@@ -334,7 +334,7 @@ export default function DigitiseCheckoutPage() {
                         </>
                       )}
                       {wantReturn && shipping.returnOptions.length > 0 && (
-                        <CourierChoice title="Return of your originals" name="return-rate" options={shipping.returnOptions} value={returnRateId} onChange={setReturnRateId} />
+                        <CourierChoice title="Return postage for your originals" name="return-rate" options={shipping.returnOptions} value={returnRateId} onChange={setReturnRateId} />
                       )}
                       <p className="text-xs text-muted">The carrier's price for your parcel, quoted for 2 hours.{shipping.mode === 'TEST' ? ' Test mode: no real label is bought.' : ''}</p>
                     </div>
