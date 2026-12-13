@@ -347,7 +347,7 @@ describe('Apollon on the shared Stripe account', () => {
 describe('Why Apollon Care AG is on the receipt', () => {
   it('explains the intermediary on LLC orders paid into the shared Apollon account only', () => {
     const shared = { STRIPE_APOLLON_CH_SHARED_ACCOUNT: 'true' } as any;
-    expect(paymentNote(MERCHANTS.LLC, shared)).toMatch(/brand of Bruneau Music & Media Group LLC.*handled for it by Apollon Care AG.*appears on your receipt/);
+    expect(paymentNote(MERCHANTS.LLC, shared)).toBe('mymusic.coach is a brand of Bruneau Music & Media Group LLC. Payments and shipping are handled for it by Apollon Care AG (ACS) in Switzerland.');
     // Apollon's own pilot orders name Apollon as the seller already.
     expect(paymentNote(MERCHANTS.APOLLON_CH, shared)).toBeNull();
     // A separate LLC account: nothing to explain.

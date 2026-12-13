@@ -370,7 +370,7 @@ export function clearMerchantAccountCache() {
 // LLC order is paid into Apollon's (shared) Stripe account. Apollon's own
 // pilot orders name Apollon as the seller already: no note.
 export const PAYMENT_INTERMEDIARY_NOTE =
-  'mymusic.coach is a brand of Bruneau Music & Media Group LLC. Payments and shipping are handled for it by Apollon Care AG (Switzerland), which is why Apollon Care AG appears on your receipt.';
+  'mymusic.coach is a brand of Bruneau Music & Media Group LLC. Payments and shipping are handled for it by Apollon Care AG (ACS) in Switzerland.';
 
 export function paymentNote(merchant: Pick<Merchant, 'code'>, env: NodeJS.ProcessEnv = process.env): string | null {
   return merchant.code === 'LLC' && apollonSharesAccount(env) ? PAYMENT_INTERMEDIARY_NOTE : null;
