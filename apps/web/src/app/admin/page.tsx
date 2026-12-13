@@ -12,11 +12,12 @@ import { LibraryUsageTab } from '@/components/admin/LibraryUsageTab';
 import { MembershipRevenueCard } from '@/components/admin/MembershipRevenueCard';
 import { DigitisationAdminTab } from '@/components/admin/DigitisationAdminTab';
 import { SupportAdminTab } from '@/components/admin/support/SupportAdminTab';
+import { LegalPagesTab } from '@/components/admin/LegalPagesTab';
 import {
   Users, BookOpen, Calendar, DollarSign, Settings, Shield,
-  Key, Video, CreditCard, BarChart3, UserCog, ChevronRight, UserCheck, Mail, RefreshCw, Library, Disc3, LifeBuoy } from 'lucide-react';
+  Key, Video, CreditCard, BarChart3, UserCog, ChevronRight, UserCheck, Mail, RefreshCw, Library, Disc3, LifeBuoy, Scale } from 'lucide-react';
 
-type Tab = 'overview' | 'users' | 'applications' | 'content' | 'library' | 'digitisation' | 'support' | 'mail' | 'settings';
+type Tab = 'overview' | 'users' | 'applications' | 'content' | 'library' | 'digitisation' | 'support' | 'legal' | 'mail' | 'settings';
 
 // Identity/config defaults shown in the admin UI. Driven by NEXT_PUBLIC_* env
 // so they reflect the deployment; defaults target the production domain.
@@ -1110,6 +1111,7 @@ const TABS: { id: Tab; label: string; icon: any }[] = [
   { id: 'library', label: 'Library use', icon: Library },
   { id: 'digitisation', label: 'Digitisation', icon: Disc3 },
   { id: 'support', label: 'Support', icon: LifeBuoy },
+  { id: 'legal', label: 'Legal pages', icon: Scale },
   { id: 'mail', label: 'Mail queue', icon: Mail },
   { id: 'settings', label: 'Settings', icon: Settings },
 ];
@@ -1236,6 +1238,7 @@ export default function AdminPage() {
             {activeTab === 'library' && <LibraryUsageTab />}
             {activeTab === 'digitisation' && <DigitisationAdminTab />}
             {activeTab === 'support' && <SupportAdminTab initialTicket={linkedTicket} />}
+            {activeTab === 'legal' && <LegalPagesTab />}
             {activeTab === 'mail' && <MailOutboxTab />}
             {activeTab === 'settings' && <SettingsTab />}
           </div>

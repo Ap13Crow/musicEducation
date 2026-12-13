@@ -32,12 +32,12 @@ export async function generateMetadata({ params: paramsPromise }: { params: Prom
   const params = await paramsPromise;
   const folder = await loadFolder(params.shortId);
   if (!folder) return { title: 'Library folder' };
-  const description = `${folder.items.length} scores and recordings from the My Music Coach library`;
+  const description = `${folder.items.length} scores and recordings from the MyMusic.Coach library`;
   return {
     title: folder.name,
     description,
     alternates: { canonical: folder.shareUrl },
-    openGraph: { title: folder.name, description, url: folder.shareUrl, siteName: 'My Music Coach' },
+    openGraph: { title: folder.name, description, url: folder.shareUrl, siteName: 'MyMusic.Coach' },
   };
 }
 

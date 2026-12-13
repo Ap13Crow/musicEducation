@@ -26,7 +26,7 @@ export const EMAIL_TEMPLATES = [
   },
   {
     kind: 'PILOT_ORDER_CONFIRMED',
-    label: 'Swiss order confirmed (Apollon Care AG, after payment)',
+    label: 'Order confirmed - ACS channel (after payment)',
     placeholders: [...COMMON, 'total'],
     subject: 'Your digitisation order {{orderNumber}} is confirmed',
     intro: 'Hello {{name}}, thank you for trusting us with your recordings. We have received your payment of {{total}}. Your prepaid shipping label follows in a separate e-mail.',

@@ -38,7 +38,7 @@ export default function Navbar() {
           {/* Logo */}
           <Link href="/" className="flex shrink-0 items-center gap-2 whitespace-nowrap font-serif text-xl font-bold text-primary-700">
             <Music className="h-6 w-6" />
-            My Music Coach
+            MyMusic.Coach
           </Link>
 
           {/* Desktop nav - from lg: below that the full bar (~850px) wraps, so

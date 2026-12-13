@@ -2445,12 +2445,14 @@ input DigitisationLabInput {
   region: String
   phone: String
   email: String
-  routingCountries: [String!]!
-  pickupDays: [Int!]!
-  pickupLeadDays: Int!
+  # Pickup-era fields (no pickups since drop-off shipping): optional; when
+  # omitted the stored values are kept. Routes decide markets and services.
+  routingCountries: [String!]
+  pickupDays: [Int!]
+  pickupLeadDays: Int
   receivingHours: String
-  inboundServices: [String!]!
-  returnServices: [String!]!
+  inboundServices: [String!]
+  returnServices: [String!]
   parcelPresets: [DigitisationParcelPresetInput!]!
   notes: String
 }

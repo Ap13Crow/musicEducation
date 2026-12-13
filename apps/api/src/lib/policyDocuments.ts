@@ -1,11 +1,12 @@
 // Customer-facing legal documents, versioned in PolicyDocument and edited in
-// Admin > Digitisation > Documents: the platform's terms of use and privacy
+// Admin > Legal pages (terms of use, privacy policy) and Admin > Digitisation >
+// Documents (the rest): the platform's terms of use and privacy
 // policy (shown at /terms and /privacy) and the documents of the
 // digitisation service. Pure helpers, unit-tested.
 
 export const POLICY_KINDS = [
-  { kind: 'PLATFORM_TERMS', label: 'Terms of use (whole platform, /terms)', required: false },
-  { kind: 'PRIVACY_POLICY', label: 'Privacy policy (whole platform, /privacy)', required: false },
+  { kind: 'PLATFORM_TERMS', label: 'Terms of use (/terms)', required: false },
+  { kind: 'PRIVACY_POLICY', label: 'Privacy policy (/privacy)', required: false },
   { kind: 'DIGITISATION_TERMS', label: 'Terms of service (digitisation)', required: true },
   // Former Swiss pilot terms. Since 2026-12-13 Bruneau Music & Media Group
   // LLC sells every order under DIGITISATION_TERMS; kept for old versions.

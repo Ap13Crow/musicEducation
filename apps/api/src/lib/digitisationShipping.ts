@@ -219,6 +219,11 @@ const SERVICE_NAMES: Record<string, string> = {
   FEDEX_GROUND: 'Ground',
   FEDEX_2_DAY: '2Day',
   FEDEX_EXPRESS_SAVER: 'Express Saver',
+  // Swiss Post product names are written as one word.
+  PostPacPriority: 'PostPac Priority',
+  PostPacEconomy: 'PostPac Economy',
+  PostPacPriorityInternational: 'PostPac International Priority',
+  PostPacEconomyInternational: 'PostPac International Economy',
 };
 
 export function carrierName(carrier: string): string {

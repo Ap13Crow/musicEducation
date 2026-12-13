@@ -10,8 +10,8 @@ const playfair = Playfair_Display({ subsets: ['latin'], variable: '--font-playfa
 
 export const metadata: Metadata = {
   title: {
-    default: 'My Music Coach — Make music part of your life',
-    template: '%s | My Music Coach',
+    default: 'MyMusic.Coach — Make music part of your life',
+    template: '%s | MyMusic.Coach',
   },
   description:
     'Find your teacher, explore music courses and resources, discover inspiring events, and connect with musicians around the world.',

@@ -361,7 +361,7 @@ export default function EventsPage() {
           </div>
         )}
 
-        {/* Native events on My Music Coach - skip this heading/empty-state
+        {/* Native events on MyMusic.Coach - skip this heading/empty-state
             entirely once loading settles with zero native events but real
             external events to show below (this dev environment has 1000+
             Ticketmaster listings and zero teacher-published native events

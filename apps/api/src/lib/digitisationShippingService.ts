@@ -621,7 +621,7 @@ export async function handleEasyPostWebhook(prisma: Db, rawBody: Buffer, signatu
         data: {
           orderId: order.id,
           type: 'DELIVERY_PROBLEM',
-          message: 'The courier reports a problem with the delivery. Our team is looking into it and will contact you.',
+          message: 'The carrier reports a problem with the delivery. Our team is looking into it and will contact you.',
           data: { carrierStatus: tracker.status, detail: entry.message },
         },
       });

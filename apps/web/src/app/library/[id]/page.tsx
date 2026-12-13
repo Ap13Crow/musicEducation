@@ -22,7 +22,7 @@ export async function generateMetadata({ params: paramsPromise }: { params: Prom
     title: item.title,
     description,
     alternates: { canonical: item.shareUrl },
-    openGraph: { title: item.title, description, url: item.shareUrl, siteName: 'My Music Coach', images: image ? [image] : undefined },
+    openGraph: { title: item.title, description, url: item.shareUrl, siteName: 'MyMusic.Coach', images: image ? [image] : undefined },
     twitter: { card: image ? 'summary_large_image' : 'summary', title: item.title, description },
   };
 }
