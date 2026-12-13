@@ -21,7 +21,7 @@ images:
   # update this tag, whenever apps/moderation changes.
   - name: mymusiccoach/moderation
     newName: ghcr.io/ap13crow/mymusiccoach-moderation
-    newTag: MODERATION_TREE
+    newTag: 5f65f956d0b203fce57009aa09e24fa89cc603c0
 
 patches:
   - target:
