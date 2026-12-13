@@ -23,6 +23,8 @@ How it works:
 
 ## Swiss pilot (Apollon Care AG) — decided 2026-12-12
 
+> **Superseded on 2026-12-13 for what customers see and who sells.** Customers see only the brand **MyMusic.Coach**: no seller line, legal note or company name on checkout, the order pages, the e-mails or Stripe's payment page. **Bruneau Music & Media Group LLC (BMMG) is the seller of every order**, the pilot orders included, under its `DIGITISATION_TERMS`; `CH_PILOT_TERMS` is no longer used. The terms state that payments and shipping are currently handled for BMMG by **Apollon Care AG (ACS)** in Switzerland. The code `APOLLON_CH` now means "the pilot channel processed by ACS" (ACS's Stripe account, the Swiss lab, explicit per-market activation). Customs papers still name the lab's legal operator, because carriers and customs require the real shipper.
+
 **Scope.** New orders from the **pilot markets**: Switzerland, plus DE, FR, GB and US once listed. For those, **Apollon Care AG** is the contracting seller and lab operator, and mymusic.coach remains the storefront. **Pilot checkout is admin-only with Stripe test payments in every pilot market, Switzerland included, until a market is explicitly activated for live orders** (see "Seller and live activation"). Nothing else changes:
 - The Texas LLC keeps every other order, product and payment flow, including every order that exists today.
 - France, Germany, the UK and the US are out of scope for the seller change: they keep the LLC. Shipping for every market changed afterwards to drop-off labels (see "Drop-off shipping" below).

@@ -61,7 +61,7 @@ import {
   stripeForOrder,
   merchantWebhookSecret,
   NEW_ORDER_DELIVERY,
-  paymentNote,
+  BRAND,
   sellerInfo,
   stripeForMerchant,
   verifyMerchantAccount,
@@ -513,19 +513,13 @@ async function createStripeSession(prisma: Prisma, order: any, email: string | n
         quantity: 1,
       })),
     ],
-    // On Stripe's page too: why Apollon Care AG takes the payment.
-    ...(paymentNote(merchant) ? { custom_text: { submit: { message: paymentNote(merchant)! } } } : {}),
     success_url: `${frontendUrl}/library/digitise/orders/${order.number}?session_id={CHECKOUT_SESSION_ID}`,
     cancel_url: `${frontendUrl}/library/digitise/orders/${order.number}?payment=cancelled`,
     metadata,
     payment_intent_data: {
       metadata,
-      description:
-        merchant.code === 'APOLLON_CH'
-          ? `Apollon Care AG - digitisation ${order.number} (mymusic.coach)`
-          : paymentNote(merchant)
-            ? `mymusic.coach digitisation ${order.number} - Bruneau Music & Media Group LLC, payment and shipping by Apollon Care AG`
-            : `mymusic.coach digitisation ${order.number}`,
+      // Customers see the brand only.
+      description: `${BRAND} digitisation ${order.number}`,
     },
   });
 }
@@ -904,7 +898,7 @@ export const digitisationOrderResolvers = {
             events: {
               create: [{
                 type: 'CREATED',
-                message: `Order placed${prepared.pilot ? ` with ${merchant.legalName}` : ''}: ${prepared.quote.itemCount} item${prepared.quote.itemCount === 1 ? '' : 's'}. After payment you get a prepaid ${prepared.quotes.inbound!.label} label to drop the parcel off.`,
+                message: `Order placed: ${prepared.quote.itemCount} item${prepared.quote.itemCount === 1 ? '' : 's'}. After payment you get a prepaid ${prepared.quotes.inbound!.label} label to drop the parcel off.`,
                 actorId: user.id,
                 data: { merchant: merchant.code },
               }],

@@ -1,6 +1,6 @@
 import { EMAIL_TEMPLATE_SETTING_PREFIX, renderEmailTemplate, resolveEmailTemplate, type EmailTemplateKind } from './digitisationEmailTemplates.js';
 import { STATUS_LABELS, type OrderStatus } from './digitisationOrders.js';
-import { merchantOf, paymentNote } from './digitisationMerchants.js';
+import { BRAND } from './digitisationMerchants.js';
 
 // Customer e-mails of the digitisation service: the admin-edited subject
 // and opening paragraph (Admin > Digitisation > E-mails), then the order
@@ -51,7 +51,7 @@ export async function digitisationOrderMail(
       <tr><td style="padding:6px 12px 0 0;border-top:1px solid #e5e7eb;font-weight:600">Total</td><td style="padding:6px 0 0;border-top:1px solid #e5e7eb;text-align:right;font-weight:600">${escapeHtml(formatCents(order.totalCents, order.currency))}</td></tr>
     </table>
     <p style="margin-top:20px"><a href="${escapeHtml(orderUrl)}" style="background:#4338ca;color:#fff;padding:10px 16px;border-radius:8px;text-decoration:none">View your order</a></p>
-    <p style="margin-top:24px;font-size:12px;color:#9ca3af">mymusic.coach - ${escapeHtml(merchantOf(order.merchant).sellerLine)}${paymentNote(merchantOf(order.merchant)) ? `<br>${escapeHtml(paymentNote(merchantOf(order.merchant))!)}` : ''}</p>
+    <p style="margin-top:24px;font-size:12px;color:#9ca3af">${BRAND}</p>
   </div>`;
   return { subject, html };
 }

@@ -28,7 +28,7 @@ const GET_CHECKOUT = gql`
   query DigitisationCheckout($input: DigitisationCheckoutInput!) {
     digitisationCheckout(input: $input) {
       available problems currency itemCount serviceCents totalCents shippingEstimated adminTrial customsDeclaration
-      seller { legalName sellerLine paymentNote mode }
+      seller { mode }
       importCharges { leg amountCents payer charged customsCase procedure dutyCents taxCents brokerageCents }
       lines { sku label quantity totalCents }
       extraLines { sku label quantity totalCents }
@@ -422,7 +422,6 @@ export default function DigitiseCheckoutPage() {
                 <Lock className="h-4 w-4" /> {creating ? 'Opening payment…' : checkout ? `Pay ${formatMoney(checkout.totalCents, currency)}` : 'Pay'}
               </button>
               <p className="text-center text-xs text-muted">Secure card payment with Stripe. You can cancel for a full refund until your shipping label is issued.</p>
-              <p className="text-center text-xs text-muted">{checkout?.seller ? `mymusic.coach - ${checkout.seller.sellerLine}.${checkout.seller.paymentNote ? ` ${checkout.seller.paymentNote}` : ''}` : 'Seller: Bruneau Music & Media Group LLC (Texas, US), operating mymusic.coach.'}</p>
             </div>
           </aside>
         </div>
