@@ -45,11 +45,11 @@ const GET_MY_ENROLLMENTS = gql`
 
 function CourseCard({ course, isEnrolled }: { course: any; isEnrolled: boolean }) {
   return (
-    <div className="card group hover:border-primary-300 transition-colors flex flex-col">
-      <Link href={`/courses/${course.slug}`} className="block">
+    <div className="card card-linked group flex flex-col" data-testid="course-card">
+      <div className="relative">
         {course.thumbnailUrl ? (
           // Course covers are 16:9 (1200 x 675) - the frame matches, so nothing is cut off.
-          <img src={course.thumbnailUrl} alt={course.title} className="aspect-video w-full object-cover" />
+          <img src={course.thumbnailUrl} alt="" className="aspect-video w-full object-cover" />
         ) : (
           <div className="flex aspect-video w-full items-center justify-center bg-gradient-to-br from-primary-100 to-primary-200">
             <BookOpen className="h-12 w-12 text-primary-400" />
@@ -60,8 +60,8 @@ function CourseCard({ course, isEnrolled }: { course: any; isEnrolled: boolean }
             <CheckCircle className="h-3 w-3" /> Enrolled
           </div>
         )}
-      </Link>
-      <div className="relative flex flex-1 flex-col p-4">
+      </div>
+      <div className="flex flex-1 flex-col p-4">
         <div className="mb-1 flex flex-wrap items-center gap-1">
           <span className="rounded-full bg-primary-50 px-2 py-0.5 text-xs font-medium text-primary-700">{course.level}</span>
           {course.isFreeTier && <span className="rounded-full bg-green-50 px-2 py-0.5 text-xs font-medium text-green-700">Free</span>}
@@ -69,9 +69,9 @@ function CourseCard({ course, isEnrolled }: { course: any; isEnrolled: boolean }
             <span key={i} className="rounded-full bg-gray-100 px-2 py-0.5 text-xs text-gray-600">{i}</span>
           ))}
         </div>
-        <Link href={`/courses/${course.slug}`}>
-          <h3 className="mb-1 font-semibold leading-snug group-hover:text-primary-600">{course.title}</h3>
-        </Link>
+        <h3 className="mb-1 font-semibold leading-snug group-hover:text-primary-600">
+          <Link href={`/courses/${course.slug}`} className="stretched-link">{course.title}</Link>
+        </h3>
         {course.shortSummary && <p className="mb-3 text-xs text-gray-500 line-clamp-2">{course.shortSummary}</p>}
         <div className="flex items-center gap-3 text-xs text-gray-500">
           {course.avgRating > 0 && (

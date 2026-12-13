@@ -40,9 +40,11 @@ export default function SiteFooter() {
       data-testid="site-footer"
     >
       <div className="mx-auto max-w-6xl">
-        <nav aria-label="Footer" className="mb-8 grid grid-cols-2 gap-8 sm:grid-cols-3">
+        {/* Columns as wide as their links, the group centred: equal room
+            left and right (e2e/site-footer.spec.ts measures it). */}
+        <nav aria-label="Footer" className="mb-8 grid grid-cols-[repeat(2,auto)] justify-center gap-x-16 gap-y-8 sm:grid-cols-[repeat(3,auto)] sm:gap-x-24 lg:gap-x-32">
           {FOOTER_GROUPS.map((group) => (
-            <div key={group.title}>
+            <div key={group.title} data-testid="site-footer-group">
               <h2 className="mb-3 text-base font-semibold text-ink">{group.title}</h2>
               <ul className="space-y-2 text-sm text-muted">
                 {group.links.map((link) => (

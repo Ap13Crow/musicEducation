@@ -34,13 +34,14 @@ export function LibraryCard({ item, note }: { item: any; note?: string }) {
   const { signedIn } = useLibraryCollections();
   return (
     <article
-      className="card flex flex-col overflow-hidden p-0"
+      className="card card-linked flex flex-col overflow-hidden p-0"
+      data-testid="library-card"
       draggable={signedIn}
       onDragStart={(event) => event.dataTransfer.setData(ITEM_DRAG_TYPE, item.id)}
     >
       <div className="relative">
         <LibraryThumbnail item={item} />
-        <div className="absolute right-2 top-2 flex gap-1.5">
+        <div className="absolute right-2 top-2 z-[2] flex gap-1.5">
           <AddToFolderButton itemId={item.id} compact />
           <FavoriteButton itemId={item.id} size="sm" />
         </div>
@@ -82,12 +83,12 @@ export function LibraryCard({ item, note }: { item: any; note?: string }) {
           )}
         </div>
         <h3 className="line-clamp-3 font-semibold leading-snug">
-          <Link href={`/library/${item.id}`} className="hover:text-primary-700">{item.title}</Link>
+          <Link href={`/library/${item.id}`} className="stretched-link hover:text-primary-700">{item.title}</Link>
         </h3>
         <p className="mt-1 text-sm text-gray-600">{[item.creator, item.date].filter(Boolean).join(' · ')}</p>
         {note && <p className="mt-2 text-xs font-medium text-primary-700">{note}</p>}
         {item.fromOrder && (
-          <Link href={`/library/digitise/orders/${encodeURIComponent(item.fromOrder.number)}`} className="mt-2 text-xs text-primary-700 hover:underline">
+          <Link href={`/library/digitise/orders/${encodeURIComponent(item.fromOrder.number)}`} className="card-above mt-2 w-fit text-xs text-primary-700 hover:underline">
             From order {item.fromOrder.number}
           </Link>
         )}
@@ -95,7 +96,7 @@ export function LibraryCard({ item, note }: { item: any; note?: string }) {
           href={item.permalink}
           target="_blank"
           rel="noopener noreferrer"
-          className="mt-auto inline-flex items-center gap-1 pt-3 text-sm font-medium text-primary-600 hover:text-primary-800"
+          className="card-above mt-auto inline-flex w-fit items-center gap-1 pt-3 text-sm font-medium text-primary-600 hover:text-primary-800"
         >
           {source.viewLabel} <ExternalLink className="h-3.5 w-3.5" />
         </a>

@@ -41,6 +41,27 @@
     @apply rounded-xl border border-gray-200 bg-white shadow-sm overflow-hidden;
   }
 
+  /* Whole-card links: the card's main link covers the whole card (phones
+     tap anywhere on a card), while other buttons and links in it stay on
+     top (.card-above). Still one link per card for screen readers, named
+     by its text. The card needs position: relative (.card-linked). */
+  .card-linked {
+    @apply relative cursor-pointer transition-colors hover:border-primary-300;
+  }
+  .stretched-link::after {
+    content: '';
+    @apply absolute inset-0 z-[1] rounded-[inherit];
+  }
+  .stretched-link:focus-visible {
+    @apply outline-none;
+  }
+  .stretched-link:focus-visible::after {
+    @apply outline outline-2 outline-offset-2 outline-primary-600;
+  }
+  .card-above {
+    @apply relative z-[2];
+  }
+
   .input {
     @apply block w-full rounded-lg border border-gray-300 px-3 py-2 text-sm shadow-sm focus:border-primary-500 focus:outline-none focus:ring-1 focus:ring-primary-500;
   }

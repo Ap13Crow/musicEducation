@@ -383,7 +383,7 @@ export default function EventsPage() {
             ) : events.length > 0 ? (
               <div className="space-y-4">
                 {events.map((eventItem) => (
-                  <article key={eventItem.id} className="card p-6 sm:flex sm:items-start sm:justify-between sm:gap-6">
+                  <article key={eventItem.id} className="card card-linked p-6 sm:flex sm:items-start sm:justify-between sm:gap-6" data-testid="event-card">
                     <div className="min-w-0 flex-1">
                       <h2 className="text-xl font-semibold">{eventItem.title}</h2>
                       <p className="mt-1 text-sm text-gray-600">
@@ -392,14 +392,17 @@ export default function EventsPage() {
                       <p className="mt-2 inline-block rounded-full bg-primary-50 px-2 py-1 text-xs font-medium text-primary-700">
                         {TYPE_LABELS[eventItem.type] ?? eventItem.type}
                       </p>
-                      {eventItem.recordings?.length > 0 && <EventRecordingsPlayer recordings={eventItem.recordings} />}
+                      {eventItem.recordings?.length > 0 && <div className="card-above"><EventRecordingsPlayer recordings={eventItem.recordings} /></div>}
                     </div>
-                    <button
-                      className="btn-primary mt-4 sm:mt-0"
-                      onClick={() => window.open(`${ticketsUrl}/mymusic-coach/`, '_blank', 'noopener')}
+                    <a
+                      href={`${ticketsUrl}/mymusic-coach/`}
+                      target="_blank"
+                      rel="noopener"
+                      className="btn-primary stretched-link mt-4 sm:mt-0"
+                      aria-label={`Buy tickets for ${eventItem.title}`}
                     >
                       Buy Ticket
-                    </button>
+                    </a>
                   </article>
                 ))}
               </div>

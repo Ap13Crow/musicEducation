@@ -51,7 +51,7 @@ function TeacherCard({ teacher, activeInstrument }: { teacher: any; activeInstru
     : null;
 
   return (
-    <article className="card p-5 hover:border-primary-300 transition-colors">
+    <article className="card card-linked p-5" data-testid="teacher-card">
       <div className="flex items-start gap-4">
         <div className="flex h-14 w-14 shrink-0 items-center justify-center overflow-hidden rounded-full bg-primary-100 text-xl font-bold text-primary-700">
           {teacher.publicImageUrl
@@ -60,7 +60,7 @@ function TeacherCard({ teacher, activeInstrument }: { teacher: any; activeInstru
         </div>
         <div className="flex-1 min-w-0">
           <div className="flex items-center gap-2">
-            <Link href={`/teachers/${teacher.id}`} className="text-lg font-semibold truncate hover:text-primary-700">
+            <Link href={`/teachers/${teacher.id}`} className="stretched-link truncate text-lg font-semibold hover:text-primary-700">
               {teacher.user?.displayName}
             </Link>
             {teacher.isAvailable ? (
