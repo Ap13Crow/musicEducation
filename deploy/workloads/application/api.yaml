@@ -132,6 +132,15 @@ spec:
                   name: application-integrations
                   key: STRIPE_APOLLON_CH_ACCOUNT_ID
                   optional: true
+            # "true": the shared STRIPE_SECRET_KEY account is Apollon Care
+            # AG's own; pilot orders use it and /webhooks/stripe (the key
+            # must still belong to STRIPE_APOLLON_CH_ACCOUNT_ID).
+            - name: STRIPE_APOLLON_CH_SHARED_ACCOUNT
+              valueFrom:
+                secretKeyRef:
+                  name: application-integrations
+                  key: STRIPE_APOLLON_CH_SHARED_ACCOUNT
+                  optional: true
             # Apollon's keys and webhook secrets per Stripe mode, kept besides
             # the active ones: an order is refunded (and its late payment
             # verified) in the mode it was sold in - keep the TEST pair after

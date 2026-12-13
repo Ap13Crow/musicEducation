@@ -23,7 +23,7 @@ import { scheduleSupportAutomation } from './lib/supportAutomation.js';
 import { WebhookSignatureError, handleEasyPostWebhook, scheduleShippingBookings } from './lib/digitisationShippingService.js';
 import { verifyAttachmentToken } from './lib/supportTickets.js';
 import { handleDigitisationMerchantWebhook } from './resolvers/digitisationOrders.js';
-import { merchantSecretKey, merchantWebhookSecret } from './lib/digitisationMerchants.js';
+import { apollonSharesAccount, merchantSecretKey, merchantWebhookSecret } from './lib/digitisationMerchants.js';
 import { verifyLinkToken } from './lib/signedLinks.js';
 import { orderZipEntries, streamOrderZip } from './lib/digitisationZip.js';
 import { scheduleDropOffLabels } from './lib/digitisationDropOff.js';
@@ -84,7 +84,9 @@ async function main() {
   // Swiss pilot: Apollon Care AG's own Stripe account sends its events here
   // (https://mymusic.coach/api/webhooks/stripe-apollon-ch, proxied by the
   // web app), signed with its own endpoint secret. Never the shared one.
-  if (merchantSecretKey('APOLLON_CH') && merchantWebhookSecret('APOLLON_CH')) {
+  // When Apollon's account is the shared one, its events arrive on
+  // /webhooks/stripe instead and this endpoint does not exist.
+  if (!apollonSharesAccount() && merchantSecretKey('APOLLON_CH') && merchantWebhookSecret('APOLLON_CH')) {
     app.post('/webhooks/stripe-apollon-ch', express.raw({ type: 'application/json' }), async (req, res) => {
       const signature = req.headers['stripe-signature'];
       if (typeof signature !== 'string') return res.status(400).send('Missing stripe-signature header');

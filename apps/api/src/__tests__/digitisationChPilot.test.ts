@@ -3,6 +3,7 @@ import { crc32 } from 'node:zlib';
 import {
   MERCHANTS,
   checkDigitisationSession,
+  apollonSharesAccount,
   keyIsLive,
   liveCredentialFingerprint,
   merchantForNewOrder,
@@ -294,5 +295,50 @@ describe('Price, payment and label bound together', () => {
     expect(lines.SHIPPING_RETURN.label).toMatch(/^Return postage for your originals \(UPS Standard, carrier price CHF 21.00/);
     expect(lines.IMPORT_CHARGES).toMatchObject({ totalCents: 810 });
     expect(lines.IMPORT_BROKERAGE).toMatchObject({ totalCents: 1500 });
+  });
+});
+
+describe('Apollon on the shared Stripe account', () => {
+  const shared = { STRIPE_SECRET_KEY: 'sk_live_site', STRIPE_WEBHOOK_SECRET: 'whsec_site', STRIPE_TEST_SECRET_KEY: 'sk_test_site', STRIPE_APOLLON_CH_ACCOUNT_ID: 'acct_apollon' } as any;
+
+  it('uses the shared key, webhook secret and endpoint only when explicitly configured', () => {
+    expect(apollonSharesAccount(shared)).toBe(false);
+    // Without the flag the separate-account rule holds: the shared key is not Apollon's.
+    expect(merchantSecretKey('APOLLON_CH', shared)).toBeNull();
+    expect(merchantWebhookSecret('APOLLON_CH', shared)).toBeNull();
+    const env = { ...shared, STRIPE_APOLLON_CH_SHARED_ACCOUNT: 'true' };
+    expect(apollonSharesAccount(env)).toBe(true);
+    expect(merchantSecretKey('APOLLON_CH', env)).toBe('sk_live_site');
+    expect(merchantWebhookSecret('APOLLON_CH', env)).toBe('whsec_site');
+    expect(merchantWebhookSecrets('APOLLON_CH', env)).toEqual(merchantWebhookSecrets('LLC', env));
+    // Refunds in the order's mode use the shared account's key of that mode.
+    expect(merchantKeyForMode('APOLLON_CH', 'LIVE', env)).toBe('sk_live_site');
+    expect(merchantKeyForMode('APOLLON_CH', 'TEST', env)).toBe('sk_test_site');
+    // A separate Apollon key is ignored while the account is shared.
+    expect(merchantSecretKey('APOLLON_CH', { ...env, STRIPE_APOLLON_CH_SECRET_KEY: 'sk_live_other' })).toBe('sk_live_site');
+  });
+
+  it('checks Apollon orders on the shared endpoint as Apollon, everything else as before', async () => {
+    const { digitisationMerchantOnSharedEndpoint } = await import('../resolvers/payments');
+    const before = process.env.STRIPE_APOLLON_CH_SHARED_ACCOUNT;
+    try {
+      delete process.env.STRIPE_APOLLON_CH_SHARED_ACCOUNT;
+      expect(digitisationMerchantOnSharedEndpoint({ metadata: { merchant: 'APOLLON_CH' } })).toBe('LLC');
+      process.env.STRIPE_APOLLON_CH_SHARED_ACCOUNT = 'true';
+      expect(digitisationMerchantOnSharedEndpoint({ metadata: { merchant: 'APOLLON_CH' } })).toBe('APOLLON_CH');
+      expect(digitisationMerchantOnSharedEndpoint({ metadata: { merchant: 'LLC' } })).toBe('LLC');
+      expect(digitisationMerchantOnSharedEndpoint({ metadata: {} })).toBe('LLC');
+    } finally {
+      if (before === undefined) delete process.env.STRIPE_APOLLON_CH_SHARED_ACCOUNT;
+      else process.env.STRIPE_APOLLON_CH_SHARED_ACCOUNT = before;
+    }
+  });
+
+  it('still checks the order account and mode of an Apollon session from the shared endpoint', () => {
+    const order = { id: 'o1', number: 'MMC-D-2026-0001', userId: 'u1', merchant: 'APOLLON_CH', merchantAccountRef: 'acct_apollon' };
+    const session = { id: 'cs_1', livemode: true, metadata: { type: 'digitisation', refId: 'o1', orderNumber: order.number, userId: 'u1', merchant: 'APOLLON_CH' } };
+    expect(checkDigitisationSession(session, order, 'APOLLON_CH', { accountId: 'acct_apollon', keyLive: true })).toEqual({ ok: true });
+    expect(checkDigitisationSession(session, order, 'APOLLON_CH', { accountId: 'acct_other', keyLive: true }).ok).toBe(false);
+    expect(checkDigitisationSession({ ...session, livemode: false }, order, 'APOLLON_CH', { accountId: 'acct_apollon', keyLive: true }).ok).toBe(false);
   });
 });

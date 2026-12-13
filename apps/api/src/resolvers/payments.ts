@@ -19,6 +19,14 @@ import {
 import { grantCredits } from '../lib/lessonCredits.js';
 import type { GraphQLContext } from '../types.js';
 import { applyPaidDigitisationCheckout, verifyDigitisationSession } from './digitisationOrders.js';
+import { apollonSharesAccount, type MerchantCode } from '../lib/digitisationMerchants.js';
+
+// Which seller a digitisation session on the shared endpoint is checked as:
+// Apollon's when its account is the shared one and the session says so,
+// else the LLC's (as before).
+export function digitisationMerchantOnSharedEndpoint(session: { metadata?: Record<string, string> | null }): MerchantCode {
+  return apollonSharesAccount() && session.metadata?.merchant === 'APOLLON_CH' ? 'APOLLON_CH' : 'LLC';
+}
 import { logger } from '../utils/logger.js';
 
 // No explicit apiVersion - the SDK pins and sends its own default (the
@@ -261,9 +269,12 @@ export async function handleStripeWebhook(prisma: import('@my-music-coach/databa
     // early return would instead leave stuck half-processed forever.
     // A digitisation session that is not an LLC order (e.g. a Swiss pilot
     // order of Apollon Care AG, which has its own account and endpoint) is
-    // refused here before anything is recorded.
+    // refused here before anything is recorded - unless Apollon's account
+    // is this shared one: then its orders are paid through this endpoint
+    // and checked as Apollon's (account id, mode, merchant of the order).
+    const digitisationMerchant = digitisationMerchantOnSharedEndpoint(session);
     if (type === 'digitisation') {
-      const verified = await verifyDigitisationSession(prisma, session, 'LLC', { eventAccount: (event as any).account ?? null });
+      const verified = await verifyDigitisationSession(prisma, session, digitisationMerchant, { eventAccount: (event as any).account ?? null });
       if (!verified.ok) {
         logger.error({ sessionId: session.id, reason: verified.reason }, 'Digitisation payment rejected on the LLC webhook');
         return;
@@ -336,7 +347,7 @@ export async function handleStripeWebhook(prisma: import('@my-music-coach/databa
         });
       }
     } else if (type === 'digitisation') {
-      await applyPaidDigitisationCheckout(prisma, session, payment);
+      await applyPaidDigitisationCheckout(prisma, session, payment, digitisationMerchant, { eventAccount: (event as any).account ?? null });
     } else if (type === 'booking') {
       await applyPaidBookingCheckout(prisma, session, payment);
     } else if (type === 'booking_cart') {
