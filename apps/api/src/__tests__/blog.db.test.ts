@@ -83,6 +83,13 @@ suite('Blog (database)', () => {
     expect(await Q.blogAuthor(null, { id: users.student.id }, ctx(null))).toBeNull();
     expect((await Q.blogPosts(null, { filter: { tag: 'Metronome', authorId: users.teacher.id } }, ctx(null))).totalCount).toBe(1);
     expect((await Q.blogPosts(null, { filter: { category: 'THEORY', authorId: users.teacher.id } }, ctx(null))).totalCount).toBe(0);
+    // Search: every word, any order, any case, in title, text, tags or the writer's name.
+    const found = async (search: string) => (await Q.blogPosts(null, { filter: { search, authorId: users.teacher.id } }, ctx(null))).totalCount;
+    expect(await found('METRONOME practising')).toBe(1);
+    expect(await found('#metronome')).toBe(1);
+    expect(await found('bruneau')).toBe(1);
+    expect(await found('metronome bassoon')).toBe(0);
+    expect(await found('   ')).toBe(1);
     const decisions = await (prisma as any).moderationDecision.findMany({ where: { targetId: postId } });
     expect(decisions.map((d: any) => d.outcome)).toEqual(['ALLOW']);
   });

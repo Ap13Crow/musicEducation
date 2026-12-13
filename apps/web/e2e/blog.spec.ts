@@ -16,9 +16,38 @@ const POST = {
 
 test('the blog page renders on the server, also before the first post', async ({ page }) => {
   await page.goto('/blog');
-  await expect(page.getByRole('heading', { name: 'Blog', level: 1 })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Practice Tips, Repertoire and Stories', level: 1 })).toBeVisible();
   await expect(page.getByTestId('blog-empty')).toBeVisible();
   await expect(page.locator('link[rel="alternate"][type="application/rss+xml"]')).toHaveAttribute('href', /\/blog\/rss\.xml$/);
+});
+
+// The same search field, Filters button and panel as Teachers, Events and
+// Library; every search and filter is in the address (shareable, server-rendered).
+test('the blog has the search and filters of the other pages', async ({ page }) => {
+  await page.goto('/blog');
+  const header = await page.locator('main > div').first().evaluate((element) => getComputedStyle(element).backgroundColor);
+  expect(header).toBe('rgb(255, 255, 255)');
+  const search = page.getByRole('searchbox', { name: 'Search the blog' });
+  await search.fill('bach inventions');
+  await expect(page).toHaveURL(/\/blog\?q=bach\+inventions$/);
+  await expect(page.getByTestId('blog-empty')).toContainText('No posts match your search.');
+  await expect(page.getByTestId('blog-result-count')).toHaveText('0 posts');
+
+  await page.getByRole('button', { name: 'Filters' }).click();
+  await page.getByTestId('blog-filters').getByRole('button', { name: 'Articles' }).click();
+  await expect(page).toHaveURL(/kind=ARTICLE/);
+  await expect(page).toHaveURL(/q=bach\+inventions/);
+  await expect(page.getByTestId('blog-filter-count')).toHaveText('1');
+  await expect(search).toHaveValue('bach inventions');
+
+  await page.getByRole('button', { name: 'Clear all filters' }).click();
+  await expect(page).toHaveURL(/\/blog$/);
+  await expect(search).toHaveValue('');
+
+  // A shared link opens with its search and filters in place.
+  await page.goto('/blog?q=scales&tag=metronome');
+  await expect(search).toHaveValue('scales');
+  await expect(page.getByTestId('blog-filters')).toContainText('#metronome');
 });
 
 test('a teacher writes with a live preview and publishes; the filter result is shown', async ({ page, context }) => {
@@ -55,7 +84,7 @@ test('students read the blog but cannot write', async ({ page, context }) => {
   await page.goto('/dashboard/blog');
   await expect(page.getByRole('heading', { name: 'Access restricted' })).toBeVisible();
   await page.goto('/blog');
-  await expect(page.getByTestId('blog-write')).toHaveCount(0);
+  await expect(page.getByTestId('blog-add')).toHaveAttribute('data-enabled', 'false');
 });
 
 test('admins see held and reported comments, release them and add filter rules', async ({ page, context }) => {
@@ -126,4 +155,67 @@ test('admins see held and reported comments, release them and add filter rules',
   await expect(page.getByRole('status').filter({ hasText: 'Rule added' })).toBeVisible();
   const saved = sent.find((body) => body?.operationName === 'SaveModerationRule');
   expect(saved.variables.input).toMatchObject({ kind: 'TEXT', pattern: 'cheap lessons', action: 'HOLD', category: 'SPAM' });
+});
+
+// The round + in the lower right corner of /blog writes a post: coloured for
+// teachers and admins, greyed out (and explaining why) for visitors and students.
+const PRIMARY_600 = 'rgb(52, 82, 204)'; // primary-600 #3452cc
+const addButton = async (page: import('@playwright/test').Page) => {
+  const button = page.getByTestId('blog-add');
+  await expect(button).toBeVisible();
+  const box = (await button.boundingBox())!;
+  const viewport = page.viewportSize()!;
+  expect(viewport.width - (box.x + box.width)).toBeLessThanOrEqual(32);
+  expect(viewport.height - (box.y + box.height)).toBeLessThanOrEqual(32);
+  // The colour fades in once the session is known.
+  await page.waitForTimeout(400);
+  return { button, background: await button.evaluate((element) => getComputedStyle(element).backgroundColor) };
+};
+// aria-disabled: Playwright will not click it, people can - it explains why.
+const tapGreyed = (button: import('@playwright/test').Locator) => button.click({ force: true });
+
+test('the + on /blog is greyed out for visitors and explains how to log in', async ({ page }) => {
+  await page.goto('/blog');
+  const { button, background } = await addButton(page);
+  await expect(button).toHaveAttribute('aria-disabled', 'true');
+  expect(background).not.toBe(PRIMARY_600);
+  await tapGreyed(button);
+  await expect(page).toHaveURL(/\/blog$/);
+  await expect(page.getByTestId('blog-add-hint')).toContainText('Log in if you teach with us');
+  await expect(page.getByTestId('blog-add-hint').getByRole('button', { name: 'Log in' })).toBeVisible();
+});
+
+test('the + on /blog is greyed out for students', async ({ page, context }) => {
+  await signInAs(context, { roles: ['STUDENT'] });
+  await page.goto('/blog');
+  const { button, background } = await addButton(page);
+  await expect(button).toHaveAttribute('data-enabled', 'false');
+  expect(background).not.toBe(PRIMARY_600);
+  await tapGreyed(button);
+  await expect(page.getByTestId('blog-add-hint')).toContainText('Only teachers write posts');
+  await expect(page.getByTestId('blog-add-hint').getByRole('button', { name: 'Log in' })).toHaveCount(0);
+});
+
+for (const role of ['TEACHER', 'ADMIN']) {
+  test(`the + on /blog opens the editor for ${role.toLowerCase()}s`, async ({ page, context }) => {
+    await signInAs(context, { roles: [role] });
+    await page.goto('/blog');
+    const { button, background } = await addButton(page);
+    await expect(button).toHaveAttribute('data-enabled', 'true');
+    await expect.poll(() => button.evaluate((element) => getComputedStyle(element).backgroundColor)).toBe(PRIMARY_600);
+    void background;
+    await button.click();
+    await expect(page).toHaveURL(/\/dashboard\/blog$/);
+  });
+}
+
+test('the + never hides the end of the footer', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto('/blog');
+  await page.evaluate(() => window.scrollTo(0, document.body.scrollHeight));
+  const button = (await page.getByTestId('blog-add').boundingBox())!;
+  for (const target of [page.getByTestId('site-footer-end'), page.getByTestId('site-footer').getByRole('link').last()]) {
+    const box = (await target.boundingBox())!;
+    expect(box.y + box.height).toBeLessThanOrEqual(button.y);
+  }
 });

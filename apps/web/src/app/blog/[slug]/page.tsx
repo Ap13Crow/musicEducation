@@ -8,6 +8,7 @@ import { BlogMarkdown } from '@/components/blog/BlogMarkdown';
 import { AuthorAvatar } from '@/components/blog/AuthorAvatar';
 import { PostCard } from '@/components/blog/PostCard';
 import { ShareButton } from '@/components/blog/ShareButton';
+import { BlogAddButton } from '@/components/blog/BlogAddButton';
 import { Comments } from '@/components/blog/Comments';
 
 // One post or article. Server-rendered with Open Graph / Twitter card data
@@ -150,6 +151,7 @@ export default async function BlogPostPage({ params }: { params: Promise<{ slug:
 
         <Comments postId={post.id} initialCount={post.commentCount} />
       </article>
+      <BlogAddButton mode="comment" />
 
       {related.length > 0 && (
         <section className="border-t border-gray-100 bg-gray-50">

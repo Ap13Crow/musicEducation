@@ -28,9 +28,10 @@ const FOOTER_GROUPS = [
   },
 ];
 
-// On every page (root layout). A bar fixed to the bottom of the screen (the
-// digitise order bar on phones) sets --fixed-bottom-bar to its height, so the
-// end of the footer is never hidden under it.
+// On every page (root layout). Anything fixed to the bottom of the screen
+// (the digitise order bar on phones, the blog's + button) sets
+// --fixed-bottom-bar to the room it takes, so the end of the footer is never
+// hidden under it.
 export default function SiteFooter() {
   return (
     <footer
