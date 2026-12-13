@@ -14,9 +14,17 @@ module.exports = {
         primary: {
           50: '#eef1fb',
           100: '#dbe2f7',
+          // 200-400 and 800-900 complete the ramp: about 100 classes used
+          // them (hover borders, hover text, gradients) while they did not
+          // exist, so those styles silently did nothing.
+          200: '#bdc9f1',
+          300: '#9aaceb',
+          400: '#7187e1',
           500: '#4a66d6',
           600: '#3452cc',
           700: '#2a43ab',
+          800: '#24398f',
+          900: '#1f3175',
         },
         navy: '#22345f',
         secondary: {
