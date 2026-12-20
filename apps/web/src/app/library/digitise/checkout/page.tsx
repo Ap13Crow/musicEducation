@@ -17,6 +17,7 @@ import {
   fullName,
   type DigitiseDraft,
 } from '@/lib/digitisation';
+import { MY_POSTAL_ADDRESS, SAVE_POSTAL_ADDRESS, countryName, formatAddress, type SavedAddress } from '@/components/profile/PostalAddressCard';
 
 // Checkout of the digitisation service: account, the customer's address,
 // how each leg travels - our quoted prepaid label, or the customer's own
@@ -176,6 +177,38 @@ export default function DigitiseCheckoutPage() {
   const [error, setError] = useState('');
   const [createOrder, { loading: creating }] = useMutation(CREATE_ORDER);
 
+  // The saved profile address (user decision 2026-12-20): confirmed as the
+  // shipping address, or the customer enters another one; the order's
+  // country follows it.
+  const { data: savedData } = useQuery(MY_POSTAL_ADDRESS, { skip: status !== 'authenticated' });
+  const [saveAddress] = useMutation(SAVE_POSTAL_ADDRESS, { refetchQueries: ['MyPostalAddress'] });
+  const saved: SavedAddress | null = savedData?.myPostalAddress ?? null;
+  const savedServed = Boolean(saved && Object.keys(COUNTRY_NAMES).includes(saved.country));
+  const savedMatches = Boolean(saved && draft && saved.country === draft.country);
+  const [addressChoice, setAddressChoice] = useState<'saved' | 'other'>('saved');
+  const useSaved = savedMatches && addressChoice === 'saved';
+  const [rememberAddress, setRememberAddress] = useState(true);
+  useEffect(() => {
+    if (!saved || !savedMatches) return;
+    if (addressChoice === 'saved') {
+      setPickup((current) => ({
+        ...current,
+        firstName: saved.firstName, lastName: saved.lastName, company: saved.company ?? '', street1: saved.street1, street2: saved.street2 ?? '',
+        postalCode: saved.postalCode, city: saved.city, region: saved.region ?? '', phone: saved.phone ?? current.phone,
+      }));
+    } else {
+      setPickup({ ...EMPTY_ADDRESS, firstName: session?.givenName ?? '', lastName: session?.familyName ?? '' });
+    }
+  }, [JSON.stringify(saved), savedMatches, addressChoice]); // eslint-disable-line react-hooks/exhaustive-deps
+  // The order is for the saved address's country: switch the draft to it.
+  function shipFromSavedCountry() {
+    if (!draft || !saved) return;
+    const next = { ...draft, country: saved.country };
+    localStorage.setItem(DIGITISE_DRAFT_KEY, JSON.stringify(next));
+    setDraft(next as DigitiseDraft);
+    setAddressChoice('saved');
+  }
+
   useEffect(() => {
     // Prefilled from the first and last name registered in Keycloak (never
     // guessed by splitting the display name).
@@ -282,6 +315,13 @@ export default function DigitiseCheckoutPage() {
       return;
     }
     try {
+      // A new or different address is saved to the profile when asked.
+      if (!useSaved && rememberAddress) {
+        const { email, ...fields } = pickup as any;
+        await saveAddress({
+          variables: { input: { ...fields, company: fields.company || null, street2: fields.street2 || null, region: fields.region || null, phone: fields.phone || null, country: draft!.country } },
+        }).catch(() => undefined);
+      }
       const { data: result } = await createOrder({
         variables: {
           input: {
@@ -335,7 +375,44 @@ export default function DigitiseCheckoutPage() {
                 <fieldset className="card space-y-4 p-5">
                   <legend className="sr-only">Your address</legend>
                   <h2 className="flex items-center gap-2 text-lg font-semibold text-ink"><Home className="h-5 w-5 text-primary-600" /> Your address</h2>
-                  <AddressFields value={pickup} onChange={setPickup} country={draft.country} idPrefix="sender" />
+                  {saved && !savedMatches && savedServed && (
+                    <p className="rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-900" data-testid="saved-address-country">
+                      Your saved address is in {countryName(saved.country)}, but this order is for {countryName(draft.country)}.{' '}
+                      <button type="button" onClick={shipFromSavedCountry} className="font-medium underline">Send from my address in {countryName(saved.country)}</button>
+                      {' '}- or enter an address in {countryName(draft.country)} below.
+                    </p>
+                  )}
+                  {savedMatches && (
+                    <div className="space-y-2" role="radiogroup" aria-label="Which address" data-testid="saved-address-choice">
+                      <label className={`flex cursor-pointer gap-3 rounded-lg border p-3 text-sm ${addressChoice === 'saved' ? 'border-primary-500 bg-primary-50/40' : 'border-gray-200'}`}>
+                        <input type="radio" name="address-choice" checked={addressChoice === 'saved'} onChange={() => setAddressChoice('saved')} className="mt-1" data-testid="address-saved" />
+                        <span>
+                          <span className="font-medium text-ink">Send from my saved address</span>
+                          <address className="mt-1 not-italic text-gray-600">{formatAddress(saved!).join(', ')}</address>
+                        </span>
+                      </label>
+                      <label className={`flex cursor-pointer gap-3 rounded-lg border p-3 text-sm ${addressChoice === 'other' ? 'border-primary-500 bg-primary-50/40' : 'border-gray-200'}`}>
+                        <input type="radio" name="address-choice" checked={addressChoice === 'other'} onChange={() => setAddressChoice('other')} className="mt-1" data-testid="address-other" />
+                        <span className="font-medium text-ink">Use a different address</span>
+                      </label>
+                    </div>
+                  )}
+                  {useSaved ? (
+                    !saved!.phone && (
+                      <label className="block text-sm">
+                        <span className="font-medium text-gray-700">Phone (printed on the label)</span>
+                        <input id="sender-phone" value={pickup.phone} onChange={(event) => setPickup({ ...pickup, phone: event.target.value })} autoComplete="tel" inputMode="tel" required placeholder="+" className="input mt-1 w-full" />
+                      </label>
+                    )
+                  ) : (
+                    <>
+                      <AddressFields value={pickup} onChange={setPickup} country={draft.country} idPrefix="sender" />
+                      <label className="flex items-center gap-2 text-sm text-gray-700">
+                        <input type="checkbox" checked={rememberAddress} onChange={(event) => setRememberAddress(event.target.checked)} data-testid="remember-address" />
+                        {saved ? 'Save this address to my profile instead of the one saved' : 'Save this address to my profile for next time'}
+                      </label>
+                    </>
+                  )}
                   {crossBorder && (
                     <label className="block text-sm">
                       <span className="font-medium text-gray-700">Value of your recordings ({currency}), for the customs declaration</span>

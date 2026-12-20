@@ -204,6 +204,35 @@ type User {
   feedPosts(page: Int, limit: Int): FeedPostConnection
 }
 
+# The account's own postal address (private): fills in orders.
+type PostalAddress {
+  firstName: String!
+  lastName: String!
+  company: String
+  street1: String!
+  street2: String
+  postalCode: String!
+  city: String!
+  region: String
+  # ISO 3166-1 alpha-2.
+  country: String!
+  phone: String
+  updatedAt: String!
+}
+
+input PostalAddressInput {
+  firstName: String!
+  lastName: String!
+  company: String
+  street1: String!
+  street2: String
+  postalCode: String!
+  city: String!
+  region: String
+  country: String!
+  phone: String
+}
+
 type UserProfile {
   id: ID!
   userId: ID!
@@ -3637,6 +3666,8 @@ type SitemapEntry {
 type Query {
   # Auth
   me: User
+  # The signed-in user's own postal address (private); null if none saved.
+  myPostalAddress: PostalAddress
   # Passkey or authenticator app set up in Keycloak; null when unknown.
   mySecondFactor: Boolean
 
@@ -3940,6 +3971,8 @@ type Mutation {
 
   # Users
   updateProfile(input: UpdateProfileInput!): User!
+  # Save (or, with null, delete) the signed-in user's own postal address.
+  saveMyPostalAddress(input: PostalAddressInput): PostalAddress
   applyAsTeacher(input: ApplyAsTeacherInput): TeacherProfile!
   # "Become a teacher" self-service application — pending until an admin
   # calls reviewTeacherApplication. Re-submitting after a rejection is allowed.

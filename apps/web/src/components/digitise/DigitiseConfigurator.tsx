@@ -8,6 +8,7 @@ import {
   ArrowLeft, CassetteTape, Check, ChevronUp, Disc, Disc3, Gift, Lock, Minus, Package, Plus, Recycle, RotateCcw, Sparkles, Truck, Usb, Wand2, X,
 } from 'lucide-react';
 import { hasRole } from '@/lib/roles';
+import { MY_POSTAL_ADDRESS } from '@/components/profile/PostalAddressCard';
 import { DIGITISE_DRAFT_KEY as DRAFT_KEY, formatMoney, policySlug, type DigitiseCounts, type DigitiseDraft } from '@/lib/digitisation';
 
 // "Digitise your records" - the public configurator of the digitisation
@@ -108,7 +109,7 @@ const FAQ = [
   },
   {
     q: 'How do I send my recordings?',
-    a: 'After payment you get a prepaid label by e-mail and on your order page. Print it, stick it on the box and hand the parcel in at a drop-off point near you. Shipping is charged at the carrier price shown at checkout. If you send from abroad, we prepare the customs papers for you.',
+    a: 'You choose at checkout. With our prepaid label, you get the label by e-mail and on your order page after payment: print it, stick it on the box and hand the parcel in at a drop-off point near you; shipping is charged at the carrier price shown at checkout, and from abroad we prepare the customs papers. Or send the parcel with a carrier of your choice: you get our address and pay the carrier directly, and from abroad you handle export, import and their charges yourself. Where our label is not available yet, checkout offers your own carrier.',
   },
   {
     q: 'What do I get?',
@@ -133,6 +134,9 @@ export function DigitiseConfigurator({ embedded = false }: { embedded?: boolean 
   const isAdmin = hasRole((session as any)?.roles, 'ADMIN');
   const { data: offerData, loading: offerLoading, error: offerError } = useQuery(GET_OFFER);
   const { data: policyData } = useQuery(GET_POLICIES);
+  // Signed in with a saved address: the order starts in its country.
+  const { data: savedAddressData } = useQuery(MY_POSTAL_ADDRESS, { skip: status !== 'authenticated' });
+  const savedCountry: string | undefined = savedAddressData?.myPostalAddress?.country;
   const policies: any[] = policyData?.digitisationPolicies ?? [];
   const offer = offerData?.digitisationOffer;
 
@@ -148,7 +152,16 @@ export function DigitiseConfigurator({ embedded = false }: { embedded?: boolean 
     }
     const next = { country: guessCountry(), media: {}, usbStick: false, cdCopies: 0, originals: 'RETURN' as const, ...(restored ?? {}) };
     setDraft({ ...next, cdCopies: Math.min(Math.max(next.cdCopies || 0, 0), MAX_CD_COPIES) });
+    setRestoredCountry(Boolean(restored?.country));
   }, []);
+  // A selection saved earlier keeps its country; a new one starts in the
+  // country of the saved address (checkout asks to confirm the address).
+  const [restoredCountry, setRestoredCountry] = useState(true);
+  useEffect(() => {
+    if (restoredCountry || !savedCountry || !offerData?.digitisationOffer?.countries?.some((country: any) => country.code === savedCountry)) return;
+    setDraft((current) => (current ? { ...current, country: savedCountry } : current));
+    setRestoredCountry(true);
+  }, [savedCountry, restoredCountry, offerData]);
   useEffect(() => {
     if (draft) localStorage.setItem(DRAFT_KEY, JSON.stringify(draft));
   }, [draft]);
@@ -306,8 +319,8 @@ export function DigitiseConfigurator({ embedded = false }: { embedded?: boolean 
             </p>
           )}
           <p className="text-xs text-muted">
-            Postage{draft?.originals === 'RETURN' ? ' both ways' : ''} is shown at checkout for your address. After payment you print a prepaid label and drop the parcel off.
-            {['FR', 'DE', 'GB', 'US'].includes(draft?.country ?? '') && ' From abroad we prepare the customs papers for you; any import charges are shown at checkout.'}
+            At checkout you choose how your parcel travels{draft?.originals === 'RETURN' ? ' each way' : ''}: our prepaid label, with the postage shown for your address, or a carrier of your choice.
+            {['FR', 'DE', 'GB', 'US'].includes(draft?.country ?? '') && ' From abroad: with our label we prepare the customs papers and show any import charges at checkout; with your own carrier you handle export, import and their charges yourself.'}
           </p>
         </>
       )}

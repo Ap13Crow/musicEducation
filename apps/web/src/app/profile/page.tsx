@@ -13,6 +13,7 @@ import {
 import { PILLARS } from '@/lib/pillars';
 import { externalLinks, keycloakAccountUrl, keycloakAdminUrl, keycloakSigningInUrl } from '@/lib/external-links';
 import { resizeImageToDataUrl } from '@/lib/upload';
+import { PostalAddressCard } from '@/components/profile/PostalAddressCard';
 
 const INSTRUMENTS = [
   'Piano', 'Violin', 'Viola', 'Cello', 'Guitar', 'Voice', 'Flute',
@@ -639,6 +640,9 @@ export default function ProfilePage() {
                   } />
               </div>
             </section>
+
+            {/* Private postal address: fills in orders. */}
+            <PostalAddressCard />
 
             {/* Instruments */}
             <section className="card p-6">

@@ -80,3 +80,4 @@ configMapGenerator:
       - 073-storage-plans.sql
       - 074-digitisation-own-shipping.sql
       - 075-teacher-application-names.sql
+      - 076-user-postal-address.sql
