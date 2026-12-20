@@ -155,3 +155,25 @@ describe('signed link for the private recordings ZIP', () => {
     expect(verifyLinkToken('recordings-zip', 'user-1', token)).toBe(false);
   });
 });
+
+describe('recording storage capacity (step 5)', () => {
+  const { parseGarageDisk, backupCurrent } = require('../lib/storageCapacity');
+  it('reads the data volume from Garage metrics', () => {
+    const metrics = [
+      '# HELP garage_local_disk_avail ...',
+      'garage_local_disk_avail{volume="data"} 361530273792',
+      'garage_local_disk_avail{volume="metadata"} 1',
+      'garage_local_disk_total{volume="data"} 4.21606629376e11',
+      'garage_local_disk_total{volume="metadata"} 2',
+    ].join('\n');
+    expect(parseGarageDisk(metrics)).toEqual({ totalBytes: 421606629376, freeBytes: 361530273792 });
+    expect(parseGarageDisk('garage_local_disk_avail{volume="data"} 1')).toBeNull();
+    expect(parseGarageDisk('')).toBeNull();
+  });
+  it('counts a backup check for 35 days', () => {
+    const now = Date.parse('2027-01-31T12:00:00Z');
+    expect(backupCurrent(null, now)).toBe(false);
+    expect(backupCurrent({ checkedAt: '2026-12-28T12:00:00Z', location: 'x', restoredFile: 'y', note: null, checkedBy: 'a' }, now)).toBe(true);
+    expect(backupCurrent({ checkedAt: '2026-12-26T11:00:00Z', location: 'x', restoredFile: 'y', note: null, checkedBy: 'a' }, now)).toBe(false);
+  });
+});

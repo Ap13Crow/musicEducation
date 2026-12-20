@@ -29,6 +29,7 @@ import { verifyLinkToken } from './lib/signedLinks.js';
 import { orderZipEntries, streamOrderZip } from './lib/digitisationZip.js';
 import { privateRecordingZipEntries } from './lib/recordingsZip.js';
 import { scheduleStorageGrace } from './lib/storageGrace.js';
+import { scheduleCapacityWarnings } from './lib/storageCapacity.js';
 import { scheduleDropOffLabels } from './lib/digitisationDropOff.js';
 import { libraryFolderShareUrl, libraryQrCode, libraryShareUrl } from './lib/libraryLinks.js';
 import { libraryMediaStoreConfigured, putStoredUpload, sendLibraryObject, sendStoredUpload } from './lib/libraryMediaStore.js';
@@ -813,6 +814,7 @@ async function main() {
   scheduleRecordingPurge(prisma);
   // Storage plans that ended above the free space (lib/storageGrace.ts).
   scheduleStorageGrace(prisma);
+  scheduleCapacityWarnings(prisma, () => process.env.FRONTEND_URL ?? 'https://mymusic.coach');
   scheduleShippingBookings(prisma);
   // Prepaid drop-off labels of paid orders (lib/digitisationDropOff.ts).
   scheduleDropOffLabels(prisma);

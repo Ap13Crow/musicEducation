@@ -163,3 +163,44 @@ test('admins set plans and prices and put them on sale', async ({ page, context 
     onSale: true,
   });
 });
+
+test('admins see the disk, the space promised and record the off-site backup check', async ({ page, context }) => {
+  await signInAs(context, { roles: ['ADMIN'] });
+  const sent: any[] = [];
+  const GB = 1e9;
+  const capacity = (backup: any) => ({
+    __typename: 'RecordingStorageCapacity',
+    disk: { totalBytes: 421.6 * GB, freeBytes: 361.5 * GB, usedBytes: 60.1 * GB, usedRatio: 0.1426 },
+    teachers: 12, freeBytesPerTeacher: 5 * GB, bonusBytes: 0, activePlans: 0, planBytes: 0, adminBytes: 2 * GB, promisedBytes: 62 * GB, promisedRatio: 0.147,
+    recordingsBytes: 4 * GB, plansPaused: false, backupCurrent: Boolean(backup),
+    warnings: backup ? [] : ['No off-site backup of private recordings has been verified.'],
+    onSaleBlockers: backup ? [] : ['Record a verified off-site backup of private recordings (with a test restore) first - at most 35 days old.'],
+    backup,
+  });
+  await page.route('**/graphql', async (route) => {
+    const body = route.request().postDataJSON();
+    sent.push(body);
+    const op = body?.operationName;
+    const data: Record<string, unknown> =
+      op === 'RecordingStorageCapacity' ? { recordingStorageCapacity: capacity(null) }
+        : op === 'RecordStorageBackupCheck' ? { recordStorageBackupCheck: capacity({ checkedAt: '2026-12-20T18:00:00.000Z', location: body.variables.location, restoredFile: body.variables.restoredFile, note: body.variables.note }) }
+          : op === 'AdminStoragePlans' ? { adminStoragePlans: { onSale: false, plans: [] } }
+            : op === 'AdminRecordingStorage' ? { adminRecordingStorage: [] }
+              : {};
+    await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ data }) });
+  });
+  await page.goto('/admin?tab=library');
+  const card = page.getByTestId('admin-storage-capacity');
+  await expect(card.getByTestId('capacity-disk')).toContainText('60 GB of 422 GB used (14%), 362 GB free');
+  await expect(card.getByTestId('capacity-promised')).toContainText('12 teachers × 5 GB free');
+  await expect(card.getByTestId('capacity-warnings')).toContainText('No off-site backup');
+  await expect(card.getByTestId('capacity-blockers')).toContainText('test restore');
+  await card.getByRole('button', { name: 'I verified the backup today' }).click();
+  await card.getByLabel('Backup location').fill('Storage Box (Falkenstein)');
+  await card.getByLabel('Restored file').fill('3f2a….flac');
+  await card.getByRole('button', { name: 'Record the check' }).click();
+  await expect(card.getByRole('status')).toHaveText('Backup check recorded.');
+  expect(sent.find((body) => body.operationName === 'RecordStorageBackupCheck').variables).toEqual({ location: 'Storage Box (Falkenstein)', restoredFile: '3f2a….flac', note: null });
+  await expect(card.getByTestId('capacity-backup')).toContainText('Storage Box (Falkenstein)');
+  await expect(card.getByTestId('capacity-blockers')).toHaveCount(0);
+});
