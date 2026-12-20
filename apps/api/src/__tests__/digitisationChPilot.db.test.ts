@@ -382,7 +382,7 @@ suite('Swiss pilot and drop-off shipping (database)', () => {
     // Customers: no checkout from France.
     const basket = { country: 'FR', lines: [{ sku: 'CASSETTE', quantity: 2 }], originals: 'DONATE', declaredValueCents: 5000, insured: false };
     const checkout = await Q.digitisationCheckout(null, { input: basket }, ctx('customer'));
-    expect(checkout.problems).toContain('We cannot send shipping labels in France yet - choose to send the parcel with your own carrier, or contact us.');
+    expect(checkout.problems).toContain('Our prepaid label is not available in France yet. To send us your parcel, choose "My own carrier" - or contact us.');
     // An admin trying the configured route on the TEST key gets no label either.
     const tried = await Q.digitisationShippingOptions(null, { input: { ...basket, pickupAddress: { ...deAddress, country: 'FR', postalCode: '75001', city: 'Paris', phone: '+33 1 23 45 67 89' } } }, ctx('admin'));
     expect(tried.inbound).toEqual([]);
@@ -1020,7 +1020,7 @@ suite('Swiss pilot and drop-off shipping (database)', () => {
     await pay(apollon, started.number, SECRETS.apollon);
     await RM.setDigitisationRouteEnabled(null, { market: 'CH', direction: 'INBOUND', enabled: false }, ctx('admin'));
     const checkout = await Q.digitisationCheckout(null, { input: chInput() }, ctx('customer'));
-    expect(checkout.problems).toContain('We cannot send shipping labels in Switzerland yet - choose to send the parcel with your own carrier, or contact us.');
+    expect(checkout.problems).toContain('Our prepaid label is not available in Switzerland yet. To send us your parcel, choose "My own carrier" - or contact us.');
     // With their own carrier the customer can still order (user decision 2026-12-20).
     const own = await Q.digitisationCheckout(null, { input: { ...chInput(), inboundShipping: 'OWN' } }, ctx('customer'));
     expect(own.problems).toEqual([]);
@@ -1085,7 +1085,10 @@ suite('Swiss pilot and drop-off shipping (database)', () => {
     const input = { country: 'US', lines: [{ sku: 'VINYL_LP', quantity: 1 }], originals: 'DONATE', pickupAddress: usAddress, declaredValueCents: 10000, insured: false, acceptedPolicyIds: [policies.DIGITISATION_TERMS, policies.USAGE_STORAGE_POLICY] };
     expect((await quote({ ...input, declaredValueCents: 0 })).options.problems).toContain('Enter the value of your recordings: it goes on the customs declaration.');
     // The return is optional: while CH -> US is off, only donation or recycling.
-    expect((await quote({ ...input, originals: 'RETURN' })).options.problems).toContain('We cannot send return labels to United States yet - send us a prepaid label of your own carrier, choose donation or recycling, or contact us.');
+    // One message for the unavailable return, none about its customs on top.
+    const returnProblems = (await quote({ ...input, originals: 'RETURN' })).options.problems;
+    expect(returnProblems).toContain('Our prepaid return label is not available for United States yet. To get your originals back, choose "My own prepaid label" - or choose donation or recycling.');
+    expect(returnProblems.join(' ')).not.toContain('Returning originals to United States is not available');
 
     const { options, ids } = await quote(input);
     // Swiss-billed import service, quoted in CHF, charged in USD; the decoy and UPS Standard are ignored.

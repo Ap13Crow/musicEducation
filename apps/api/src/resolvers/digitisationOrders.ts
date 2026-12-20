@@ -200,8 +200,10 @@ async function prepareCheckout(prisma: Prisma, input: any, user: GraphQLContext[
   const country = DIGITISATION_COUNTRIES.find((entry) => entry.code === quote.country)?.name ?? quote.country;
   if (!lab) problems.push(`We cannot accept parcels from ${country} yet.`);
   else if (!lab.enabled) problems.push('We cannot accept parcels at the moment.');
-  else if (!ownInbound && !usable(inboundRoute)) problems.push(`We cannot send shipping labels in ${country} yet - choose to send the parcel with your own carrier, or contact us.`);
-  if (wantReturn && !ownReturn && !usable(returnRoute)) problems.push(`We cannot send return labels to ${country} yet - send us a prepaid label of your own carrier, choose donation or recycling, or contact us.`);
+  // One message per leg, naming the choices that do work (the checkout's
+  // labels: "My own carrier", "My own prepaid label").
+  else if (!ownInbound && !usable(inboundRoute)) problems.push(`Our prepaid label is not available in ${country} yet. To send us your parcel, choose "My own carrier" - or contact us.`);
+  if (wantReturn && !ownReturn && !usable(returnRoute)) problems.push(`Our prepaid return label is not available for ${country} yet. To get your originals back, choose "My own prepaid label" - or choose donation or recycling.`);
   if (returnRoute && inboundRoute && returnRoute.labCode !== inboundRoute.labCode) problems.push('Shipping is not configured correctly for your country - please contact us.');
 
   // Quotes: checked strictly when placing the order, shown when valid for
@@ -257,6 +259,9 @@ async function prepareCheckout(prisma: Prisma, input: any, user: GraphQLContext[
     const fx = await fxTable();
     for (const [leg, route, customsCase] of [['INBOUND', inboundRoute, inboundCase], ['RETURN', returnRoute, 'RETURN']] as const) {
       if (!route || !isCrossBorder(route, lab)) continue;
+      // A leg on our label that is not available is reported above, once,
+      // with the choices that work - no second message about its customs.
+      if (!usable(route)) continue;
       // With their own carrier the customer handles export, import and
       // their charges themselves (terms: duties paid by the sender).
       if ((leg === 'INBOUND' && ownInbound) || (leg === 'RETURN' && ownReturn)) continue;
