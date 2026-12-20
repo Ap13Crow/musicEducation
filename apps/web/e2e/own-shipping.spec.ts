@@ -11,6 +11,7 @@ import { signInAs } from './fixtures/auth';
 const NUMBER = 'MMC-D-2026-0077';
 const DRAFT = { country: 'CH', media: { CASSETTE: { quantity: 2, restoration: 0, remaster: 0, long: 0 } }, usbStick: false, cdCopies: 0, originals: 'RETURN' };
 
+let labelsOpen = true;
 function checkoutAnswer(input: any) {
   const ownIn = input.inboundShipping === 'OWN';
   const ownBack = input.returnShipping === 'OWN';
@@ -22,6 +23,13 @@ function checkoutAnswer(input: any) {
     available: true, problems: [], currency: 'CHF', itemCount: 2, serviceCents: 8200, totalCents: 8200 + extraLines.reduce((sum, line) => sum + line.totalCents, 0),
     shippingEstimated: false, adminTrial: false, customsDeclaration: false,
     inboundShipping: input.inboundShipping ?? 'LABEL', returnShipping: input.returnShipping ?? 'LABEL', ownCrossBorder: false,
+    labelInboundAvailable: labelsOpen, labelReturnAvailable: labelsOpen,
+    ...(labelsOpen ? {} : {
+      problems: [
+        ...(input.inboundShipping === 'LABEL' ? ['Our prepaid label is not available in Germany yet.'] : []),
+        ...(input.returnShipping === 'LABEL' ? ['Our prepaid return label is not available for Germany yet.'] : []),
+      ],
+    }),
     seller: { mode: 'LIVE' }, importCharges: [],
     lines: [{ sku: 'CASSETTE', label: 'Cassette', quantity: 2, totalCents: 8200 }], extraLines,
     lab: { code: 'CH', name: 'MyMusic.Coach (CH)', country: 'CH' },
@@ -194,4 +202,28 @@ test('a saved address in another country offers to send from there', async ({ pa
   await expect(page.getByTestId('saved-address-choice')).toContainText('Unter den Linden 1, 10117 Berlin, Germany');
   expect(await page.evaluate(() => JSON.parse(localStorage.getItem('mmc-digitise-draft') ?? '{}').country)).toBe('DE');
   await expect.poll(() => sent.filter((body) => body?.operationName === 'DigitisationCheckout').at(-1)?.variables?.input?.country).toBe('DE');
+});
+
+// Where our prepaid label is not open yet (2026-12-20: every country
+// showed two error messages), the checkout starts on the customer's own
+// carrier and label and shows our label as not available - no error.
+test('without our label the checkout starts on the own ways, without errors', async ({ page, context }) => {
+  labelsOpen = false;
+  try {
+    await signInAs(context, { roles: ['STUDENT'] });
+    const sent: any[] = [];
+    await mockCheckout(page, sent);
+    await page.addInitScript((draft) => localStorage.setItem('mmc-digitise-draft', JSON.stringify(draft)), DRAFT);
+    await page.goto('/library/digitise/checkout');
+    await expect(page.getByTestId('inbound-way-own')).toBeChecked();
+    await expect(page.getByTestId('return-way-own')).toBeChecked();
+    await expect(page.getByTestId('inbound-way-label')).toBeDisabled();
+    await expect(page.getByTestId('return-way-label')).toBeDisabled();
+    await expect(page.getByTestId('inbound-way-label-unavailable')).toHaveText('Not available in Switzerland yet.');
+    await expect(page.getByTestId('return-way-label-unavailable')).toHaveText('Not available for Switzerland yet.');
+    await expect(page.getByText(/is not available (in|for) Germany yet/)).toHaveCount(0);
+    await expect.poll(() => sent.filter((body) => body?.operationName === 'DigitisationCheckout').at(-1)?.variables?.input).toMatchObject({ inboundShipping: 'OWN', returnShipping: 'OWN' });
+  } finally {
+    labelsOpen = true;
+  }
 });

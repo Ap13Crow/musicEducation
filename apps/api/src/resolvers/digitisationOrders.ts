@@ -324,6 +324,11 @@ async function prepareCheckout(prisma: Prisma, input: any, user: GraphQLContext[
     // The customer ships across a border with their own carrier: they
     // declare the parcel and pay duties and taxes (DDP).
     ownCrossBorder: Boolean(lab && quote.country !== lab.country && (ownInbound || ownReturn)),
+    // Whether our prepaid label can be chosen for each leg: the checkout
+    // offers only what works and starts on the customer's own carrier where
+    // our label is not open yet (2026-12-20), instead of an error message.
+    labelInboundAvailable: Boolean(lab?.enabled && usable(inboundRoute)),
+    labelReturnAvailable: Boolean(lab?.enabled && usable(wantReturn ? returnRoute : await loadRoute(prisma, quote.country, 'RETURN'))),
     merchant,
     pilot,
     // false: nobody sells to this country right now (Swiss pilot off).
@@ -784,6 +789,8 @@ export const digitisationOrderResolvers = {
         inboundShipping: prepared.shippingChoice.inbound,
         returnShipping: prepared.shippingChoice.ret,
         ownCrossBorder: prepared.ownCrossBorder,
+        labelInboundAvailable: prepared.labelInboundAvailable,
+        labelReturnAvailable: prepared.labelReturnAvailable,
         lab: prepared.lab ? { code: prepared.lab.code, name: prepared.lab.name, country: prepared.lab.country } : null,
         policies: prepared.policies,
         // Estimated import charges per cross-border leg, with who pays them.
