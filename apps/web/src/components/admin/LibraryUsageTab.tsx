@@ -1,6 +1,7 @@
 'use client';
 
 import { RecordingStorageCard } from './RecordingStorageCard';
+import { StoragePlansCard } from './StoragePlansCard';
 import { RecordingReleaseRequests } from './RecordingReleaseRequests';
 import { useState } from 'react';
 import Link from 'next/link';
@@ -278,6 +279,7 @@ export function LibraryUsageTab() {
 
       <RecordingReleaseRequests />
       <RecordingStorageCard />
+      <StoragePlansCard />
 
       <div className="card overflow-hidden p-0">
         <div className="flex flex-col gap-2 border-b border-gray-100 p-4 sm:flex-row sm:items-center">

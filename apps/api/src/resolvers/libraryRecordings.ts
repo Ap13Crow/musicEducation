@@ -16,6 +16,27 @@ import { auditAdminChange } from '../lib/adminAudit.js';
 import { decideRecordingRelease, requestRecordingRelease, withdrawRecordingRelease } from '../lib/recordingRelease.js';
 import { deletedRecordings, restoreRecording, scheduleRecordingDeletion } from '../lib/recordingDeletion.js';
 import { readRightsSettings, releaseLimits } from '../lib/digitisationRights.js';
+import {
+  STORAGE_CURRENCIES,
+  STORAGE_ON_SALE_KEY,
+  STORAGE_PLANS_KEY,
+  StoragePlanError,
+  changeStoragePlan,
+  confirmStorageCheckout,
+  createStorageCheckout,
+  currentStorageSubscription,
+  isStorageCurrency,
+  localPriceCents,
+  setStorageCancellation,
+  storagePlanOffer,
+  storagePlanSettings,
+  storageSubscriptionActive,
+  validateStoragePlans,
+} from '../lib/storagePlans.js';
+import { graceDeadline } from '../lib/storageGrace.js';
+import { fxTable } from '../lib/fxRates.js';
+import { linkToken } from '../lib/signedLinks.js';
+import { getFrontendUrl } from './payments.js';
 
 // Recordings uploaded by teachers and admins (lib/libraryRecordings.ts), and
 // recordings presented on platform events. Same rule as for lessons
@@ -55,6 +76,74 @@ const releaseRequestResolvers = {
   },
   composers: (request: { composers: unknown }) => (Array.isArray(request.composers) ? request.composers : []),
 };
+
+function badInput(message: string): never {
+  throw new GraphQLError(message, { extensions: { code: 'BAD_USER_INPUT' } });
+}
+
+async function storageCall<T>(call: () => Promise<T>): Promise<T> {
+  try {
+    return await call();
+  } catch (error) {
+    if (error instanceof StoragePlanError) badInput(error.message);
+    throw error;
+  }
+}
+
+function storageCallSync<T>(call: () => T): T {
+  try {
+    return call();
+  } catch (error) {
+    if (error instanceof StoragePlanError) badInput(error.message);
+    throw error;
+  }
+}
+
+// My recordings: the space, the plan, a grace period under way, the ZIP.
+async function presentStorage(prisma: GraphQLContext['prisma'], user: { id: string; role: string }) {
+  const [account, row, largest] = await Promise.all([
+    storageAccount(prisma, user),
+    currentStorageSubscription(prisma, user.id),
+    largestPrivateRecordings(prisma, user.id),
+  ]);
+  const fresh: any = row ? await (prisma as any).storageSubscription.findUnique({ where: { userId: user.id } }) : null;
+  const overBytes = account.limitBytes === null ? 0 : account.usedBytes - account.limitBytes;
+  return {
+    usedBytes: account.usedBytes,
+    limitBytes: account.limitBytes,
+    freeBytes: account.freeBytes,
+    bonusBytes: account.bonusBytes,
+    planBytes: account.planBytes,
+    largest,
+    plan: row
+      ? {
+          plan: row.plan,
+          gigabytes: Number(row.bytes) / GB,
+          currency: row.currency,
+          amountCents: row.amountCents,
+          status: row.status,
+          active: storageSubscriptionActive(row),
+          currentPeriodEnd: row.currentPeriodEnd.toISOString(),
+          cancelAtPeriodEnd: row.cancelAtPeriodEnd,
+        }
+      : null,
+    grace: fresh?.overQuotaSince && overBytes > 0
+      ? { overQuotaSince: fresh.overQuotaSince.toISOString(), deleteOn: graceDeadline(fresh.overQuotaSince).toISOString(), overBytes }
+      : null,
+    zipUrl: account.counted.size > 0 ? `/api/library/recordings/${encodeURIComponent(user.id)}/private.zip?t=${linkToken('recordings-zip', user.id)}` : null,
+  };
+}
+
+async function presentAdminPlans(prisma: GraphQLContext['prisma']) {
+  const [{ plans, onSale }, table] = await Promise.all([storagePlanSettings(prisma), fxTable()]);
+  return {
+    onSale,
+    plans: plans.map((plan) => ({
+      ...plan,
+      prices: STORAGE_CURRENCIES.map((currency) => ({ currency, amountCents: localPriceCents(plan.priceChf, currency, table) })),
+    })),
+  };
+}
 
 export const libraryRecordingResolvers = {
   LibraryItem: {
@@ -151,14 +240,16 @@ export const libraryRecordingResolvers = {
     // The caller's recording space: used by private and pending uploads.
     async myRecordingStorage(_: unknown, __: unknown, { prisma, user }: GraphQLContext) {
       requireRole(user, 'TEACHER', 'ADMIN');
-      const account = await storageAccount(prisma, user!);
-      return {
-        usedBytes: account.usedBytes,
-        limitBytes: account.limitBytes,
-        freeBytes: account.freeBytes,
-        bonusBytes: account.bonusBytes,
-        largest: await largestPrivateRecordings(prisma, user!.id),
-      };
+      return presentStorage(prisma, user!);
+    },
+    async storagePlanOffer(_: unknown, { currency }: { currency: string }, { prisma }: GraphQLContext) {
+      const wanted = String(currency).toUpperCase();
+      if (!isStorageCurrency(wanted)) badInput(`Currency must be one of ${STORAGE_CURRENCIES.join(', ')}.`);
+      return storagePlanOffer(prisma, wanted as any);
+    },
+    async adminStoragePlans(_: unknown, __: unknown, { prisma, user }: GraphQLContext) {
+      requireRole(user, 'ADMIN');
+      return presentAdminPlans(prisma);
     },
     async adminRecordingStorage(_: unknown, __: unknown, { prisma, user }: GraphQLContext) {
       requireRole(user, 'ADMIN');
@@ -167,6 +258,40 @@ export const libraryRecordingResolvers = {
   },
 
   Mutation: {
+    async startStoragePlanCheckout(_: unknown, { planId, currency }: { planId: string; currency: string }, { prisma, user }: GraphQLContext) {
+      requireRole(user, 'TEACHER');
+      const wanted = String(currency).toUpperCase();
+      if (!isStorageCurrency(wanted)) badInput(`Currency must be one of ${STORAGE_CURRENCIES.join(', ')}.`);
+      const account = await prisma.user.findUnique({ where: { id: user!.id }, select: { email: true } });
+      return storageCall(() => createStorageCheckout(prisma, { id: user!.id, role: user!.role, email: account?.email }, String(planId), wanted as any, getFrontendUrl()));
+    },
+    async confirmStoragePlanCheckout(_: unknown, { sessionId }: { sessionId: string }, { prisma, user }: GraphQLContext) {
+      requireRole(user, 'TEACHER');
+      await storageCall(() => confirmStorageCheckout(prisma, user!.id, String(sessionId)));
+      return presentStorage(prisma, user!);
+    },
+    async changeStoragePlan(_: unknown, { planId }: { planId: string }, { prisma, user }: GraphQLContext) {
+      requireRole(user, 'TEACHER');
+      const account = await storageAccount(prisma, user!);
+      await storageCall(() => changeStoragePlan(prisma, user!.id, String(planId), account.usedBytes, account.freeBytes + account.bonusBytes));
+      return presentStorage(prisma, user!);
+    },
+    async setStoragePlanAutoRenew(_: unknown, { autoRenew }: { autoRenew: boolean }, { prisma, user }: GraphQLContext) {
+      requireRole(user, 'TEACHER');
+      await storageCall(() => setStorageCancellation(prisma, user!.id, !autoRenew));
+      return presentStorage(prisma, user!);
+    },
+    async updateStoragePlans(_: unknown, { plans, onSale }: { plans: unknown; onSale: boolean }, { prisma, user }: GraphQLContext) {
+      requireRole(user, 'ADMIN');
+      const validated = storageCallSync(() => validateStoragePlans(plans));
+      const before = await storagePlanSettings(prisma);
+      await prisma.$transaction([
+        prisma.adminSetting.upsert({ where: { key: STORAGE_PLANS_KEY }, create: { key: STORAGE_PLANS_KEY, value: JSON.stringify(validated) }, update: { value: JSON.stringify(validated) } }),
+        prisma.adminSetting.upsert({ where: { key: STORAGE_ON_SALE_KEY }, create: { key: STORAGE_ON_SALE_KEY, value: String(Boolean(onSale)) }, update: { value: String(Boolean(onSale)) } }),
+      ]);
+      await auditAdminChange(prisma as any, user!.id, { area: 'recordings', action: 'set-storage-plans', target: STORAGE_PLANS_KEY, before, after: { plans: validated, onSale: Boolean(onSale) } });
+      return presentAdminPlans(prisma);
+    },
     // Extra space for one teacher, in GB (0 removes it), with a note.
     async setRecordingStorageBonus(_: unknown, { userId, gigabytes, note }: { userId: string; gigabytes: number; note?: string | null }, { prisma, user }: GraphQLContext) {
       requireRole(user, 'ADMIN');

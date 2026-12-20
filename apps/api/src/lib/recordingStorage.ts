@@ -3,6 +3,7 @@ import { DeleteObjectCommand } from '@aws-sdk/client-s3';
 import type { PrismaClient } from '@my-music-coach/database';
 import { libraryObjectStore, objectKey, type ObjectStore } from './libraryMediaStore.js';
 import { logger } from '../utils/logger.js';
+import { activePlanBytes, storageSubscriptionActive } from './storagePlans.js';
 
 // Storage space for teachers' own recordings (docs/plans/teacher-recordings.md).
 //
@@ -15,7 +16,7 @@ import { logger } from '../utils/logger.js';
 //
 // Limit: admins have none. Teachers get the free space (AdminSetting
 // recordings.storage.teacherFreeGb, 5 GB) plus an admin's bonus
-// (UserStorageBonus) - paid plans add to it in slice 3. Units are decimal
+// (UserStorageBonus) plus an active paid plan (lib/storagePlans.ts). Units are decimal
 // (1 GB = 10^9 bytes), as storage is sold.
 
 export const GB = 1_000_000_000;
@@ -43,6 +44,8 @@ export interface StorageAccount {
   limitBytes: number | null;
   freeBytes: number;
   bonusBytes: number;
+  // The extra space of an active storage plan.
+  planBytes: number;
 }
 
 // The distinct files counted for this person, with their sizes.
@@ -59,15 +62,16 @@ async function countedFiles(prisma: PrismaClient, userId: string): Promise<Map<s
 export async function storageAccount(prisma: PrismaClient, user: User): Promise<StorageAccount & { counted: Map<string, number> }> {
   const counted = await countedFiles(prisma, user.id);
   const usedBytes = [...counted.values()].reduce((sum, size) => sum + size, 0);
-  if (user.role === 'ADMIN') return { usedBytes, limitBytes: null, freeBytes: 0, bonusBytes: 0, counted };
-  if (user.role !== 'TEACHER') return { usedBytes, limitBytes: 0, freeBytes: 0, bonusBytes: 0, counted };
-  const [setting, bonus] = await Promise.all([
+  if (user.role === 'ADMIN') return { usedBytes, limitBytes: null, freeBytes: 0, bonusBytes: 0, planBytes: 0, counted };
+  if (user.role !== 'TEACHER') return { usedBytes, limitBytes: 0, freeBytes: 0, bonusBytes: 0, planBytes: 0, counted };
+  const [setting, bonus, planBytes] = await Promise.all([
     prisma.adminSetting.findUnique({ where: { key: TEACHER_FREE_GB_KEY } }),
     (prisma as any).userStorageBonus.findUnique({ where: { userId: user.id } }),
+    activePlanBytes(prisma, user.id),
   ]);
   const freeBytes = Math.round(parseFreeGb(setting?.value) * GB);
   const bonusBytes = bonus ? Number(bonus.bytes) : 0;
-  return { usedBytes, limitBytes: freeBytes + bonusBytes, freeBytes, bonusBytes, counted };
+  return { usedBytes, limitBytes: freeBytes + bonusBytes + planBytes, freeBytes, bonusBytes, planBytes, counted };
 }
 
 function noSpace(message: string): never {
@@ -195,7 +199,9 @@ export async function storageOverview(prisma: PrismaClient) {
     FROM files f JOIN "LibraryMediaObject" o ON o."sha256" = f."sha256"
     GROUP BY f."userId"`;
   const bonuses: Array<{ userId: string; bytes: bigint; note: string | null }> = await (prisma as any).userStorageBonus.findMany();
-  const ids = [...new Set([...usage.map((row) => row.userId), ...bonuses.map((row) => row.userId)])];
+  const plans: Array<{ userId: string; plan: string; bytes: bigint; status: string; currentPeriodEnd: Date; overQuotaSince: Date | null }> =
+    await (prisma as any).storageSubscription.findMany();
+  const ids = [...new Set([...usage.map((row) => row.userId), ...bonuses.map((row) => row.userId), ...plans.map((row) => row.userId)])];
   if (ids.length === 0) return [];
   const [users, setting] = await Promise.all([
     prisma.user.findMany({ where: { id: { in: ids } }, select: { id: true, email: true, role: true, profile: { select: { displayName: true } } } }),
@@ -207,6 +213,9 @@ export async function storageOverview(prisma: PrismaClient) {
       const used = usage.find((row) => row.userId === user.id);
       const bonus = bonuses.find((row) => row.userId === user.id);
       const bonusBytes = bonus ? Number(bonus.bytes) : 0;
+      const plan = plans.find((row) => row.userId === user.id);
+      const planActive = Boolean(plan && storageSubscriptionActive(plan));
+      const planBytes = planActive ? Number(plan!.bytes) : 0;
       return {
         userId: user.id,
         displayName: user.profile?.displayName || user.email,
@@ -216,7 +225,11 @@ export async function storageOverview(prisma: PrismaClient) {
         privateRecordings: used ? Number(used.recordings) : 0,
         bonusBytes,
         bonusNote: bonus?.note ?? null,
-        limitBytes: user.role === 'ADMIN' ? null : user.role === 'TEACHER' ? freeBytes + bonusBytes : 0,
+        limitBytes: user.role === 'ADMIN' ? null : user.role === 'TEACHER' ? freeBytes + bonusBytes + planBytes : 0,
+        plan: plan ? plan.plan : null,
+        planActive,
+        planBytes,
+        overQuotaSince: plan?.overQuotaSince ?? null,
       };
     })
     .sort((a, b) => b.usedBytes - a.usedBytes);

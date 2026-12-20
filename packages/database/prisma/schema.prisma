@@ -193,6 +193,7 @@ model User {
   blogCommentReports BlogCommentReport[]
   blogCommentBan     BlogCommentBan?
   storageBonus       UserStorageBonus?
+  storageSubscription StorageSubscription?
   bookingCarts       BookingCart[]
   assessments        Assessment[]
   feedPosts          FeedPost[]
@@ -2566,4 +2567,29 @@ model UserStorageBonus {
   setById   String
   updatedAt DateTime @default(now()) @updatedAt
   user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+// A paid storage plan (docs/plans/teacher-recordings.md step 3): extra
+// bytes on top of the free space, priced in the person's currency when the
+// plan starts. overQuotaSince..graceDeletedAt: the 10-day grace period
+// after a plan ends while the person is above their space (migration 073).
+model StorageSubscription {
+  id                   String    @id @default(cuid())
+  userId               String    @unique
+  plan                 String
+  bytes                BigInt
+  currency             String
+  amountCents          Int
+  status               String
+  stripeSubscriptionId String    @unique
+  stripeCustomerId     String?
+  currentPeriodEnd     DateTime
+  cancelAtPeriodEnd    Boolean   @default(false)
+  checkedAt            DateTime  @default(now())
+  overQuotaSince       DateTime?
+  graceReminders       Int       @default(0)
+  graceDeletedAt       DateTime?
+  createdAt            DateTime  @default(now())
+  updatedAt            DateTime  @updatedAt
+  user                 User      @relation(fields: [userId], references: [id], onDelete: Cascade)
 }

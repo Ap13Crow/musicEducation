@@ -95,6 +95,8 @@ This builds digitisation slice 6 once, for both digitised items and teacher uplo
   - **Billing:** Stripe charges in that currency. The amount is fixed when the subscription starts and changes only when the plan changes. Admins see the converted prices before they go on sale.
 - **Taxes:** prices include VAT if any applies, as for Plus; this needs the same tax advice as Plus.
 
+- **Built (step 3):** `lib/storagePlans.ts` (plans and CHF prices from AdminSettings `recordings.storage.plans` / `recordings.storage.plansOnSale`, ECB conversion rounded to a whole unit, Stripe Checkout subscription, prorated plan changes in the plan's currency, cancel/resume, sync like Plus), `lib/storageGrace.ts` (hourly in the API: e-mails on day 0/5/9, deletion on day 10 - recordings already deleted first, then newest first, lesson-referenced and pending ones last), `lib/recordingsZip.ts` (signed "Download all as .zip"), migration 073 (`StorageSubscription`). Web: `components/library/StoragePlans.tsx` on My recordings (teachers), grace banner and ZIP link in `RecordingSpace`, Admin → Library use → Storage plans (`StoragePlansCard`). Plans stay off sale until an admin switches them on (after step 5).
+
 ### 5. Using private recordings
 - The owner can play and download them, and see their details.
 - Private recordings can be attached to the teacher's **own lessons and courses**, where enrolled students play them through signed links (decision 5). They don't appear in the Library, in search or to other teachers.

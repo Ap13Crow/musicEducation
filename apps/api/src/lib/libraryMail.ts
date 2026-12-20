@@ -82,3 +82,40 @@ export async function queueDeletionMail(
     html: layout(input.user, lines, null, { url: myRecordingsUrl(input.role), label: 'Restore it' }),
   });
 }
+
+// A storage plan ended while the teacher stores more than the space left
+// (lib/storageGrace.ts): reminder n of 3 (day 0, 5, 9).
+export async function queueStorageGraceMail(
+  tx: Tx,
+  input: { user: MailUser; role?: string | null; overBytes: string; limit: string; deleteOn: Date; reminder: number; of: number },
+): Promise<void> {
+  const date = formatMailDate(input.deleteOn);
+  const lines = [
+    `Your storage plan has ended. Your private recordings now use ${input.overBytes} more than your ${input.limit} of space, so you can't upload new recordings for now.`,
+    `On ${date} we will delete private recordings, newest first, until they fit into ${input.limit}.`,
+    'Before then you can download all your private recordings as a .zip file, delete or publish some, or choose a storage plan again.',
+  ];
+  await enqueueMail(tx, {
+    kind: 'LIBRARY',
+    recipients: recipientAddresses(input.user?.email, input.user?.profile?.notificationEmail),
+    subject: input.reminder >= input.of ? `Last reminder: private recordings will be deleted on ${date}` : `Your recording space: action needed by ${date}`,
+    html: layout(input.user, lines, null, { url: myRecordingsUrl(input.role), label: 'Go to my recordings' }),
+  });
+}
+
+// Day 10 of the grace period: what was deleted.
+export async function queueStorageDeletedMail(tx: Tx, input: { user: MailUser; role?: string | null; titles: string[]; limit: string }): Promise<void> {
+  const shown = input.titles.slice(0, 40);
+  const quote = shown.join('\n') + (input.titles.length > shown.length ? `\n… and ${input.titles.length - shown.length} more` : '');
+  await enqueueMail(tx, {
+    kind: 'LIBRARY',
+    recipients: recipientAddresses(input.user?.email, input.user?.profile?.notificationEmail),
+    subject: `${input.titles.length} private recording${input.titles.length === 1 ? '' : 's'} deleted`,
+    html: layout(
+      input.user,
+      [`The grace period after your storage plan ended is over. To bring your private recordings back to ${input.limit}, we deleted:`],
+      quote,
+      { url: myRecordingsUrl(input.role), label: 'Go to my recordings' },
+    ),
+  });
+}

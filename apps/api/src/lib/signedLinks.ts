@@ -3,13 +3,15 @@ import { createHmac, timingSafeEqual } from 'crypto';
 // Short-lived signed links for files that a browser fetches without a
 // bearer token (<a href>, downloads): the ZIP of an order's recordings. The
 // GraphQL field that hands one out has already checked the viewer; the
-// route only checks the signature. Same scheme as
+// route only checks the signature. Also the ZIP of a person's private
+// recordings (lib/recordingsZip.ts). Same scheme as
 // lib/libraryVisibility.ts mediaToken: "?t=<expires>.<signature>".
 
-export type LinkScope = 'order-zip';
+export type LinkScope = 'order-zip' | 'recordings-zip';
 
 const TTL_SECONDS: Record<LinkScope, number> = {
   'order-zip': 6 * 60 * 60,
+  'recordings-zip': 6 * 60 * 60,
 };
 
 function signature(scope: LinkScope, id: string, expires: number): string {

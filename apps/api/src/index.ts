@@ -27,6 +27,8 @@ import { handleDigitisationMerchantWebhook } from './resolvers/digitisationOrder
 import { apollonSharesAccount, merchantSecretKey, merchantWebhookSecret } from './lib/digitisationMerchants.js';
 import { verifyLinkToken } from './lib/signedLinks.js';
 import { orderZipEntries, streamOrderZip } from './lib/digitisationZip.js';
+import { privateRecordingZipEntries } from './lib/recordingsZip.js';
+import { scheduleStorageGrace } from './lib/storageGrace.js';
 import { scheduleDropOffLabels } from './lib/digitisationDropOff.js';
 import { libraryFolderShareUrl, libraryQrCode, libraryShareUrl } from './lib/libraryLinks.js';
 import { libraryMediaStoreConfigured, putStoredUpload, sendLibraryObject, sendStoredUpload } from './lib/libraryMediaStore.js';
@@ -482,6 +484,24 @@ async function main() {
     }
   });
 
+  // A person's private recordings as one ZIP (My recordings, "Download all
+  // as .zip"). Signed link only: myRecordingStorage gives it to the owner.
+  app.get('/library/recordings/:userId/private.zip', async (req, res) => {
+    try {
+      const entries = await privateRecordingZipEntries(prisma, req.params.userId, req.query.t);
+      if (!entries) return res.status(404).send('Not found');
+      res.setHeader('content-type', 'application/zip');
+      res.setHeader('cache-control', 'private, no-store');
+      res.setHeader('content-disposition', 'attachment; filename="my-recordings.zip"');
+      await streamOrderZip(res, entries);
+      res.end();
+    } catch (error) {
+      logger.error({ error }, 'Private recordings ZIP failed');
+      if (!res.headersSent) res.status(500).send('ZIP unavailable');
+      else res.destroy();
+    }
+  });
+
   app.get('/library/items/:id/thumbnail', async (req, res) => {
     try {
       const thumbnail = await prisma.libraryItemThumbnail.findUnique({
@@ -776,6 +796,8 @@ async function main() {
   scheduleMembershipSettlement(prisma);
   scheduleSupportAutomation(prisma);
   scheduleRecordingPurge(prisma);
+  // Storage plans that ended above the free space (lib/storageGrace.ts).
+  scheduleStorageGrace(prisma);
   scheduleShippingBookings(prisma);
   // Prepaid drop-off labels of paid orders (lib/digitisationDropOff.ts).
   scheduleDropOffLabels(prisma);
