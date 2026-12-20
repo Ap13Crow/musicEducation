@@ -1,7 +1,7 @@
 'use client';
 
-import { useState } from 'react';
-import { gql, useQuery, useMutation } from '@apollo/client';
+import { useEffect, useState } from 'react';
+import { gql, useApolloClient, useQuery, useMutation } from '@apollo/client';
 import { useSession } from 'next-auth/react';
 import Link from 'next/link';
 import { Calendar, CalendarX, Search, SlidersHorizontal, Sparkles, X } from 'lucide-react';
@@ -24,6 +24,7 @@ const GET_EVENTS = gql`
         instruments musicStyles skillLevels
         ${EVENT_RECORDING_FIELDS}
       }
+      pageInfo { totalCount }
       ${SEARCH_INFO_FIELDS}
     }
     externalEvents(filter: $extFilter, page: 1, limit: 12) {
@@ -32,7 +33,23 @@ const GET_EVENTS = gql`
         minPrice maxPrice currency classifications attribution
         instruments musicStyles skillLevels recommendationScore attendanceXp
       }
+      pageInfo { hasNextPage totalCount }
       ${SEARCH_INFO_FIELDS}
+    }
+  }
+`;
+
+// Further pages of the external list ("Load more"), appended below.
+const EXTERNAL_PAGE_SIZE = 12;
+const GET_MORE_EXTERNAL = gql`
+  query GetMoreExternalEvents($extFilter: ExternalEventFilterInput, $page: Int!) {
+    externalEvents(filter: $extFilter, page: $page, limit: ${EXTERNAL_PAGE_SIZE}) {
+      nodes {
+        id provider title url imageUrl startsAt venueName city country
+        minPrice maxPrice currency classifications attribution
+        instruments musicStyles skillLevels recommendationScore attendanceXp
+      }
+      pageInfo { hasNextPage totalCount }
     }
   }
 `;
@@ -199,6 +216,31 @@ export default function EventsPage() {
     variables: { filter: sharedFilter, extFilter: sharedFilter },
     skip: !liveApiEnabled,
   });
+  // "Load more": later pages of the external list, kept apart from the first
+  // page and reset whenever the filters change.
+  const client = useApolloClient();
+  const filterKey = JSON.stringify(sharedFilter);
+  const [more, setMore] = useState<{ key: string; nodes: any[]; page: number; hasNextPage: boolean | null }>({ key: filterKey, nodes: [], page: 1, hasNextPage: null });
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [moreError, setMoreError] = useState('');
+  useEffect(() => {
+    setMore({ key: filterKey, nodes: [], page: 1, hasNextPage: null });
+    setMoreError('');
+  }, [filterKey]);
+  async function loadMore() {
+    setLoadingMore(true);
+    setMoreError('');
+    try {
+      const page = more.page + 1;
+      const result = await client.query({ query: GET_MORE_EXTERNAL, variables: { extFilter: sharedFilter, page } });
+      const next = result.data.externalEvents;
+      setMore((current) => (current.key !== filterKey ? current : { key: filterKey, nodes: [...current.nodes, ...next.nodes], page, hasNextPage: next.pageInfo.hasNextPage }));
+    } catch {
+      setMoreError('More events could not be loaded - please try again.');
+    } finally {
+      setLoadingMore(false);
+    }
+  }
   const { data: recommendedData } = useQuery(GET_RECOMMENDED, { skip: !liveApiEnabled || !session });
   const [recordExternalEventView] = useMutation(RECORD_EXTERNAL_EVENT_VIEW);
   // Signed-out visitors can still browse and click through to external
@@ -219,7 +261,12 @@ export default function EventsPage() {
   // "Buy Ticket" button.
   const usingFallback = !liveApiEnabled || Boolean(error);
   const events: any[] = usingFallback ? fallbackEvents : data?.events?.nodes ?? [];
-  const externalEvents: any[] = data?.externalEvents?.nodes ?? [];
+  const firstExternal: any[] = data?.externalEvents?.nodes ?? [];
+  const extraExternal = more.key === filterKey ? more.nodes : [];
+  const externalEvents: any[] = [...firstExternal, ...extraExternal.filter((node) => !firstExternal.some((first) => first.id === node.id))];
+  const hasMoreExternal = more.key === filterKey && more.hasNextPage !== null ? more.hasNextPage : Boolean(data?.externalEvents?.pageInfo?.hasNextPage);
+  // Bookable events found, both lists (the API counts upcoming ones only).
+  const totalFound = usingFallback ? null : (data?.events?.pageInfo?.totalCount ?? 0) + (data?.externalEvents?.pageInfo?.totalCount ?? 0);
   const recommended: any[] = recommendedData?.recommendedExternalEvents ?? [];
   // Both lists searched the same text: "only similar words" when neither
   // has an exact match, and one "did you mean" for the page.
@@ -368,6 +415,16 @@ export default function EventsPage() {
             yet): the external section becomes the primary "Upcoming
             Events" list instead of the page looking empty/broken behind a
             "check back soon" wall. */}
+        {!loading && totalFound !== null && (
+          <p className="mb-6 text-sm text-gray-600" role="status" data-testid="events-found">
+            {totalFound === 0
+              ? (hasActiveFilters ? 'No events found' : 'No upcoming events')
+              : `${totalFound.toLocaleString('en')} ${totalFound === 1 ? 'event' : 'events'} ${hasActiveFilters ? 'found' : 'coming up'}`}
+            {search && totalFound > 0 ? ` for “${search}”` : ''}
+            {totalFound > events.length + externalEvents.length ? ` · showing ${(events.length + externalEvents.length).toLocaleString('en')}` : ''}
+          </p>
+        )}
+
         {(loading || events.length > 0 || externalEvents.length === 0) && (
           <>
             <h2 className="mb-4 text-2xl font-bold">Upcoming Events</h2>
@@ -431,6 +488,14 @@ export default function EventsPage() {
             <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
               {externalEvents.map((ext) => <ExternalEventCard key={ext.id} ext={ext} onView={handleExternalEventView} />)}
             </div>
+            {hasMoreExternal && (
+              <div className="mt-8 flex flex-col items-center gap-2">
+                <button type="button" onClick={loadMore} disabled={loadingMore} className="btn-secondary" data-testid="events-load-more">
+                  {loadingMore ? 'Loading…' : 'Load more events'}
+                </button>
+                {moreError && <p className="text-sm text-red-700" role="alert">{moreError}</p>}
+              </div>
+            )}
           </div>
         )}
 

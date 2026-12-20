@@ -32,8 +32,10 @@ export const discoveryResolvers = {
       if (search) where.id = { in: search.ids };
 
       where.startsAt = {};
-      if (filter?.minDate) where.startsAt.gte = new Date(filter.minDate);
-      else where.startsAt.gte = new Date(); // never surface events already in the past
+      // Never events already in the past, even with a "from" date before today.
+      const now = new Date();
+      const from = filter?.minDate ? new Date(filter.minDate) : null;
+      where.startsAt.gte = from && !Number.isNaN(from.getTime()) && from > now ? from : now;
       if (filter?.maxDate) where.startsAt.lte = new Date(filter.maxDate);
 
       const skip = (safePage - 1) * safeLimit;
