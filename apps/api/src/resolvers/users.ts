@@ -10,6 +10,7 @@ import {
 import { getBookableSlots, validateBookableRange } from '../lib/bookableSlots.js';
 import { siteSearch, searchInfo, TEACHER_SEARCH } from '../lib/siteSearch.js';
 import { keycloakHasSecondFactor } from '../lib/keycloakAdmin.js';
+import { PostalAddressError, validateSavedAddress } from '../lib/postalAddress.js';
 import type { GraphQLContext } from '../types.js';
 import { CONTACT_VISIBLE_TO, canSeeContact } from '../lib/contactVisibility.js';
 
@@ -90,6 +91,12 @@ export const userResolvers = {
 
     // Whether the signed-in user has a passkey or authenticator app in
     // Keycloak (the admin banner asks for one only when not). null: unknown.
+    async myPostalAddress(_: unknown, __: unknown, { prisma, user }: GraphQLContext) {
+      if (!user) return null;
+      const row = await (prisma as any).userPostalAddress.findUnique({ where: { userId: user.id } });
+      return row ? { ...row, updatedAt: row.updatedAt.toISOString() } : null;
+    },
+
     async mySecondFactor(_: unknown, __: unknown, { prisma, user }: GraphQLContext) {
       if (!user) return null;
       const identity = await prisma.userExternalIdentity.findFirst({ where: { userId: user.id, provider: 'keycloak' }, select: { externalId: true } });
@@ -266,6 +273,24 @@ export const userResolvers = {
   },
 
   Mutation: {
+    // The account's own postal address (private). null deletes it.
+    async saveMyPostalAddress(_: unknown, { input }: any, { prisma, user }: GraphQLContext) {
+      requireAuth(user);
+      if (!input) {
+        await (prisma as any).userPostalAddress.deleteMany({ where: { userId: user.id } });
+        return null;
+      }
+      let address;
+      try {
+        address = validateSavedAddress(input);
+      } catch (error) {
+        if (error instanceof PostalAddressError) throw new GraphQLError(error.message, { extensions: { code: 'BAD_USER_INPUT' } });
+        throw error;
+      }
+      const row = await (prisma as any).userPostalAddress.upsert({ where: { userId: user.id }, create: { userId: user.id, ...address }, update: address });
+      return { ...row, updatedAt: row.updatedAt.toISOString() };
+    },
+
     async updateProfile(_: unknown, { input }: any, { prisma, user }: GraphQLContext) {
       requireAuth(user);
       const { displayName, bio, city, country, timezone, language, instruments, musicStyles, notificationEmail, weeklyDigestEmailEnabled, blogCommentEmailEnabled } = input;

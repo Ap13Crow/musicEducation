@@ -193,6 +193,7 @@ model User {
   blogCommentReports BlogCommentReport[]
   blogCommentBan     BlogCommentBan?
   storageBonus       UserStorageBonus?
+  postalAddress      UserPostalAddress?
   storageSubscription StorageSubscription?
   bookingCarts       BookingCart[]
   assessments        Assessment[]
@@ -2568,6 +2569,24 @@ model BlogCommentBan {
   createdById String
   createdAt   DateTime @default(now())
   user        User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+// The account's own postal address (migration 076), private; fills in
+// orders. First and last name separately.
+model UserPostalAddress {
+  userId     String   @id
+  firstName  String
+  lastName   String
+  company    String?
+  street1    String
+  street2    String?
+  postalCode String
+  city       String
+  region     String?
+  country    String
+  phone      String?
+  updatedAt  DateTime @default(now()) @updatedAt
+  user       User     @relation(fields: [userId], references: [id], onDelete: Cascade)
 }
 
 // Extra recording space an admin gives one person (migration 071,

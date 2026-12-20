@@ -29,13 +29,15 @@ function checkoutAnswer(input: any) {
   };
 }
 
-async function mockCheckout(page: Page, sent: any[]) {
+async function mockCheckout(page: Page, sent: any[], saved: any = null) {
   await page.route('**/graphql', async (route) => {
     const body = route.request().postDataJSON();
     sent.push(body);
     const op = body?.operationName;
     const data: Record<string, unknown> =
-      op === 'DigitisationCheckout' ? { digitisationCheckout: checkoutAnswer(body.variables.input) }
+      op === 'MyPostalAddress' ? { myPostalAddress: saved }
+        : op === 'SaveMyPostalAddress' ? { saveMyPostalAddress: { __typename: 'PostalAddress', updatedAt: '2026-12-20T00:00:00Z', company: null, street2: null, region: null, phone: null, ...body.variables.input } }
+        : op === 'DigitisationCheckout' ? { digitisationCheckout: checkoutAnswer(body.variables.input) }
         : op === 'DigitisationShippingOptions' ? {
           digitisationShippingOptions: {
             mode: 'LIVE', problems: [],
@@ -150,4 +152,46 @@ test('an own-carrier order shows where to send the parcel and takes the optional
   await card.getByRole('button', { name: 'I have sent my parcel' }).click();
   await expect.poll(() => sent.find((body) => body?.operationName === 'ReportDigitisationShipment')?.variables).toEqual({ number: NUMBER, carrier: 'DPD', trackingNumber: '0123' });
   await expect(page.getByTestId('order-status')).toHaveText('On the way');
+});
+
+// User decision 2026-12-20: the saved profile address fills in the order -
+// confirmed as the shipping address, or another one is entered - and the
+// order's country follows it.
+const SAVED = { __typename: 'PostalAddress', firstName: 'Heidi', lastName: 'Muster', company: null, street1: 'Bahnhofstrasse 1', street2: null, postalCode: '8001', city: 'Zürich', region: null, country: 'CH', phone: '+41 44 123 45 67', updatedAt: '2026-12-20T00:00:00Z' };
+
+test('checkout sends from the saved address after the customer confirms it', async ({ page, context }) => {
+  await signInAs(context, { roles: ['STUDENT'] });
+  const sent: any[] = [];
+  await mockCheckout(page, sent, SAVED);
+  await page.addInitScript((draft) => localStorage.setItem('mmc-digitise-draft', JSON.stringify(draft)), DRAFT);
+  await page.goto('/library/digitise/checkout');
+  const choice = page.getByTestId('saved-address-choice');
+  await expect(choice).toContainText('Heidi Muster, Bahnhofstrasse 1, 8001 Zürich, Switzerland');
+  await expect(page.getByTestId('address-saved')).toBeChecked();
+  await expect(page.locator('#sender-street1')).toHaveCount(0);
+  await page.getByTestId('inbound-way-own').check();
+  await page.getByTestId('return-way-own').check();
+  await page.getByRole('checkbox', { name: /Digitisation terms/ }).check();
+  await page.getByTestId('checkout-pay').click();
+  await expect.poll(() => sent.find((body) => body?.operationName === 'CreateDigitisationOrder')?.variables?.input?.pickupAddress).toMatchObject({ name: 'Heidi Muster', street1: 'Bahnhofstrasse 1', postalCode: '8001', city: 'Zürich', country: 'CH', phone: '+41 44 123 45 67' });
+  expect(sent.some((body) => body?.operationName === 'SaveMyPostalAddress')).toBe(false);
+
+  // A different address: an empty form, saved to the profile when asked.
+  await page.goto('/library/digitise/checkout');
+  await page.getByTestId('address-other').check();
+  await expect(page.locator('#sender-street1')).toHaveValue('');
+});
+
+test('a saved address in another country offers to send from there', async ({ page, context }) => {
+  await signInAs(context, { roles: ['STUDENT'] });
+  const sent: any[] = [];
+  await mockCheckout(page, sent, { ...SAVED, street1: 'Unter den Linden 1', postalCode: '10117', city: 'Berlin', country: 'DE' });
+  await page.addInitScript((draft) => localStorage.setItem('mmc-digitise-draft', JSON.stringify(draft)), DRAFT);
+  await page.goto('/library/digitise/checkout');
+  const notice = page.getByTestId('saved-address-country');
+  await expect(notice).toContainText('Your saved address is in Germany, but this order is for Switzerland.');
+  await notice.getByRole('button', { name: 'Send from my address in Germany' }).click();
+  await expect(page.getByTestId('saved-address-choice')).toContainText('Unter den Linden 1, 10117 Berlin, Germany');
+  expect(await page.evaluate(() => JSON.parse(localStorage.getItem('mmc-digitise-draft') ?? '{}').country)).toBe('DE');
+  await expect.poll(() => sent.filter((body) => body?.operationName === 'DigitisationCheckout').at(-1)?.variables?.input?.country).toBe('DE');
 });
