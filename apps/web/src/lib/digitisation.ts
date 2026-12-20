@@ -50,6 +50,10 @@ export function draftToInput(draft: DigitiseDraft) {
 }
 
 export type AddressForm = {
-  name: string; company: string; street1: string; street2: string; postalCode: string; city: string; region: string; phone: string; email: string;
+  // Two fields, not one "Full name": people otherwise guess the order.
+  // Joined as "First Last" for the carrier label (fullName).
+  firstName: string; lastName: string; company: string; street1: string; street2: string; postalCode: string; city: string; region: string; phone: string; email: string;
 };
-export const EMPTY_ADDRESS: AddressForm = { name: '', company: '', street1: '', street2: '', postalCode: '', city: '', region: '', phone: '', email: '' };
+export const fullName = (form: Pick<AddressForm, 'firstName' | 'lastName'>) => `${form.firstName.trim()} ${form.lastName.trim()}`.trim();
+
+export const EMPTY_ADDRESS: AddressForm = { firstName: '', lastName: '', company: '', street1: '', street2: '', postalCode: '', city: '', region: '', phone: '', email: '' };

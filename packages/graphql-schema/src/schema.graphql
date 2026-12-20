@@ -454,6 +454,9 @@ type TeacherConnection {
 type TeacherApplication {
   id: ID!
   userId: ID!
+  # Null for applications from before December 2026.
+  firstName: String
+  lastName: String
   headline: String
   bio: String
   instruments: [String!]!
@@ -507,6 +510,9 @@ type TeacherApplication {
 }
 
 input TeacherApplicationInput {
+  # The applicant's first and last name, separately (required to apply).
+  firstName: String
+  lastName: String
   # Updates the applicant's UserProfile.displayName when provided - the
   # name that ultimately appears on their public teacher profile.
   fullName: String
