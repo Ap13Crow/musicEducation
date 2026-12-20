@@ -1864,6 +1864,28 @@ input ExternalEventFilterInput {
   minDate: DateTime
   maxDate: DateTime
   search: String
+  # A city picked on the events map: the listings' own names for it
+  # (EventCity.cities).
+  cities: [String!]
+}
+
+# The events map: bookable events by city (both lists).
+type EventCity {
+  key: ID!
+  name: String!
+  # ISO 3166-1 alpha-2.
+  country: String!
+  latitude: Float!
+  longitude: Float!
+  count: Int!
+  # The listings' own names joined into this city ("Milano", "Assago").
+  cities: [String!]!
+}
+
+type EventCityMap {
+  cities: [EventCity!]!
+  # Events whose city could not be placed.
+  unplaced: Int!
 }
 
 # ── Payments ──────────
@@ -2406,6 +2428,7 @@ input EventFilterInput {
   maxDate: DateTime
   maxPrice: Float
   search: String
+  cities: [String!]
 }
 
 input CreateFeedPostInput {
@@ -3670,6 +3693,9 @@ type Query {
   # External event discovery (Ticketmaster now, Classictic later) — read-only,
   # clearly attributed, links out via `url`. Never enters authored Event flows.
   externalEvents(filter: ExternalEventFilterInput, page: Int, limit: Int): ExternalEventConnection!
+  # The events map: bookable events by city, with the same filters as the
+  # two lists (public).
+  eventCities(filter: EventFilterInput, extFilter: ExternalEventFilterInput): EventCityMap!
   # Upcoming external events matching the caller's own instrument/music-style
   # preferences (DeepSeek-classified) - the events page's "Recommended for
   # you" strip. Empty for a signed-out caller or one with no preferences set.

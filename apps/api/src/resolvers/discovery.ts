@@ -3,6 +3,8 @@ import { EXTERNAL_EVENT_ATTENDANCE_XP, externalEventRecommendationScore } from '
 import { requireAuth } from '../middleware/auth.js';
 import { siteSearch, searchInfo, EXTERNAL_EVENT_SEARCH } from '../lib/siteSearch.js';
 import type { GraphQLContext } from '../types.js';
+import { publicEventWhere } from './events.js';
+import { groupEventCities, type CityRow } from '../lib/eventGeo.js';
 
 /**
  * Read-only surface over ExternalEventProjection (see packages/database
@@ -11,33 +13,41 @@ import type { GraphQLContext } from '../types.js';
  * flow (createEvent/publishEvent), and this resolver never calls a provider
  * directly.
  */
+// The public list's filter (also used by the events map): bookable listings
+// only. Returns the site search too.
+export async function externalEventWhere(prisma: GraphQLContext['prisma'], filter: any) {
+  const where: any = {
+    // Don't resurface a cached row past the provider's own cache guidance.
+    // Kept as an AND-list so further OR clauses can be added without
+    // overwriting this one under the same `where.OR` key.
+    AND: [{ OR: [{ expiresAt: null }, { expiresAt: { gte: new Date() } }] }],
+  };
+  if (filter?.city) where.city = { contains: filter.city, mode: 'insensitive' };
+  // A city picked on the map: the listings' own names for it.
+  if (Array.isArray(filter?.cities) && filter.cities.length) where.AND.push({ city: { in: filter.cities.slice(0, 50) } });
+  if (filter?.country) where.country = filter.country;
+  if (filter?.classification) where.classifications = { has: filter.classification };
+  if (filter?.instrument) where.instruments = { has: filter.instrument };
+  if (filter?.musicStyle) where.musicStyles = { has: filter.musicStyle };
+  if (filter?.skillLevel) where.skillLevels = { has: filter.skillLevel };
+  const search = await siteSearch(prisma, EXTERNAL_EVENT_SEARCH, filter?.search);
+  if (search) where.id = { in: search.ids };
+
+  where.startsAt = {};
+  // Never events already in the past, even with a "from" date before today.
+  const now = new Date();
+  const from = filter?.minDate ? new Date(filter.minDate) : null;
+  where.startsAt.gte = from && !Number.isNaN(from.getTime()) && from > now ? from : now;
+  if (filter?.maxDate) where.startsAt.lte = new Date(filter.maxDate);
+  return { where, search };
+}
+
 export const discoveryResolvers = {
   Query: {
     async externalEvents(_: unknown, { filter, page = 1, limit = 20 }: any, { prisma }: GraphQLContext) {
       const safeLimit = Math.max(1, Math.min(limit, 100));
       const safePage = Math.max(1, page);
-      const where: any = {
-        // Don't resurface a cached row past the provider's own cache guidance.
-        // Kept as an AND-list so further OR clauses can be added without
-        // overwriting this one under the same `where.OR` key.
-        AND: [{ OR: [{ expiresAt: null }, { expiresAt: { gte: new Date() } }] }],
-      };
-      if (filter?.city) where.city = { contains: filter.city, mode: 'insensitive' };
-      if (filter?.country) where.country = filter.country;
-      if (filter?.classification) where.classifications = { has: filter.classification };
-      if (filter?.instrument) where.instruments = { has: filter.instrument };
-      if (filter?.musicStyle) where.musicStyles = { has: filter.musicStyle };
-      if (filter?.skillLevel) where.skillLevels = { has: filter.skillLevel };
-      const search = await siteSearch(prisma, EXTERNAL_EVENT_SEARCH, filter?.search);
-      if (search) where.id = { in: search.ids };
-
-      where.startsAt = {};
-      // Never events already in the past, even with a "from" date before today.
-      const now = new Date();
-      const from = filter?.minDate ? new Date(filter.minDate) : null;
-      where.startsAt.gte = from && !Number.isNaN(from.getTime()) && from > now ? from : now;
-      if (filter?.maxDate) where.startsAt.lte = new Date(filter.maxDate);
-
+      const { where, search } = await externalEventWhere(prisma, filter);
       const skip = (safePage - 1) * safeLimit;
       const [nodes, totalCount] = await Promise.all([
         prisma.externalEventProjection.findMany({
@@ -53,6 +63,23 @@ export const discoveryResolvers = {
         pageInfo: { hasNextPage: skip + nodes.length < totalCount, hasPreviousPage: safePage > 1, totalCount },
         search: searchInfo(search),
       };
+    },
+
+    // The events map: bookable events (both lists, same filters) by city.
+    async eventCities(_: unknown, { filter, extFilter }: any, { prisma }: GraphQLContext) {
+      const [{ where: nativeWhere }, { where: externalWhere }] = await Promise.all([publicEventWhere(prisma, filter ?? {}), externalEventWhere(prisma, extFilter ?? filter ?? {})]);
+      const [native, external] = await Promise.all([
+        prisma.event.groupBy({ by: ['city', 'country'], where: nativeWhere, _count: { _all: true } }),
+        // By venue position too: each venue is placed on its own (a few
+        // carry 0,0, which an average would drag into the sea).
+        prisma.externalEventProjection.groupBy({ by: ['city', 'country', 'latitude', 'longitude'], where: externalWhere, _count: { _all: true } }),
+      ]);
+      const rows: CityRow[] = [
+        ...native.map((row: any) => ({ city: row.city, country: row.country, count: row._count._all, latitude: null, longitude: null })),
+        ...external.map((row: any) => ({ city: row.city, country: row.country, count: row._count._all, latitude: row.latitude ?? null, longitude: row.longitude ?? null })),
+      ];
+      const { groups, unplaced } = groupEventCities(rows);
+      return { cities: groups, unplaced };
     },
 
     async recommendedExternalEvents(_: unknown, { limit = 6 }: any, { prisma, user }: GraphQLContext) {

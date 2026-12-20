@@ -99,30 +99,38 @@ export async function notifyEventBookingCancelled(tx: Prisma.TransactionClient, 
   });
 }
 
+// The public list's filter (also used by the events map): bookable events
+// only. Returns the site search too.
+export async function publicEventWhere(prisma: GraphQLContext['prisma'], filter: any) {
+  const where: any = { isPublished: true };
+
+  if (filter) {
+    if (filter.type) where.type = filter.type;
+    if (filter.format) where.format = filter.format;
+    if (filter.city) where.city = { contains: filter.city, mode: 'insensitive' };
+    // A city picked on the map: the listings' own names for it.
+    if (Array.isArray(filter.cities) && filter.cities.length) where.AND = [...(where.AND ?? []), { city: { in: filter.cities.slice(0, 50) } }];
+    if (filter.country) where.country = filter.country;
+    if (filter.instrument) where.instruments = { has: filter.instrument };
+    if (filter.musicStyle) where.musicStyles = { has: filter.musicStyle };
+    if (filter.skillLevel) where.skillLevels = { has: filter.skillLevel };
+    if (filter.maxDate) where.startsAt = { lte: new Date(filter.maxDate) };
+    if (filter.maxPrice !== undefined) where.price = { lte: filter.maxPrice };
+  }
+  // The public list shows bookable events only: never one that has
+  // started, even with no or an earlier "from" date.
+  const now = new Date();
+  const from = filter?.minDate ? new Date(filter.minDate) : null;
+  where.startsAt = { ...(where.startsAt ?? {}), gte: from && !Number.isNaN(from.getTime()) && from > now ? from : now };
+  const search = await siteSearch(prisma, EVENT_SEARCH, filter?.search);
+  if (search) where.id = { in: search.ids };
+  return { where, search };
+}
+
 export const eventResolvers = {
   Query: {
     async events(_: unknown, { filter, page = 1, limit = 20 }: any, { prisma }: GraphQLContext) {
-      const where: any = { isPublished: true };
-
-      if (filter) {
-        if (filter.type) where.type = filter.type;
-        if (filter.format) where.format = filter.format;
-        if (filter.city) where.city = { contains: filter.city, mode: 'insensitive' };
-        if (filter.country) where.country = filter.country;
-        if (filter.instrument) where.instruments = { has: filter.instrument };
-        if (filter.musicStyle) where.musicStyles = { has: filter.musicStyle };
-        if (filter.skillLevel) where.skillLevels = { has: filter.skillLevel };
-        if (filter.maxDate) where.startsAt = { lte: new Date(filter.maxDate) };
-        if (filter.maxPrice !== undefined) where.price = { lte: filter.maxPrice };
-      }
-      // The public list shows bookable events only: never one that has
-      // started, even with no or an earlier "from" date.
-      const now = new Date();
-      const from = filter?.minDate ? new Date(filter.minDate) : null;
-      where.startsAt = { ...(where.startsAt ?? {}), gte: from && !Number.isNaN(from.getTime()) && from > now ? from : now };
-      const search = await siteSearch(prisma, EVENT_SEARCH, filter?.search);
-      if (search) where.id = { in: search.ids };
-
+      const { where, search } = await publicEventWhere(prisma, filter);
       const skip = (page - 1) * limit;
       const [nodes, totalCount] = await Promise.all([
         prisma.event.findMany({ where, skip, take: limit, orderBy: { startsAt: 'asc' } }),
