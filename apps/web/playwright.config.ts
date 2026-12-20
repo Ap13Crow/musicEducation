@@ -49,7 +49,9 @@ export default defineConfig({
     env: {
       PORT,
       NODE_ENV: 'development',
-      NEXT_PUBLIC_ENABLE_LIVE_API: 'false',
+      // E2E_LIVE_API=true runs the pages against mocked GraphQL answers
+      // (e2e/events-map.spec.ts); the other specs use the built-in demo data.
+      NEXT_PUBLIC_ENABLE_LIVE_API: process.env.E2E_LIVE_API === 'true' ? 'true' : 'false',
       NEXT_PUBLIC_APP_URL: baseURL,
       NEXTAUTH_URL: baseURL,
       NEXTAUTH_SECRET: 'e2e-test-secret-do-not-use-outside-tests',

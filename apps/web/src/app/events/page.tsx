@@ -208,14 +208,20 @@ export default function EventsPage() {
   const [fromDate, setFromDate] = useState('');
   const [showFilters, setShowFilters] = useState(false);
   const [view, setView] = useState<'list' | 'map'>('list');
-  // A city picked on the map: filters both lists by its listings' names.
-  const [city, setCity] = useState<EventCity | null>(null);
+  // Cities picked on the map, like filters: several at once, each removable;
+  // both lists narrow to their listings' names.
+  const [pickedCities, setPickedCities] = useState<EventCity[]>([]);
+  const toggleCity = (picked: EventCity) =>
+    setPickedCities((current) => (current.some((entry) => entry.key === picked.key) ? current.filter((entry) => entry.key !== picked.key) : [...current, picked]));
+  const removeCity = (key: string) => setPickedCities((current) => current.filter((entry) => entry.key !== key));
+  const cityNames = pickedCities.map((entry) => entry.name);
+  const citiesText = cityNames.length > 1 ? `${cityNames.slice(0, -1).join(', ')} and ${cityNames[cityNames.length - 1]}` : cityNames[0] ?? '';
   // Computed once per page load, not on every render: `new Date()` differs
   // by milliseconds each call, which Apollo would otherwise see as changed
   // query variables on every render and refetch accordingly.
   const [now] = useState(() => new Date().toISOString());
 
-  const hasActiveFilters = Boolean(search || instrument || musicStyle || skillLevel || fromDate || city);
+  const hasActiveFilters = Boolean(search || instrument || musicStyle || skillLevel || fromDate || pickedCities.length);
   const minDate = fromDate ? new Date(fromDate).toISOString() : now;
   const baseFilter = {
     search: search || undefined,
@@ -225,9 +231,9 @@ export default function EventsPage() {
     minDate,
   };
   // The map counts every city under the other filters; the lists also
-  // narrow to the city picked.
+  // narrow to the cities picked.
   const mapFilter = baseFilter;
-  const sharedFilter = city ? { ...baseFilter, cities: city.cities } : baseFilter;
+  const sharedFilter = pickedCities.length ? { ...baseFilter, cities: [...new Set(pickedCities.flatMap((entry) => entry.cities))] } : baseFilter;
 
   const { data, loading, error } = useQuery(GET_EVENTS, {
     variables: { filter: sharedFilter, extFilter: sharedFilter },
@@ -306,7 +312,7 @@ export default function EventsPage() {
     : null;
 
   function clearFilters() {
-    setSearch(''); setInstrument(''); setMusicStyle(''); setSkillLevel(''); setFromDate(''); setCity(null);
+    setSearch(''); setInstrument(''); setMusicStyle(''); setSkillLevel(''); setFromDate(''); setPickedCities([]);
   }
 
   return (
@@ -442,7 +448,7 @@ export default function EventsPage() {
               ? (hasActiveFilters ? 'No events found' : 'No upcoming events')
               : `${totalFound.toLocaleString('en')} ${totalFound === 1 ? 'event' : 'events'} ${hasActiveFilters ? 'found' : 'coming up'}`}
             {search && totalFound > 0 ? ` for “${search}”` : ''}
-            {city ? ` in ${city.name}` : ''}
+            {citiesText ? ` in ${citiesText}` : ''}
             {view === 'list' && totalFound > events.length + externalEvents.length ? ` · showing ${(events.length + externalEvents.length).toLocaleString('en')}` : ''}
           </p>
         )}
@@ -457,11 +463,19 @@ export default function EventsPage() {
                 <MapIcon className="h-4 w-4" /> Map
               </button>
             </div>
-            {city && (
-              <span className="inline-flex items-center gap-1 rounded-full bg-primary-50 px-3 py-1 text-sm text-primary-800" data-testid="events-city">
-                <MapPin className="h-3.5 w-3.5" /> {city.name}
-                <button type="button" onClick={() => setCity(null)} aria-label={`Show events in all cities, not only ${city.name}`} className="ml-1 rounded-full hover:text-primary-950"><X className="h-3.5 w-3.5" /></button>
+            {pickedCities.map((entry) => (
+              <span key={entry.key} className="inline-flex items-center gap-1 rounded-full bg-primary-50 px-3 py-1 text-sm text-primary-800" data-testid="events-city">
+                <MapPin className="h-3.5 w-3.5" /> {entry.name}
+                <button type="button" onClick={() => removeCity(entry.key)} aria-label={`Remove the city filter ${entry.name}`} className="ml-1 rounded-full hover:text-primary-950"><X className="h-3.5 w-3.5" /></button>
               </span>
+            ))}
+            {pickedCities.length > 1 && (
+              <button type="button" onClick={() => setPickedCities([])} className="text-sm text-gray-600 underline hover:text-gray-900" data-testid="events-cities-clear">All cities</button>
+            )}
+            {view === 'map' && pickedCities.length > 0 && (
+              <button type="button" onClick={() => setView('list')} className="btn-primary px-3 py-1.5 text-sm" data-testid="events-show-list">
+                Show {totalFound > 0 ? `${totalFound.toLocaleString('en')} ` : ''}{totalFound === 1 ? 'event' : 'events'}
+              </button>
             )}
           </div>
         )}
@@ -473,11 +487,8 @@ export default function EventsPage() {
             <EventsMap
               cities={citiesData?.eventCities?.cities ?? []}
               unplaced={citiesData?.eventCities?.unplaced ?? 0}
-              selected={city?.key ?? null}
-              onSelect={(picked) => {
-                setCity(picked);
-                setView('list');
-              }}
+              selected={pickedCities.map((entry) => entry.key)}
+              onSelect={toggleCity}
             />
           )
         )}
