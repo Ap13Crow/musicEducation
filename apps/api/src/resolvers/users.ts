@@ -9,6 +9,7 @@ import {
 } from '../lib/bookingPolicy.js';
 import { getBookableSlots, validateBookableRange } from '../lib/bookableSlots.js';
 import { siteSearch, searchInfo, TEACHER_SEARCH } from '../lib/siteSearch.js';
+import { keycloakHasSecondFactor } from '../lib/keycloakAdmin.js';
 import type { GraphQLContext } from '../types.js';
 import { CONTACT_VISIBLE_TO, canSeeContact } from '../lib/contactVisibility.js';
 
@@ -85,6 +86,14 @@ export const userResolvers = {
         where: { id: user.id },
         include: { profile: true, teacherProfile: true, gamification: true },
       });
+    },
+
+    // Whether the signed-in user has a passkey or authenticator app in
+    // Keycloak (the admin banner asks for one only when not). null: unknown.
+    async mySecondFactor(_: unknown, __: unknown, { prisma, user }: GraphQLContext) {
+      if (!user) return null;
+      const identity = await prisma.userExternalIdentity.findFirst({ where: { userId: user.id, provider: 'keycloak' }, select: { externalId: true } });
+      return identity ? keycloakHasSecondFactor(identity.externalId) : null;
     },
 
     async user(_: unknown, { id, email }: any, { prisma }: GraphQLContext) {

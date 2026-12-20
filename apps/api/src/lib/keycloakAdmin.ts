@@ -171,3 +171,31 @@ export async function setKeycloakUserRealmRole(
     });
   }
 }
+
+// Sign-in methods that count as a second factor: an authenticator app
+// (otp) or a passkey / security key (webauthn, webauthn-passwordless).
+export const SECOND_FACTOR_TYPES = ['otp', 'webauthn', 'webauthn-passwordless'];
+
+/**
+ * Whether the Keycloak user has a second factor set up - for the admin
+ * banner that asks admins to add one. null when Keycloak cannot be asked
+ * (not configured, unreachable): callers then show nothing rather than a
+ * wrong warning.
+ */
+export async function keycloakHasSecondFactor(keycloakUserId: string): Promise<boolean | null> {
+  const baseUrl = keycloakBaseUrl();
+  const realm = keycloakRealm();
+  if (!baseUrl || !realm || !keycloakAdminConfigured()) return null;
+  try {
+    const token = await getAdminToken(baseUrl);
+    const credentials = await keycloakAdminJson<Array<{ type?: string }>>(
+      baseUrl,
+      token,
+      `/admin/realms/${encodeURIComponent(realm)}/users/${encodeURIComponent(keycloakUserId)}/credentials`,
+      { signal: AbortSignal.timeout(4_000) },
+    );
+    return credentials.some((credential) => SECOND_FACTOR_TYPES.includes(credential.type ?? ''));
+  } catch {
+    return null;
+  }
+}

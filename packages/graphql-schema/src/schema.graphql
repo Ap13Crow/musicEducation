@@ -3608,6 +3608,8 @@ type SitemapEntry {
 type Query {
   # Auth
   me: User
+  # Passkey or authenticator app set up in Keycloak; null when unknown.
+  mySecondFactor: Boolean
 
   # Users
   user(id: ID, username: String): User
