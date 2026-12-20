@@ -1,4 +1,5 @@
 import { formatBytes } from '@/lib/bytes';
+import { formatDay } from '@/components/library/RecordingActions';
 
 export type RecordingVisibility = 'PRIVATE' | 'PUBLIC';
 
@@ -7,6 +8,20 @@ export type RecordingStorage = {
   limitBytes: number | null;
   freeBytes: number;
   bonusBytes: number;
+  // Optional: Library > My recordings asks only for the fields above.
+  planBytes?: number;
+  zipUrl?: string | null;
+  plan?: {
+    plan: string;
+    gigabytes: number;
+    currency: string;
+    amountCents: number;
+    status: string;
+    active: boolean;
+    currentPeriodEnd: string;
+    cancelAtPeriodEnd: boolean;
+  } | null;
+  grace?: { overQuotaSince: string; deleteOn: string; overBytes: number } | null;
   largest: Array<{ id: string; title: string; bytes: number }>;
 };
 
@@ -42,9 +57,26 @@ export function RecordingSpace({ storage, onDelete }: { storage: RecordingStorag
       <p className="text-xs text-gray-500">
         Private recordings count; recordings you publish in the Library don&rsquo;t.
         {left !== null && ` ${formatBytes(left)} left.`}
-        {storage.bonusBytes > 0 && ` Includes ${formatBytes(storage.bonusBytes)} extra from mymusic.coach.`}
+        {storage.bonusBytes > 0 && ` Includes ${formatBytes(storage.bonusBytes)} extra from MyMusic.Coach.`}
+        {(storage.planBytes ?? 0) > 0 && ` Includes ${formatBytes(storage.planBytes!)} from your storage plan.`}
       </p>
-      {left !== null && left <= 0 && (
+      {storage.grace && (
+        <div className="space-y-1 rounded-lg bg-red-50 px-3 py-2 text-sm text-red-900" role="alert" data-testid="storage-grace">
+          <p className="font-medium">Your storage plan has ended. Your private recordings are {formatBytes(storage.grace.overBytes)} above your space.</p>
+          <p>
+            On {formatDay(storage.grace.deleteOn)} we delete private recordings, newest first, until they fit. Before then, download them, delete or
+            publish some, or choose a storage plan again.
+          </p>
+        </div>
+      )}
+      {storage.zipUrl && (
+        <p className="text-sm">
+          <a href={storage.zipUrl} className="font-medium text-primary-700 hover:underline" data-testid="recordings-zip" download>
+            Download all private recordings as .zip
+          </a>
+        </p>
+      )}
+      {left !== null && left <= 0 && !storage.grace && (
         <p className="rounded-lg bg-red-50 px-3 py-2 text-sm text-red-800" role="status">
           Your space is full. Delete private recordings or publish some in the Library to upload more.
         </p>

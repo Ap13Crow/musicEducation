@@ -10,6 +10,7 @@ import { useIsAdmin } from '@/components/library/ShareBar';
 import { INSTRUMENTS, MUSIC_STYLES } from '@/lib/musicVocabulary';
 import { formatBytes } from '@/lib/bytes';
 import { RecordingSpace, spaceProblem, type RecordingStorage } from '@/components/library/RecordingSpace';
+import { STORAGE_FIELDS, StoragePlans } from '@/components/library/StoragePlans';
 import {
   DeleteRecordingDialog,
   DeletedRecordings,
@@ -52,8 +53,11 @@ const MY_RECORDINGS = gql`
     myLibraryRecordings { ${RECORDING_FIELDS} }
     recordingReleaseRules { latestPublishedYear latestComposerDeathYear rightsGrant }
     storageConfigured
-    myRecordingStorage { usedBytes limitBytes freeBytes bonusBytes largest { id title bytes } }
+    myRecordingStorage { ${STORAGE_FIELDS} }
   }
+`;
+const CONFIRM_STORAGE_CHECKOUT = gql`
+  mutation ConfirmStoragePlanCheckout($sessionId: String!) { confirmStoragePlanCheckout(sessionId: $sessionId) { usedBytes } }
 `;
 const REQUEST_UPLOAD = gql`
   mutation RequestRecordingUpload($filename: String!, $contentType: String!) {
@@ -422,6 +426,20 @@ function RecordingsPage() {
   const [deletedVersion, setDeletedVersion] = useState(0);
   const recordings: any[] = useMemo(() => data?.myLibraryRecordings ?? [], [data]);
   const [editing, setEditing] = useState<any | null>(null);
+  const [confirmCheckout] = useMutation(CONFIRM_STORAGE_CHECKOUT);
+  const [spaceNote, setSpaceNote] = useState('');
+
+  // Back from Stripe (?space=added&session_id=...): the webhook usually
+  // got there first; otherwise this activates the plan.
+  useEffect(() => {
+    const sessionId = params.get('session_id');
+    if (params.get('space') !== 'added' || !sessionId) return;
+    router.replace('/dashboard/teacher/recordings');
+    confirmCheckout({ variables: { sessionId } })
+      .then(() => setSpaceNote('Thank you - your extra space is ready.'))
+      .catch(() => setSpaceNote('Stripe is confirming your payment. Your extra space appears here in a moment.'))
+      .finally(() => void refetch());
+  }, [params, router, confirmCheckout, refetch]);
 
   // /dashboard/teacher/recordings?edit=<id> - the item page's "Edit" link.
   useEffect(() => {
@@ -464,7 +482,9 @@ function RecordingsPage() {
           You can restore it under Deleted recordings until then.
         </p>
       )}
+      {spaceNote && <p className="card p-4 text-sm text-green-800" role="status" data-testid="storage-plan-note">{spaceNote}</p>}
       {data?.myRecordingStorage && <RecordingSpace storage={data.myRecordingStorage} />}
+      {data?.myRecordingStorage && !isAdmin && <StoragePlans storage={data.myRecordingStorage} onChanged={() => void refetch()} />}
       <div className="grid items-start gap-8 lg:grid-cols-[2fr_1fr]">
         {data?.storageConfigured ? (
           <UploadForm

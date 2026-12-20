@@ -1,5 +1,6 @@
 import Stripe from 'stripe';
 import { activateMembershipFromCheckout, syncMembershipSubscription } from '../lib/membership.js';
+import { activateStorageFromCheckout, syncStorageSubscription } from '../lib/storagePlans.js';
 import { GraphQLError } from 'graphql';
 import { EXTERNAL_EVENT_ATTENDANCE_XP } from '@my-music-coach/external-events';
 import { requireAuth, requireRole } from '../middleware/auth.js';
@@ -314,7 +315,19 @@ export async function handleStripeWebhook(prisma: import('@my-music-coach/databa
       return { email: buyer?.email, name: buyer?.profile?.displayName || buyer?.email?.split('@')[0] || 'there' };
     }
 
-    if (type === 'membership') {
+    if (type === 'storage') {
+      // Recording space for a teacher (lib/storagePlans.ts).
+      await activateStorageFromCheckout(prisma, session);
+      if (await claimConfirmationEmail()) {
+        const buyer = await getBuyerInfo();
+        const gigabytes = Math.round(Number(session.metadata?.bytes ?? 0) / 1e9);
+        void sendPurchaseConfirmedEmail({
+          toEmail: buyer.email, toName: buyer.name,
+          description: `MyMusic.Coach recording space: +${gigabytes} GB a month`,
+          amount: payment.amount.toNumber(), currency: payment.currency,
+        });
+      }
+    } else if (type === 'membership') {
       // mymusic.coach Plus - the subscription itself carries the period.
       await activateMembershipFromCheckout(prisma, session);
       if (await claimConfirmationEmail()) {
@@ -464,6 +477,7 @@ export async function handleStripeWebhook(prisma: import('@my-music-coach/databa
     // Only sent when enabled for the endpoint; memberships also re-check
     // Stripe themselves once a period has passed (lib/membership.ts).
     await syncMembershipSubscription(prisma, event.data.object as Stripe.Subscription);
+    await syncStorageSubscription(prisma, event.data.object as Stripe.Subscription);
   } else if (event.type === 'account.updated') {
     // v1 accounts only - a v2-created account (see
     // createStripeConnectOnboardingLink) never fires this classic event at

@@ -3663,6 +3663,10 @@ type Query {
   myRecordingStorage: RecordingStorage!
   # Admins: everyone with private recordings or extra space.
   adminRecordingStorage: [RecordingStorageAccount!]!
+  # Storage plans in a currency (CHF, EUR, USD, GBP).
+  storagePlanOffer(currency: String!): StoragePlanOffer!
+  # Admins: the plans, prices and whether they are on sale.
+  adminStoragePlans: AdminStoragePlans!
   # TEACHER/ADMIN: recordings they may present in a course or on an event -
   # their uploads (an admin: every upload) first, then, when searching, the
   # open Library's recordings.
@@ -4001,6 +4005,15 @@ type Mutation {
   decideRecordingRelease(id: ID!, approve: Boolean!, reason: String): LibraryReleaseRequest!
   # Admins: extra recording space for one teacher in GB (0 removes it).
   setRecordingStorageBonus(userId: ID!, gigabytes: Float!, note: String): RecordingStorageAccount
+  # Teachers: buy a storage plan (Stripe Checkout, monthly).
+  startStoragePlanCheckout(planId: ID!, currency: String!): CheckoutSession!
+  # Back from Stripe: activate the plan if the webhook has not yet.
+  confirmStoragePlanCheckout(sessionId: String!): RecordingStorage!
+  # Teachers: switch to another plan (prorated) or stop / resume renewal.
+  changeStoragePlan(planId: ID!): RecordingStorage!
+  setStoragePlanAutoRenew(autoRenew: Boolean!): RecordingStorage!
+  # Admins: the plans and prices, and the on-sale switch.
+  updateStoragePlans(plans: [StoragePlanInput!]!, onSale: Boolean!): AdminStoragePlans!
   reorderLessonLibraryReferences(lessonId: ID!, ids: [ID!]!): [LessonLibraryReference!]!
   importBnfAudio(lessonId: ID!, libraryItemId: ID!, page: Int): Lesson!
 
@@ -4133,7 +4146,74 @@ type RecordingStorage {
   # The free space of the role, and the admin's extra space.
   freeBytes: Float!
   bonusBytes: Float!
+  # The extra space of an active storage plan (0 without one).
+  planBytes: Float!
   largest: [RecordingStorageItem!]!
+  # The person's storage plan, running or ended (null: never had one).
+  plan: StoragePlanSubscription
+  # Set while a plan has ended and the private recordings are above the
+  # space left: they are deleted from deleteOn, newest first.
+  grace: StorageGrace
+  # Signed link (6 hours) to all private recordings as one ZIP; null when
+  # there are none.
+  zipUrl: String
+}
+
+type StoragePlanSubscription {
+  plan: String!
+  gigabytes: Float!
+  currency: String!
+  amountCents: Int!
+  status: String!
+  active: Boolean!
+  currentPeriodEnd: String!
+  cancelAtPeriodEnd: Boolean!
+}
+
+type StorageGrace {
+  overQuotaSince: String!
+  deleteOn: String!
+  overBytes: Float!
+}
+
+# Storage plans (docs/plans/teacher-recordings.md step 3): extra space on
+# top of the free space, a monthly price set in CHF and shown converted.
+type StoragePlanOffer {
+  onSale: Boolean!
+  currency: String!
+  plans: [StoragePlanPrice!]!
+}
+
+type StoragePlanPrice {
+  id: ID!
+  gigabytes: Int!
+  priceChf: Float!
+  currency: String!
+  amountCents: Int!
+}
+
+type AdminStoragePlans {
+  onSale: Boolean!
+  plans: [AdminStoragePlan!]!
+}
+
+type AdminStoragePlan {
+  id: ID!
+  gigabytes: Int!
+  priceChf: Float!
+  # The converted monthly prices customers would pay today.
+  prices: [StoragePlanLocalPrice!]!
+}
+
+type StoragePlanLocalPrice {
+  currency: String!
+  amountCents: Int!
+}
+
+input StoragePlanInput {
+  id: ID!
+  gigabytes: Int!
+  priceChf: Float!
 }
 
 type RecordingStorageItem {
@@ -4152,4 +4232,8 @@ type RecordingStorageAccount {
   limitBytes: Float
   bonusBytes: Float!
   bonusNote: String
+  plan: String
+  planActive: Boolean!
+  planBytes: Float!
+  overQuotaSince: String
 }

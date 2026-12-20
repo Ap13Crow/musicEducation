@@ -77,3 +77,4 @@ configMapGenerator:
       - 070-blog-comments.sql
       - 071-recording-storage.sql
       - 072-recording-release-deletion.sql
+      - 073-storage-plans.sql

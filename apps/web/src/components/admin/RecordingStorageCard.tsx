@@ -12,7 +12,7 @@ import { formatBytes, GB } from '@/lib/bytes';
 
 const STORAGE = gql`
   query AdminRecordingStorage {
-    adminRecordingStorage { userId displayName email role usedBytes privateRecordings limitBytes bonusBytes bonusNote }
+    adminRecordingStorage { userId displayName email role usedBytes privateRecordings limitBytes bonusBytes bonusNote plan planActive planBytes overQuotaSince }
   }
 `;
 const SET_BONUS = gql`
@@ -31,6 +31,10 @@ type Account = {
   limitBytes: number | null;
   bonusBytes: number;
   bonusNote: string | null;
+  plan: string | null;
+  planActive: boolean;
+  planBytes: number;
+  overQuotaSince: string | null;
 };
 
 function BonusForm({ account, onSaved }: { account: Account; onSaved(): void }) {
@@ -79,7 +83,7 @@ export function RecordingStorageCard() {
         <span className="text-sm text-gray-600">{formatBytes(total)} in private recordings</span>
       </div>
       <p className="px-4 pt-3 text-xs text-gray-500">
-        Private and pending uploads count; published ones and digitised records don&rsquo;t. Teachers get 5 GB free (setting
+        Private and pending uploads count; published ones and digitised records don&rsquo;t. Teachers get 5 GB free plus any storage plan they buy (setting
         <code className="mx-1">recordings.storage.teacherFreeGb</code>); admins have no limit.
       </p>
       {error && <p className="p-4 text-sm text-red-700">{error.message}</p>}
@@ -98,6 +102,10 @@ export function RecordingStorageCard() {
                   {account.limitBytes === null ? `${formatBytes(account.usedBytes)} · no limit` : `${formatBytes(account.usedBytes)} of ${formatBytes(account.limitBytes)}`}
                 </span>
                 <span className="text-xs text-gray-500">{account.privateRecordings} private</span>
+                {account.planActive && <span className="rounded-full bg-primary-50 px-2 py-0.5 text-xs text-primary-800">Plan +{formatBytes(account.planBytes)}</span>}
+                {account.overQuotaSince && (
+                  <span className="rounded-full bg-red-50 px-2 py-0.5 text-xs text-red-800">Grace since {new Date(account.overQuotaSince).toLocaleDateString('en-GB')}</span>
+                )}
                 {account.role === 'TEACHER' && (
                   <button type="button" onClick={() => setOpen(open === account.userId ? null : account.userId)} className="text-sm text-primary-700 hover:underline" aria-expanded={open === account.userId}>
                     {account.bonusBytes > 0 ? `+${formatBytes(account.bonusBytes)} extra` : 'Give extra space'}
