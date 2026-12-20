@@ -37,6 +37,15 @@ spec:
     resetPasswordAllowed: true
     editUsernameAllowed: false
     rememberMe: true
+    # Sign-in lasts 2 hours without activity (user decision 2026-12-20;
+    # was the 30-minute default, which logged people out while a laptop
+    # slept or the tab was closed) and at most 12 hours in all. An open tab
+    # refreshes its tokens every 5 minutes (accessTokenLifespan), so it
+    # stays signed in up to the 12 hours. Applied to the live realm via the
+    # admin API on 2026-12-20; this import only seeds a new realm.
+    ssoSessionIdleTimeout: 7200
+    ssoSessionMaxLifespan: 43200
+    accessTokenLifespan: 300
     verifyEmail: true
     bruteForceProtected: true
     # Applied to the live realm via the admin API on 2026-11-22; this import
