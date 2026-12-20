@@ -56,7 +56,7 @@ const STEP_MESSAGES: Record<string, string> = {
   FILES_READY: 'Your recordings are ready: listen to them in your Library (My recordings) or download them as a ZIP from this page.',
 };
 // Statuses in which the parcel can be checked in.
-const RECEIVABLE = ['PICKUP_BOOKED', 'LABEL_READY', 'IN_TRANSIT', 'RECEIVED'];
+const RECEIVABLE = ['PICKUP_BOOKED', 'LABEL_READY', 'AWAITING_PARCEL', 'IN_TRANSIT', 'RECEIVED'];
 
 async function reload(prisma: Prisma, number: string, user: { id: string; role: string }) {
   return presentOrder(await loadOrder(prisma, number, user), user);
@@ -252,6 +252,11 @@ export const digitisationLabResolvers = {
         await tx.orderEvent.create({ data: { orderId: order.id, type: next, actorId: user!.id, message: STEP_MESSAGES[next] } });
         if (next === 'FILES_READY') {
           await queueCustomerMail(tx, 'FILES_READY', { ...order, status: next }, { libraryUrl: `${process.env.FRONTEND_URL ?? ''}/library?view=mine` });
+          // Originals back with the customer's own carrier: we need their label.
+          if (order.returnMethod === 'OWN_LABEL' && !order.returnLabel) {
+            await tx.orderEvent.create({ data: { orderId: order.id, type: 'RETURN_LABEL_NEEDED', actorId: user!.id, message: 'To get your originals back, upload the prepaid return label of your carrier on this page.' } });
+            await queueCustomerMail(tx, 'RETURN_LABEL_NEEDED', { ...order, status: next }, {});
+          }
         }
       });
       return reload(prisma, number, user!);
@@ -305,6 +310,35 @@ export const digitisationLabResolvers = {
       });
       for (const file of files) await deleteStoredUpload(file.key).catch((error) => logger.warn({ error, key: file.key }, 'Uploaded master copy not removed'));
       logger.info({ order: order.number, itemId: item.id, files: files.length }, 'Digitised recording added');
+      return reload(prisma, number, user!);
+    },
+
+    // Originals back on the customer's own label (returnMethod OWN_LABEL):
+    // the lab packs the box, prints the customer's label and hands the
+    // parcel to their carrier. We cannot follow it, so the order completes.
+    async handOverDigitisationReturn(_: unknown, { number, note }: any, { prisma, user }: GraphQLContext) {
+      requireRole(user, 'ADMIN');
+      const order = await loadOrder(prisma, number, user!);
+      if (order.returnMethod !== 'OWN_LABEL') badInput('This order goes back on our return label - buy it instead.');
+      if (order.status !== 'FILES_READY') badInput('Mark the files ready first.');
+      const label = order.returnLabel as any;
+      if (!label?.sha256) badInput('The customer has not uploaded their return label yet.');
+      const carrier = String(label.carrier ?? '').trim() || 'your carrier';
+      const tracking = String(label.trackingNumber ?? '').trim();
+      await prisma.$transaction(async (tx: any) => {
+        const moved = await tx.digitisationOrder.updateMany({ where: { id: order.id, status: 'FILES_READY' }, data: { status: 'COMPLETED' } });
+        if (!moved.count) badInput('The order changed meanwhile - please reload.');
+        await tx.orderEvent.create({
+          data: {
+            orderId: order.id,
+            type: 'RETURN_SHIPPED',
+            actorId: user!.id,
+            message: `We handed your originals to ${carrier} with your label${tracking ? ` (tracking ${tracking})` : ''}. Your order is complete.`,
+            data: note ? { note: String(note).slice(0, 500) } : undefined,
+          },
+        });
+        await queueCustomerMail(tx, 'RETURN_SHIPPED', { ...order, status: 'COMPLETED' }, { carrier, trackingUrl: tracking || 'see your carrier' });
+      });
       return reload(prisma, number, user!);
     },
 

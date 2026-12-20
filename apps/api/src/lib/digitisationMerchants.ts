@@ -53,10 +53,11 @@ export type Merchant = {
   requiredPolicyKinds: string[];
 };
 
-// Every new order ships with a prepaid drop-off label on its route
-// (lib/digitisationRoutes.ts), whoever sells it. COURIER_PICKUP is only on
+// New orders ship with a prepaid drop-off label on their route
+// (lib/digitisationRoutes.ts), whoever sells them, or - the customer's
+// choice - with their own carrier (OWN_CARRIER). COURIER_PICKUP is only on
 // orders placed before.
-export type DeliveryMethod = 'COURIER_PICKUP' | 'DROP_OFF';
+export type DeliveryMethod = 'COURIER_PICKUP' | 'DROP_OFF' | 'OWN_CARRIER';
 export const NEW_ORDER_DELIVERY: DeliveryMethod = 'DROP_OFF';
 
 export const MERCHANTS: Record<MerchantCode, Merchant> = {

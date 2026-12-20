@@ -78,3 +78,4 @@ configMapGenerator:
       - 071-recording-storage.sql
       - 072-recording-release-deletion.sql
       - 073-storage-plans.sql
+      - 074-digitisation-own-shipping.sql

@@ -535,7 +535,8 @@ export function scheduleDropOffLabels(prisma: Db): void {
 // customer asked for them. Same carrier, account and service as quoted at
 // checkout; a higher price needs an admin's approval (the lab pays it).
 export async function issueReturnLabel(prisma: Db, order: any, lab: RouteLab, actorId: string, options: { approvedCostCents?: number | null; clientOverride?: { client: EasyPostClient; mode: string } } = {}) {
-  if (order.deliveryMethod !== 'DROP_OFF') throw new ShippingInputError('This order ships with the courier flow.');
+  if (order.deliveryMethod !== 'DROP_OFF' && order.deliveryMethod !== 'OWN_CARRIER') throw new ShippingInputError('This order ships with the courier flow.');
+  if (order.returnMethod === 'OWN_LABEL') throw new ShippingInputError('The customer sends their own return label - hand the parcel over to their carrier instead.');
   if (order.originalsChoice !== 'RETURN') {
     throw new ShippingInputError(`The customer chose to ${order.originalsChoice === 'DONATE' ? 'donate' : 'dispose of'} the originals - there is no return shipment.`);
   }

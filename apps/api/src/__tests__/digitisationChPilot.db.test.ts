@@ -181,6 +181,8 @@ function keyed(fake: Fake, key: string) {
 suite('Swiss pilot and drop-off shipping (database)', () => {
   let prisma: PrismaClient;
   let llc: Fake;
+  let ownNumber = '';
+  const sendTo = (view: any) => (digitisationOrderResolvers as any).DigitisationOrder.sendTo(view, {}, ctx('customer'));
   let apollon: Fake;
   const ep = fakeEasyPost();
   const users: Record<string, { id: string; role: string; email: string }> = {};
@@ -380,7 +382,7 @@ suite('Swiss pilot and drop-off shipping (database)', () => {
     // Customers: no checkout from France.
     const basket = { country: 'FR', lines: [{ sku: 'CASSETTE', quantity: 2 }], originals: 'DONATE', declaredValueCents: 5000, insured: false };
     const checkout = await Q.digitisationCheckout(null, { input: basket }, ctx('customer'));
-    expect(checkout.problems).toContain('We cannot send shipping labels in France yet.');
+    expect(checkout.problems).toContain('We cannot send shipping labels in France yet - choose to send the parcel with your own carrier, or contact us.');
     // An admin trying the configured route on the TEST key gets no label either.
     const tried = await Q.digitisationShippingOptions(null, { input: { ...basket, pickupAddress: { ...deAddress, country: 'FR', postalCode: '75001', city: 'Paris', phone: '+33 1 23 45 67 89' } } }, ctx('admin'));
     expect(tried.inbound).toEqual([]);
@@ -818,6 +820,113 @@ suite('Swiss pilot and drop-off shipping (database)', () => {
     expect(done.events.some((e: any) => e.type === 'ORIGINALS_DISPOSED')).toBe(true);
   });
 
+  // ── Own carrier (user decision 2026-12-20) ────────────────────────────────
+  it('sells an order without our labels: no shipping lines, no insurance, no label job', async () => {
+    const input = { ...chInput(), inboundShipping: 'OWN', returnShipping: 'OWN' };
+    const checkout = await Q.digitisationCheckout(null, { input }, ctx('customer'));
+    expect(checkout).toMatchObject({ problems: [], inboundShipping: 'OWN', returnShipping: 'OWN', ownCrossBorder: false, customsDeclaration: false });
+    expect(checkout.lines.map((line: any) => line.sku)).not.toEqual(expect.arrayContaining(['SHIPPING_INBOUND']));
+    expect(checkout.lines.map((line: any) => line.sku).filter((sku: string) => sku.startsWith('SHIPPING_'))).toEqual([]);
+    const options = await Q.digitisationShippingOptions(null, { input }, ctx('customer'));
+    expect(options.inbound).toEqual([]);
+    expect(options.returnOptions).toEqual([]);
+    await expect(Q.digitisationCheckout(null, { input: { ...input, declaredValueCents: 20000, insured: true } }, ctx('customer'))).rejects.toThrow('insure the parcel with them');
+    await expect(Q.digitisationCheckout(null, { input: { ...input, inboundShipping: 'COURIER' } }, ctx('customer'))).rejects.toThrow('our prepaid label or your own carrier');
+
+    const created = ep.calls.created.length;
+    const started = await M.createDigitisationOrder(null, { input }, ctx('customer'));
+    ownNumber = started.number;
+    expect(ep.calls.created.length).toBe(created);
+    const row = await order(ownNumber);
+    expect(row).toMatchObject({ deliveryMethod: 'OWN_CARRIER', returnMethod: 'OWN_LABEL', status: 'PENDING_PAYMENT' });
+    expect((row.quote as any).shipping).toMatchObject({ method: 'OWN_CARRIER', returnMethod: 'OWN_LABEL', inbound: null, return: null });
+    expect(row.lines.map((line) => line.sku).filter((sku) => sku.startsWith('SHIPPING_') || sku === 'INSURANCE')).toEqual([]);
+    expect(row.events.find((e) => e.type === 'CREATED')?.message).toContain('carrier of your choice');
+    // The shipping choice is fixed with the order, like the merchant.
+    await expect(prisma.digitisationOrder.update({ where: { id: row.id }, data: { returnMethod: 'LABEL' } })).rejects.toThrow();
+    await expect(prisma.digitisationOrder.update({ where: { id: row.id }, data: { deliveryMethod: 'DROP_OFF' } })).rejects.toThrow();
+    // No lab address before payment.
+    expect(await sendTo(await Q.digitisationOrder(null, { number: ownNumber }, ctx('customer')))).toBeNull();
+  });
+
+  it('waits for the customer\'s parcel after payment and sends the lab address', async () => {
+    await pay(apollon, ownNumber, SECRETS.apollon);
+    await runDropOffLabels(prisma);
+    const row = await order(ownNumber);
+    expect(row.status).toBe('AWAITING_PARCEL');
+    expect(row.shipments).toEqual([]);
+    const mails = await prisma.mailOutboxMessage.findMany({ where: { subject: { contains: ownNumber } } });
+    expect(mails.map((mail) => mail.subject)).toEqual([`Your digitisation order ${ownNumber} is confirmed - please send your parcel`]);
+    expect(mails[0].html).toContain('Laborweg 1');
+    expect(mails[0].html).toContain(`Order ${ownNumber}`);
+    expect(mails[0].html).not.toMatch(/Apollon|Bruneau/);
+    const view = await Q.digitisationOrder(null, { number: ownNumber }, ctx('customer'));
+    expect(await sendTo(view)).toEqual(expect.arrayContaining([`Order ${ownNumber}`, 'Laborweg 1', '8005 Zürich', 'Switzerland']));
+    expect(view).toMatchObject({ statusLabel: 'Waiting for your parcel', canCancel: true, canReportShipment: true, canUploadReturnLabel: true, returnMethod: 'OWN_LABEL' });
+    expect(view.steps).toContain('AWAITING_PARCEL');
+    expect(view.steps).not.toContain('LABEL_READY');
+  });
+
+  it('takes the carrier and tracking number from the customer, optional and only from them', async () => {
+    await expect(M.reportDigitisationShipment(null, { number: ownNumber, carrier: 'DPD' }, ctx('other'))).rejects.toThrow('Order not found');
+    await expect(M.reportDigitisationShipment(null, { number: first, carrier: 'DPD' }, ctx('customer'))).rejects.toThrow('our prepaid label');
+    let view = await M.reportDigitisationShipment(null, { number: ownNumber }, ctx('customer'));
+    expect(view.status).toBe('IN_TRANSIT');
+    expect(view.canCancel).toBe(false);
+    view = await M.reportDigitisationShipment(null, { number: ownNumber, carrier: '  DPD  ', trackingNumber: '0123 4567' }, ctx('customer'));
+    expect(view.ownShipment).toMatchObject({ carrier: 'DPD', trackingNumber: '0123 4567' });
+    expect(view.events.filter((e: any) => e.type === 'IN_TRANSIT').pop().message).toContain('DPD, tracking 0123 4567');
+  });
+
+  it('asks for the customer\'s return label and hands the originals over on it', async () => {
+    await LM.receiveDigitisationParcel(null, { number: ownNumber, itemCount: 2 }, ctx('admin'));
+    await expect(M.reportDigitisationShipment(null, { number: ownNumber, carrier: 'DPD' }, ctx('customer'))).rejects.toThrow('already arrived');
+    await LM.advanceDigitisationOrder(null, { number: ownNumber, status: 'IN_PROGRESS' }, ctx('admin'));
+    await LM.addDigitisationRecording(null, { number: ownNumber, input: { title: 'Tape', tracks: [{ fileUrl: 'local://upload/own' }] } }, ctx('admin'));
+    let view = await LM.advanceDigitisationOrder(null, { number: ownNumber, status: 'FILES_READY' }, ctx('admin'));
+    expect(view.events.some((e: any) => e.type === 'RETURN_LABEL_NEEDED')).toBe(true);
+    expect((await prisma.mailOutboxMessage.findMany({ where: { subject: { contains: ownNumber } } })).map((mail) => mail.subject)).toContain(`Your return label, please - order ${ownNumber}`);
+    const created = ep.calls.created.length;
+    await expect(M.buyDigitisationReturnLabel(null, { number: ownNumber }, ctx('admin'))).rejects.toThrow('own return label');
+    await expect(LM.handOverDigitisationReturn(null, { number: ownNumber }, ctx('admin'))).rejects.toThrow('not uploaded');
+    await expect(LM.handOverDigitisationReturn(null, { number: first }, ctx('admin'))).rejects.toThrow('our return label');
+    expect(ep.calls.created.length).toBe(created);
+
+    // The label file goes through the support-attachment checks (faked here).
+    const support = require('../resolvers/support');
+    const store = jest.spyOn(support, 'storeAttachments').mockResolvedValue([{ name: 'label.pdf', sha256: 'b'.repeat(64), contentType: 'application/pdf', size: 1234 }] as any);
+    await expect(M.uploadDigitisationReturnLabel(null, { number: ownNumber, file: { fileUrl: 'local://upload/label' } }, ctx('other'))).rejects.toThrow('Order not found');
+    await expect(M.uploadDigitisationReturnLabel(null, { number: first, file: { fileUrl: 'local://upload/label' } }, ctx('customer'))).rejects.toThrow('nothing to upload');
+    view = await M.uploadDigitisationReturnLabel(null, { number: ownNumber, file: { fileUrl: 'local://upload/label', name: 'label.pdf' }, carrier: 'DHL', trackingNumber: 'JD0001' }, ctx('customer'));
+    store.mockRestore();
+    expect(view.returnLabel).toMatchObject({ name: 'label.pdf', carrier: 'DHL', trackingNumber: 'JD0001', url: expect.stringMatching(/return-label\?t=/) });
+    expect((await Q.digitisationOrder(null, { number: ownNumber }, ctx('admin'))).returnLabel.url).toMatch(/return-label\?t=/);
+    const { verifyLinkToken } = await import('../lib/signedLinks');
+    const row = await order(ownNumber);
+    expect(verifyLinkToken('return-label', row.id, new URL(view.returnLabel.url, 'https://x').searchParams.get('t'))).toBe(true);
+    expect(verifyLinkToken('return-label', row.id, undefined)).toBe(false);
+
+    view = await LM.handOverDigitisationReturn(null, { number: ownNumber }, ctx('admin'));
+    expect(view.status).toBe('COMPLETED');
+    expect(view.shipments).toEqual([]);
+    expect(view.events.filter((e: any) => e.type === 'RETURN_SHIPPED').pop().message).toContain('DHL with your label (tracking JD0001)');
+    expect(view.canUploadReturnLabel).toBe(false);
+  });
+
+  it('mixes the legs: own carrier to us, our prepaid label back', async () => {
+    const input = { ...chInput(), inboundShipping: 'OWN', returnShipping: 'LABEL' };
+    const { options } = await quote(input);
+    expect(options.inbound).toEqual([]);
+    expect(options.returnOptions.length).toBeGreaterThan(0);
+    const started = await M.createDigitisationOrder(null, { input: { ...input, returnRateId: options.returnOptions[0].id } }, ctx('customer'));
+    const row = await order(started.number);
+    expect(row).toMatchObject({ deliveryMethod: 'OWN_CARRIER', returnMethod: 'LABEL' });
+    expect((row.quote as any).shipping).toMatchObject({ inbound: null, return: { routeId: 'route-ch-ret' } });
+    expect(row.lines.map((line) => line.sku)).toContain('SHIPPING_RETURN');
+    expect(row.lines.map((line) => line.sku)).not.toContain('SHIPPING_INBOUND');
+    await expect(M.createDigitisationOrder(null, { input }, ctx('customer'))).rejects.toThrow('Get the price for the return');
+  });
+
   // ── Cross-border: customs papers and import charges ───────────────────────
   it('ships DE -> CH with customs paperwork and import charges kept apart from transport', async () => {
     for (const direction of ['INBOUND', 'RETURN']) {
@@ -911,7 +1020,10 @@ suite('Swiss pilot and drop-off shipping (database)', () => {
     await pay(apollon, started.number, SECRETS.apollon);
     await RM.setDigitisationRouteEnabled(null, { market: 'CH', direction: 'INBOUND', enabled: false }, ctx('admin'));
     const checkout = await Q.digitisationCheckout(null, { input: chInput() }, ctx('customer'));
-    expect(checkout.problems).toContain('We cannot send shipping labels in Switzerland yet.');
+    expect(checkout.problems).toContain('We cannot send shipping labels in Switzerland yet - choose to send the parcel with your own carrier, or contact us.');
+    // With their own carrier the customer can still order (user decision 2026-12-20).
+    const own = await Q.digitisationCheckout(null, { input: { ...chInput(), inboundShipping: 'OWN' } }, ctx('customer'));
+    expect(own.problems).toEqual([]);
     await runDropOffLabels(prisma);
     expect((await order(started.number)).status).toBe('LABEL_READY');
     await RM.setDigitisationRouteEnabled(null, { market: 'CH', direction: 'INBOUND', enabled: true }, ctx('admin'));
@@ -973,7 +1085,7 @@ suite('Swiss pilot and drop-off shipping (database)', () => {
     const input = { country: 'US', lines: [{ sku: 'VINYL_LP', quantity: 1 }], originals: 'DONATE', pickupAddress: usAddress, declaredValueCents: 10000, insured: false, acceptedPolicyIds: [policies.DIGITISATION_TERMS, policies.USAGE_STORAGE_POLICY] };
     expect((await quote({ ...input, declaredValueCents: 0 })).options.problems).toContain('Enter the value of your recordings: it goes on the customs declaration.');
     // The return is optional: while CH -> US is off, only donation or recycling.
-    expect((await quote({ ...input, originals: 'RETURN' })).options.problems).toContain('We cannot return originals to United States yet - choose donation or recycling, or contact us.');
+    expect((await quote({ ...input, originals: 'RETURN' })).options.problems).toContain('We cannot send return labels to United States yet - send us a prepaid label of your own carrier, choose donation or recycling, or contact us.');
 
     const { options, ids } = await quote(input);
     // Swiss-billed import service, quoted in CHF, charged in USD; the decoy and UPS Standard are ignored.

@@ -173,6 +173,36 @@ Plus: the EasyPost LIVE key (Admin → API keys) and webhook; the lab parcel pre
 Deploy, cutover and rollback: **`docs/digitisation-pilot-runbook.md`** (the one runbook).
 All five are **off** and unverified. Covered with fixtures only (fake EasyPost, fake Stripe, real database): CH → CH end to end; DE → CH and US → CH with customs forms, separate duty/tax and brokerage lines, and both customs cases (returned vs kept: different declaration, procedure and charges); US closed until a treatment is set, each customs option (return / donate-recycle) opening on its own live clearance; the optional CH → US return refused without the 9801.00.10 conditions or with duty above the estimate; FR/GB configured for admin trials but off. Apollon as seller for DE, FR, GB and US as admin test orders (terms, Stripe session in EUR/GBP/USD, webhook, refunds). Per route, still to do live with separate authorization: account rate vs carrier portal, correct checkout amount, printable label, drop-off scan, final invoice reconciliation, and a customs clearance per case.
 
+## Own shipping (customer's own carrier) — decided 2026-12-20
+
+The customer can buy the service without our labels: at checkout each leg is
+chosen separately (`inboundShipping` / `returnShipping`: `LABEL` | `OWN`).
+
+- **To us, own carrier** → `deliveryMethod = OWN_CARRIER` (migration 074).
+  No quote, no shipping or import line, no customs declaration. After payment
+  the order goes straight to `AWAITING_PARCEL` (no label job) and the
+  `OWN_CARRIER_CONFIRMED` mail carries the lab address with the order number;
+  the order page shows it (`sendTo`) and prints it on the packing slip.
+  Carrier and tracking are optional (`reportDigitisationShipment` →
+  `IN_TRANSIT`); the lab checks the parcel in from `AWAITING_PARCEL` too.
+  Risk until arrival is the customer's (terms §6, §7).
+- **Back, own label** → `returnMethod = OWN_LABEL`. At `FILES_READY` the
+  customer is asked (`RETURN_LABEL_NEEDED` event + mail) to upload a prepaid
+  label (`uploadDigitisationReturnLabel`, a SUPPORT_ATTACHMENT upload stored
+  in the Library store, served signed at
+  `/digitisation/orders/:number/return-label`). The lab prints it and marks
+  the hand-over (`handOverDigitisationReturn` → `COMPLETED`). No label of
+  ours is bought (`issueReturnLabel` refuses). 90 days without a label after
+  the request: originals may be recycled (terms §8).
+- **Markets:** a leg on the customer's carrier needs no verified route, so it
+  opens markets whose route is not checked yet; the market still needs sales
+  activation. Cross-border: the customer is the shipper and pays duties (DDP),
+  and the order stays digital-only.
+- **Insurance** covers only legs on our labels; with no such leg it is refused.
+- `deliveryMethod` and `returnMethod` are fixed with the order (trigger).
+- Legal: DIGITISATION_TERMS v3 and USAGE_STORAGE_POLICY v3
+  (ops repo `legal/terms-v3.md`, `legal/usage-storage-policy-v3.md`).
+
 ## What exists and will be reused
 - **Library items:** `LibraryItem` with `source: UPLOAD` and `uploadedById`; content-addressed Garage store `storeLibraryObject` (`apps/api/src/lib/libraryMediaStore.ts`).
 - **Upload path:** `createLibraryRecording` (`apps/api/src/lib/libraryRecordings.ts:185`), with `probeAudio`, `cleanLabels` and the existing `RIGHTS_GRANT` / `RIGHTS_GRANT_VERSION`.

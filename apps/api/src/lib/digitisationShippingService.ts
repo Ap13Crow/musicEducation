@@ -296,7 +296,7 @@ export async function openSystemTicket(tx: any, order: any, subject: string, bod
   return ticket;
 }
 
-export async function queueCustomerMail(tx: any, kind: 'PICKUP_BOOKED' | 'RETURN_SHIPPED' | 'LABEL_READY' | 'PARCEL_RECEIVED' | 'FILES_READY' | 'ORIGINALS_DONATED', order: any, values: Record<string, string>) {
+export async function queueCustomerMail(tx: any, kind: 'PICKUP_BOOKED' | 'RETURN_SHIPPED' | 'LABEL_READY' | 'PARCEL_RECEIVED' | 'FILES_READY' | 'ORIGINALS_DONATED' | 'RETURN_LABEL_NEEDED', order: any, values: Record<string, string>) {
   const user = order.user ?? (await tx.user.findUnique({ where: { id: order.userId }, select: { email: true, profile: { select: { displayName: true, notificationEmail: true } } } }));
   const recipients = recipientAddresses(user?.email ?? null, user?.profile?.notificationEmail);
   if (!recipients.length) return;

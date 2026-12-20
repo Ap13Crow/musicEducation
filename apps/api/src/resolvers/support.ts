@@ -225,7 +225,7 @@ async function presentTicket(prisma: Prisma, ticket: any, viewer: Viewer) {
   };
 }
 
-async function storeAttachments(prisma: Prisma, files: any[] | null | undefined, userId: string | null) {
+export async function storeAttachments(prisma: Prisma, files: any[] | null | undefined, userId: string | null) {
   const list = Array.isArray(files) ? files : [];
   if (!list.length) return [];
   if (!userId) badInput('Please sign in to attach files.');
