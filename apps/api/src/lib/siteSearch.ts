@@ -60,7 +60,9 @@ export const EVENT_SEARCH: SearchSurface = {
 export const EXTERNAL_EVENT_SEARCH: SearchSurface = {
   key: 'externalEvent',
   from: Prisma.sql`"ExternalEventProjection" x`,
-  scope: Prisma.sql`(x."expiresAt" IS NULL OR x."expiresAt" >= now())`,
+  // Bookable only, as on /events: past concerts (Classictic sets no
+  // expiresAt) are not search results.
+  scope: Prisma.sql`(x."startsAt" >= now() AND (x."expiresAt" IS NULL OR x."expiresAt" >= now()))`,
   id: Prisma.sql`x."id"`,
   vector: Prisma.sql`x."searchVector"`,
   similarText: Prisma.sql`library_unaccent(lower(concat_ws(' ', x."title", ${tags('x."instruments"')}, ${tags('x."musicStyles"')}, x."venueName", x."city")))`,

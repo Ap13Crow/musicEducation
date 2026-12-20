@@ -87,3 +87,11 @@ describe('siteSearch exclusions', () => {
     expect(similar.values).toContain('schmidt');
   });
 });
+
+describe('external event search scope', () => {
+  it('finds only events that have not started yet (Classictic sets no expiry)', () => {
+    const scope = (EXTERNAL_EVENT_SEARCH.scope as any).sql as string;
+    expect(scope).toContain('x."startsAt" >= now()');
+    expect(scope).toContain('x."expiresAt" IS NULL OR x."expiresAt" >= now()');
+  });
+});
