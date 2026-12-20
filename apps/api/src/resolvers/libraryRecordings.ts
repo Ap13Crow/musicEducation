@@ -34,6 +34,7 @@ import {
   validateStoragePlans,
 } from '../lib/storagePlans.js';
 import { graceDeadline } from '../lib/storageGrace.js';
+import { BACKUP_CHECK_KEY, onSaleBlockers, parseBackupCheck, storageCapacity } from '../lib/storageCapacity.js';
 import { fxTable } from '../lib/fxRates.js';
 import { linkToken } from '../lib/signedLinks.js';
 import { getFrontendUrl } from './payments.js';
@@ -223,6 +224,12 @@ export const libraryRecordingResolvers = {
       requireRole(user, 'TEACHER', 'ADMIN');
       return teachingRecordings(prisma, user!, query, limit ?? 20, Boolean(includePrivate));
     },
+    // ADMIN: disk, space promised and used, backup check (step 5).
+    async recordingStorageCapacity(_: unknown, __: unknown, { prisma, user }: GraphQLContext) {
+      requireRole(user, 'ADMIN');
+      const capacity = await storageCapacity(prisma as any);
+      return { ...capacity, onSaleBlockers: onSaleBlockers(capacity) };
+    },
     libraryRecordingRightsGrant: () => RIGHTS_GRANT,
     // Any signed-in owner (teacher uploads, digitised records): recordings
     // they deleted, restorable until deleteAfter.
@@ -292,12 +299,31 @@ export const libraryRecordingResolvers = {
       requireRole(user, 'ADMIN');
       const validated = storageCallSync(() => validateStoragePlans(plans));
       const before = await storagePlanSettings(prisma);
+      // On sale only with a verified off-site backup and room on the disk.
+      if (onSale && !before.onSale) {
+        const blockers = onSaleBlockers(await storageCapacity(prisma as any));
+        if (blockers.length) throw new GraphQLError(blockers.join(' '), { extensions: { code: 'BAD_USER_INPUT' } });
+      }
       await prisma.$transaction([
         prisma.adminSetting.upsert({ where: { key: STORAGE_PLANS_KEY }, create: { key: STORAGE_PLANS_KEY, value: JSON.stringify(validated) }, update: { value: JSON.stringify(validated) } }),
         prisma.adminSetting.upsert({ where: { key: STORAGE_ON_SALE_KEY }, create: { key: STORAGE_ON_SALE_KEY, value: String(Boolean(onSale)) }, update: { value: String(Boolean(onSale)) } }),
       ]);
       await auditAdminChange(prisma as any, user!.id, { area: 'recordings', action: 'set-storage-plans', target: STORAGE_PLANS_KEY, before, after: { plans: validated, onSale: Boolean(onSale) } });
       return presentAdminPlans(prisma);
+    },
+    // The operator's record of a verified off-site backup of the private
+    // recordings: where it is and which file was restored as the test.
+    async recordStorageBackupCheck(_: unknown, { location, restoredFile, note }: { location: string; restoredFile: string; note?: string | null }, { prisma, user }: GraphQLContext) {
+      requireRole(user, 'ADMIN');
+      const clean = (value: unknown, max: number) => String(value ?? '').replace(/\s+/g, ' ').trim().slice(0, max);
+      const check = { checkedAt: new Date().toISOString(), location: clean(location, 300), restoredFile: clean(restoredFile, 300), note: clean(note, 1000) || null, checkedBy: user!.id };
+      if (!check.location) throw new GraphQLError('Say where the off-site backup is (provider, bucket or host).', { extensions: { code: 'BAD_USER_INPUT' } });
+      if (!check.restoredFile) throw new GraphQLError('Name the recording file you restored from the backup as the test.', { extensions: { code: 'BAD_USER_INPUT' } });
+      const before = parseBackupCheck((await prisma.adminSetting.findUnique({ where: { key: BACKUP_CHECK_KEY } }))?.value);
+      await prisma.adminSetting.upsert({ where: { key: BACKUP_CHECK_KEY }, create: { key: BACKUP_CHECK_KEY, value: JSON.stringify(check) }, update: { value: JSON.stringify(check) } });
+      await auditAdminChange(prisma as any, user!.id, { area: 'recordings', action: 'record-backup-check', target: BACKUP_CHECK_KEY, before, after: check });
+      const capacity = await storageCapacity(prisma as any);
+      return { ...capacity, onSaleBlockers: onSaleBlockers(capacity) };
     },
     // Extra space for one teacher, in GB (0 removes it), with a note.
     async setRecordingStorageBonus(_: unknown, { userId, gigabytes, note }: { userId: string; gigabytes: number; note?: string | null }, { prisma, user }: GraphQLContext) {

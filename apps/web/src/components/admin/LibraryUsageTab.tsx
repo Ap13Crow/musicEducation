@@ -2,6 +2,7 @@
 
 import { RecordingStorageCard } from './RecordingStorageCard';
 import { StoragePlansCard } from './StoragePlansCard';
+import { StorageCapacityCard } from './StorageCapacityCard';
 import { RecordingReleaseRequests } from './RecordingReleaseRequests';
 import { useState } from 'react';
 import Link from 'next/link';
@@ -279,6 +280,7 @@ export function LibraryUsageTab() {
 
       <RecordingReleaseRequests />
       <RecordingStorageCard />
+      <StorageCapacityCard />
       <StoragePlansCard />
 
       <div className="card overflow-hidden p-0">

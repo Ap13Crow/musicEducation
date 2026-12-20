@@ -633,6 +633,45 @@ type LessonLibraryFolder {
 
 # One Library item or one folder attached to a lesson. item is null when the
 # item has since been removed from the Library.
+# Bytes are Floats (GraphQL Int is 32-bit).
+type RecordingStorageDisk {
+  totalBytes: Float!
+  freeBytes: Float!
+  usedBytes: Float!
+  usedRatio: Float!
+}
+
+type RecordingStorageBackupCheck {
+  checkedAt: String!
+  location: String!
+  restoredFile: String!
+  note: String
+}
+
+type RecordingStorageCapacity {
+  # Null when Garage's metrics cannot be read.
+  disk: RecordingStorageDisk
+  teachers: Int!
+  freeBytesPerTeacher: Float!
+  bonusBytes: Float!
+  activePlans: Int!
+  planBytes: Float!
+  # What admins (no limit) store privately.
+  adminBytes: Float!
+  # Teachers' free space + bonuses + active plans + admins' use.
+  promisedBytes: Float!
+  promisedRatio: Float
+  # Private and pending recordings actually stored.
+  recordingsBytes: Float!
+  # New plans and upgrades are paused (promised above 150% of the disk).
+  plansPaused: Boolean!
+  backup: RecordingStorageBackupCheck
+  backupCurrent: Boolean!
+  warnings: [String!]!
+  # Why plans cannot be put on sale now (empty: they can).
+  onSaleBlockers: [String!]!
+}
+
 type LessonLibraryReference {
   id: ID!
   note: String
@@ -3734,6 +3773,8 @@ type Query {
   teachingRecordings(query: String, limit: Int, includePrivate: Boolean): [LibraryItem!]!
   # The rights grant an uploader confirms for a recording under copyright.
   libraryRecordingRightsGrant: String!
+  # ADMIN: disk, space promised and used, off-site backup check (step 5).
+  recordingStorageCapacity: RecordingStorageCapacity!
   # Signed in: the caller's deleted recordings, restorable until deleteAfter.
   myDeletedRecordings: [LibraryItem!]!
   recordingReleaseRules: RecordingReleaseRules!
@@ -4080,7 +4121,11 @@ type Mutation {
   changeStoragePlan(planId: ID!): RecordingStorage!
   setStoragePlanAutoRenew(autoRenew: Boolean!): RecordingStorage!
   # Admins: the plans and prices, and the on-sale switch.
+  # Putting plans on sale needs a verified off-site backup (at most 35 days
+  # old) and the space promised at most 150% of the disk.
   updateStoragePlans(plans: [StoragePlanInput!]!, onSale: Boolean!): AdminStoragePlans!
+  # ADMIN: record a verified off-site backup of the private recordings.
+  recordStorageBackupCheck(location: String!, restoredFile: String!, note: String): RecordingStorageCapacity!
   reorderLessonLibraryReferences(lessonId: ID!, ids: [ID!]!): [LessonLibraryReference!]!
   importBnfAudio(lessonId: ID!, libraryItemId: ID!, page: Int): Lesson!
 

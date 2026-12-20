@@ -53,7 +53,7 @@ export function StoragePlansCard() {
       </div>
       <p className="px-4 pt-3 text-xs text-gray-500">
         Extra space for teachers on top of the free space, billed monthly. Prices are set in CHF; teachers pay in CHF, EUR, USD or GBP at today&rsquo;s
-        ECB rate, rounded to a whole unit and fixed when their plan starts. Put plans on sale only after the capacity check and the off-site backup.
+        ECB rate, rounded to a whole unit and fixed when their plan starts. Plans can go on sale only with a verified off-site backup and room on the disk (see Recording storage capacity above).
       </p>
       {error && <p className="p-4 text-sm text-red-700">{error.message}</p>}
       {rows && (

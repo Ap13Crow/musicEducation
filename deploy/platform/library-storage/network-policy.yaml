@@ -1,5 +1,6 @@
 # S3 API reachable only from the application (api, worker, audio-restorer);
-# the RPC and admin ports are never exposed beyond the pod.
+# the admin port (3903) only from the API, which reads /metrics for its
+# capacity check and holds no admin token; the RPC port never leaves the pod.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -20,3 +21,10 @@ spec:
       ports:
         - protocol: TCP
           port: 3900
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: api
+      ports:
+        - protocol: TCP
+          port: 3903

@@ -10,8 +10,8 @@ import { GB } from './recordingStorage.js';
 // A plan adds space on top of the free 5 GB (decision 1): Storage 20 / 50 /
 // 100 / 200 for CHF 5 / 10 / 15 / 20 a month. Plans and CHF prices are
 // admin settings; nothing is sold until an admin sets
-// recordings.storage.plansOnSale = "true" (the capacity check and the
-// off-site backup come first - plan step 5).
+// recordings.storage.plansOnSale = "true", which needs a verified off-site
+// backup and room on the disk (lib/storageCapacity.ts, step 5).
 //
 // CHF is the baseline (decision 4): each person pays in CHF, EUR, USD or
 // GBP, converted at the ECB reference rate and rounded to a whole unit. The
@@ -83,6 +83,15 @@ export function localPriceCents(priceChf: number, currency: StorageCurrency, tab
   const rate = table[currency];
   if (!table.CHF || !rate) throw new StoragePlanError(`No exchange rate for ${currency}.`);
   return Math.max(1, Math.round((priceChf / table.CHF) * rate)) * 100;
+}
+
+// Step 5: no new space is sold while the space promised passes 150% of the
+// disk (lib/storageCapacity.ts).
+async function assertCapacityForPlans(prisma: PrismaClient) {
+  const { storageCapacity } = await import('./storageCapacity.js');
+  if ((await storageCapacity(prisma)).plansPaused) {
+    throw new StoragePlanError('New storage plans are paused for the moment - please try again later or contact us.');
+  }
 }
 
 export async function storagePlanSettings(prisma: PrismaClient) {
@@ -175,6 +184,7 @@ export async function createStorageCheckout(
   if (user.role !== 'TEACHER') throw new StoragePlanError('Storage plans are for teachers.');
   const offer = await storagePlanOffer(prisma, currency);
   if (!offer.onSale) throw new StoragePlanError('Storage plans are not on sale yet.');
+  await assertCapacityForPlans(prisma);
   const plan = offer.plans.find((candidate) => candidate.id === planId);
   if (!plan) throw new StoragePlanError('Unknown storage plan.');
   if (storageSubscriptionActive(await currentStorageSubscription(prisma, user.id))) {
@@ -251,6 +261,8 @@ export async function changeStoragePlan(prisma: PrismaClient, userId: string, pl
   const plan = offer.plans.find((candidate) => candidate.id === planId);
   if (!plan) throw new StoragePlanError('Unknown storage plan.');
   const bytes = plan.gigabytes * GB;
+  // Upgrades promise more space: paused like new plans (downgrades never).
+  if (bytes > Number(row.bytes)) await assertCapacityForPlans(prisma);
   if (usedBytes > freeBytes + bytes) {
     throw new StoragePlanError(`Your private recordings use more than ${plan.gigabytes + Math.round(freeBytes / GB)} GB. Delete or publish some before you choose this plan.`);
   }

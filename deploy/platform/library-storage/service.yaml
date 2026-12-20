@@ -14,3 +14,10 @@ spec:
     - name: s3
       port: 3900
       targetPort: s3
+    # Read-only disk metrics (garage_local_disk_*) for the API's capacity
+    # check (teacher recordings, step 5). The admin endpoints on this port
+    # need the admin token, which the API does not have. Numeric target:
+    # declaring the port in the StatefulSet would restart Garage.
+    - name: metrics
+      port: 3903
+      targetPort: 3903

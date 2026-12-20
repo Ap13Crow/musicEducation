@@ -117,10 +117,11 @@ This builds digitisation slice 6 once, for both digitised items and teacher uplo
 - **Usage** is computed in SQL from the media of the user's non-public items, counting each file once. It is cached per request.
 
 ## Capacity
-- **Today:** the Garage volume is 900 GiB; the disk has 655 GB free.
+- **Today (measured 2026-12-20):** Garage's data disk (`/data`, data-vg, shared with other data on the node) is **421.6 GB, 361.5 GB free**; Garage itself stores 32 GB. The PersistentVolume's "900Gi" is only a label, and Garage's layout capacity (350 GB) does not limit writes. The earlier "900 GiB / 655 GB free" was wrong.
 - **Admin overview:** the total space promised (sum of all limits), the space actually used, and the disk's free space.
 - **Warnings:** an e-mail to admins when used space passes 70% of the disk; paid plans stop being offered when the space promised would pass 150% of the disk.
 - **Before the first paid plan is sold:** an off-site backup of private recordings. People pay to keep them, so a single copy is not enough. This is the same prerequisite as in the digitisation plan.
+- **Built (step 5):** `lib/storageCapacity.ts`. The disk comes from Garage's own metrics (`garage_local_disk_total/_avail{volume="data"}`, `GARAGE_METRICS_URL=http://garage:3903/metrics`; the Service and NetworkPolicy open port 3903 to the API only, which holds no admin token). Promised = every teacher's free space + bonuses + active plans + admins' own private use. Hourly: staff e-mail at 70% disk (again after 7 days while above) and when promised > 150% of the disk; above 150% new plans and upgrades are refused (downgrades never); an unknown disk never pauses. Plans can be put on sale only with an off-site backup check recorded by an admin (where, which file was test-restored) at most 35 days old (`recordStorageBackupCheck`, audited); the check must be repeated. Admin → Library use → Recording storage capacity. **No off-site backup exists yet** (the Postgres backup is local too): the target is the user's decision.
 
 ## Legal
 Terms and privacy are updated and versioned on deploy:
