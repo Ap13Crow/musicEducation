@@ -52,8 +52,11 @@ export const adminResolvers = {
         }),
         prisma.user.count({ where: { role: 'STUDENT', status: 'ACTIVE' } }),
         prisma.event.count({ where: { isPublished: true, startsAt: { gte: now } } }),
+        // Same rule as the /events list: not started yet, and not expired.
+        // Classictic sets no expiresAt, so without the start date every
+        // concert ever imported was counted (14,595 past ones, Dec 2026).
         prisma.externalEventProjection.count({
-          where: { OR: [{ expiresAt: null }, { expiresAt: { gte: now } }] },
+          where: { startsAt: { gte: now }, OR: [{ expiresAt: null }, { expiresAt: { gte: now } }] },
         }),
         prisma.libraryItem.count({ where: { category: 'SHEET_MUSIC', hiddenAt: null, visibility: 'PUBLIC' } }),
         prisma.libraryItem.count({ where: { category: 'AUDIO_RECORDING', hiddenAt: null, visibility: 'PUBLIC' } }),

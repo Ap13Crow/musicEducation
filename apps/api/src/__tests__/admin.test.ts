@@ -433,4 +433,24 @@ describe('platformStats', () => {
     expect(stats).toEqual({ totalCourses: 0, totalTeachers: 2, totalStudents: 1, totalEvents: 7148, totalScores: 1677, totalRecordings: 20 });
     expect(libraryCount).toHaveBeenCalledWith({ where: { category: 'SHEET_MUSIC', hiddenAt: null, visibility: 'PUBLIC' } });
   });
+
+  it('counts only bookable events: past external ones without an expiry (Classictic) are left out', async () => {
+    const externalCount = jest.fn().mockResolvedValue(0);
+    const eventCount = jest.fn().mockResolvedValue(0);
+    const prisma = fakePrisma({
+      user: { count: jest.fn().mockResolvedValue(0) },
+      teacherProfile: { count: jest.fn().mockResolvedValue(0) },
+      course: { count: jest.fn().mockResolvedValue(0) },
+      event: { count: eventCount },
+      externalEventProjection: { count: externalCount },
+      libraryItem: { count: jest.fn().mockResolvedValue(0) },
+    });
+
+    await adminResolvers.Query.platformStats(null, {}, { prisma, user: null } as any);
+
+    const external = externalCount.mock.calls[0][0].where;
+    expect(external.startsAt.gte).toBeInstanceOf(Date);
+    expect(external.OR).toEqual([{ expiresAt: null }, { expiresAt: { gte: external.startsAt.gte } }]);
+    expect(eventCount.mock.calls[0][0].where).toMatchObject({ isPublished: true, startsAt: { gte: expect.any(Date) } });
+  });
 });
