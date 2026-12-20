@@ -2192,9 +2192,18 @@ model DigitisationOrder {
   // that takes the money. Fixed at creation; a trigger refuses changes.
   merchant           String                  @default("LLC")
   merchantAccountRef String?
-  // DROP_OFF (every new order: prepaid label, handed in at a carrier
-  // location); COURIER_PICKUP only on orders from before (067).
+  // DROP_OFF (our prepaid label, handed in at a carrier location),
+  // OWN_CARRIER (the customer ships with a carrier of their own, 074);
+  // COURIER_PICKUP only on orders from before (067).
   deliveryMethod     String                  @default("COURIER_PICKUP")
+  // LABEL (our prepaid return label) or OWN_LABEL (the customer sends us a
+  // prepaid label of their carrier); null when the originals stay (074).
+  returnMethod       String?
+  // The customer's own inbound parcel: { carrier, trackingNumber, shippedAt }.
+  ownShipment        Json?
+  // The customer's prepaid return label: { sha256, name, contentType, size,
+  // carrier, trackingNumber, uploadedAt } (file in the Library store).
+  returnLabel        Json?
   createdAt          DateTime                @default(now())
   updatedAt          DateTime                @default(now()) @updatedAt
   libraryItems       LibraryItem[]           @relation("DigitisationOrderRecordings")

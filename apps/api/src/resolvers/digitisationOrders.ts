@@ -11,9 +11,15 @@ import {
   STATUS_LABELS,
   checkoutTotals,
   customerCanCancel,
+  DELIVERY_METHOD_FOR,
+  RETURN_METHOD_FOR,
   formatOrderNumber,
+  orderSteps,
+  parseShippingChoice,
+  labAddressLines,
   validateAddress,
   type OrderStatus,
+  type ShippingChoice,
   type OriginalsChoice,
 } from '../lib/digitisationOrders.js';
 import { digitisationOrderMail } from '../lib/digitisationMail.js';
@@ -168,19 +174,34 @@ async function prepareCheckout(prisma: Prisma, input: any, user: GraphQLContext[
   if (!ORIGINALS_CHOICES.includes(originals)) badInput('Choose what happens to your originals.');
   const wantReturn = originals === 'RETURN';
   const declaredValueCents = Math.trunc(Number(input?.declaredValueCents ?? 0));
+  // Our prepaid label, or the customer's own carrier - per leg.
+  let inboundShipping: ShippingChoice;
+  let returnShipping: ShippingChoice | null;
+  try {
+    inboundShipping = parseShippingChoice(input?.inboundShipping);
+    returnShipping = wantReturn ? parseShippingChoice(input?.returnShipping) : null;
+  } catch (error) {
+    if (error instanceof OrderInputError) return badInput(error.message);
+    throw error;
+  }
+  const ownInbound = inboundShipping === 'OWN';
+  const ownReturn = returnShipping === 'OWN';
 
   // The routes of this market. A route that has not passed its live checks
-  // is off: no checkout. Admins may try a configured route only on a test
-  // order (Stripe test payment, EasyPost test labels, nothing is bought).
+  // is off: no checkout on our label. Admins may try a configured route only
+  // on a test order (Stripe test payment, EasyPost test labels, nothing is
+  // bought). A leg the customer ships with their own carrier needs no route
+  // of ours (user decision 2026-12-20): the route row still names the lab.
   const inboundRoute = await loadRoute(prisma, quote.country, 'INBOUND');
   const returnRoute = wantReturn ? await loadRoute(prisma, quote.country, 'RETURN') : null;
   const lab: (RouteLab & { name: string; enabled: boolean }) | null = inboundRoute ? await prisma.digitisationLab.findUnique({ where: { code: inboundRoute.labCode } }) : null;
   const adminTrial = isAdmin && sellerMode === 'TEST';
   const usable = (route: Route | null) => Boolean(route && (route.enabled || (adminTrial && route.carrier && route.service && route.carrierAccountIds.length)));
   const country = DIGITISATION_COUNTRIES.find((entry) => entry.code === quote.country)?.name ?? quote.country;
-  if (!usable(inboundRoute) || !lab) problems.push(`We cannot send shipping labels in ${country} yet.`);
+  if (!lab) problems.push(`We cannot accept parcels from ${country} yet.`);
   else if (!lab.enabled) problems.push('We cannot accept parcels at the moment.');
-  if (wantReturn && !usable(returnRoute)) problems.push(`We cannot return originals to ${country} yet - choose donation or recycling, or contact us.`);
+  else if (!ownInbound && !usable(inboundRoute)) problems.push(`We cannot send shipping labels in ${country} yet - choose to send the parcel with your own carrier, or contact us.`);
+  if (wantReturn && !ownReturn && !usable(returnRoute)) problems.push(`We cannot send return labels to ${country} yet - send us a prepaid label of your own carrier, choose donation or recycling, or contact us.`);
   if (returnRoute && inboundRoute && returnRoute.labCode !== inboundRoute.labCode) problems.push('Shipping is not configured correctly for your country - please contact us.');
 
   // Quotes: checked strictly when placing the order, shown when valid for
@@ -212,8 +233,8 @@ async function prepareCheckout(prisma: Prisma, input: any, user: GraphQLContext[
     const row = await prisma.digitisationRateQuote.findUnique({ where: { id: String(id) } });
     return row && row.userId === user.id && row.routeId === route.id && row.mode === sellerMode && row.expiresAt > new Date() ? presentRouteQuote(row) : null;
   };
-  const inboundQuote = await legQuote(inboundRoute, input?.inboundRateId, addresses?.sender ?? null);
-  const returnQuote = wantReturn ? await legQuote(returnRoute, input?.returnRateId, addresses ? addresses.ret ?? addresses.sender : null) : null;
+  const inboundQuote = ownInbound ? null : await legQuote(inboundRoute, input?.inboundRateId, addresses?.sender ?? null);
+  const returnQuote = wantReturn && !ownReturn ? await legQuote(returnRoute, input?.returnRateId, addresses ? addresses.ret ?? addresses.sender : null) : null;
 
   // Estimated import charges of cross-border legs, kept apart from transport
   // and from each other (duty, tax, brokerage). The inbound treatment
@@ -236,6 +257,9 @@ async function prepareCheckout(prisma: Prisma, input: any, user: GraphQLContext[
     const fx = await fxTable();
     for (const [leg, route, customsCase] of [['INBOUND', inboundRoute, inboundCase], ['RETURN', returnRoute, 'RETURN']] as const) {
       if (!route || !isCrossBorder(route, lab)) continue;
+      // With their own carrier the customer handles export, import and
+      // their charges themselves (terms: duties paid by the sender).
+      if ((leg === 'INBOUND' && ownInbound) || (leg === 'RETURN' && ownReturn)) continue;
       const status = customsCaseStatus(route, customsCase as CustomsCase, { wetCleaned, trial: adminTrial });
       if (!status.open) {
         const message =
@@ -262,6 +286,8 @@ async function prepareCheckout(prisma: Prisma, input: any, user: GraphQLContext[
       declaredValueCents,
       insured: input?.insured === true,
       rules: list.rules,
+      inboundShipping,
+      returnShipping: returnShipping ?? undefined,
       shipping: {
         inbound: inboundQuote ? { amountCents: inboundQuote.amountCents, label: inboundQuote.label, rawCents: inboundQuote.rawCents, rawCurrency: inboundQuote.rawCurrency } : null,
         ret: returnQuote ? { amountCents: returnQuote.amountCents, label: returnQuote.label, rawCents: returnQuote.rawCents, rawCurrency: returnQuote.rawCurrency } : null,
@@ -285,10 +311,14 @@ async function prepareCheckout(prisma: Prisma, input: any, user: GraphQLContext[
     media,
     routes: { inbound: inboundRoute, ret: returnRoute },
     quotes: { inbound: inboundQuote, ret: returnQuote },
+    shippingChoice: { inbound: inboundShipping, ret: returnShipping },
     importCharges,
     declaredValueCents,
-    adminTrial: adminTrial && !(inboundRoute?.enabled ?? false),
-    customsDeclaration: Boolean(inboundRoute && lab && isCrossBorder(inboundRoute, lab)),
+    adminTrial: adminTrial && !ownInbound && !(inboundRoute?.enabled ?? false),
+    customsDeclaration: Boolean(!ownInbound && inboundRoute && lab && isCrossBorder(inboundRoute, lab)),
+    // The customer ships across a border with their own carrier: they
+    // declare the parcel and pay duties and taxes (DDP).
+    ownCrossBorder: Boolean(lab && quote.country !== lab.country && (ownInbound || ownReturn)),
     merchant,
     pilot,
     // false: nobody sells to this country right now (Swiss pilot off).
@@ -313,6 +343,22 @@ export function presentOrder(order: any, viewer: { id: string; role: string }) {
   return {
     seller: { ...sellerInfo(merchant, accepted, order.deliveryMethod ?? 'COURIER_PICKUP'), mode: order.quote?.sellerMode ?? null },
     deliveryMethod: order.deliveryMethod ?? 'COURIER_PICKUP',
+    // LABEL or OWN_LABEL; orders from before 074 that return originals: LABEL.
+    returnMethod: order.returnMethod ?? (order.originalsChoice === 'RETURN' ? 'LABEL' : null),
+    steps: orderSteps(order.deliveryMethod),
+    ownShipment: order.ownShipment ?? null,
+    returnLabel: order.returnLabel
+      ? {
+          name: order.returnLabel.name,
+          carrier: order.returnLabel.carrier ?? null,
+          trackingNumber: order.returnLabel.trackingNumber ?? null,
+          uploadedAt: order.returnLabel.uploadedAt,
+          // The file, for the owner and the lab (signed, 6 hours).
+          url: owner || isAdmin ? `/api/digitisation/orders/${encodeURIComponent(order.number)}/return-label?t=${linkToken('return-label', order.id)}` : null,
+        }
+      : null,
+    canReportShipment: owner && order.deliveryMethod === 'OWN_CARRIER' && ['AWAITING_PARCEL', 'IN_TRANSIT'].includes(order.status),
+    canUploadReturnLabel: owner && order.returnMethod === 'OWN_LABEL' && !['COMPLETED', 'CANCELLED', 'REFUNDED', 'PENDING_PAYMENT'].includes(order.status),
     recordings: recordings.map((item: any) => ({ id: item.id, title: item.title })),
     // Signed for the owner (and admins): the route needs no sign-in.
     zipUrl:
@@ -392,14 +438,15 @@ export async function loadOrder(prisma: Prisma, number: string, viewer: { id: st
 
 async function queueOrderMail(
   tx: any,
-  kind: 'ORDER_CONFIRMED' | 'PILOT_ORDER_CONFIRMED' | 'ORDER_CANCELLED',
+  kind: 'ORDER_CONFIRMED' | 'PILOT_ORDER_CONFIRMED' | 'OWN_CARRIER_CONFIRMED' | 'ORDER_CANCELLED',
   order: any,
   user: { email: string | null; profile?: { displayName?: string | null; notificationEmail?: string | null } | null },
+  values: Record<string, string> = {},
 ) {
   const recipients = recipientAddresses(user.email, user.profile?.notificationEmail);
   if (!recipients.length) return;
   const name = user.profile?.displayName || user.email?.split('@')[0] || 'there';
-  const { subject, html } = await digitisationOrderMail(tx, kind, order, { name }, getFrontendUrl());
+  const { subject, html } = await digitisationOrderMail(tx, kind, order, { name, ...values }, getFrontendUrl());
   await enqueueMail(tx, { kind: 'DIGITISATION', recipients, subject, html });
 }
 
@@ -610,10 +657,15 @@ export async function applyPaidDigitisationCheckout(
   }
 
   let moved = false;
+  // With their own carrier there is no label to issue: the order waits for
+  // the parcel straight away.
+  const ownCarrier = order.deliveryMethod === 'OWN_CARRIER';
+  const paidStatus = !amountMatches ? 'ON_HOLD' : ownCarrier ? 'AWAITING_PARCEL' : 'PAID';
+  const labForMail = ownCarrier ? await prisma.digitisationLab.findUnique({ where: { code: order.labCode } }) : null;
   await prisma.$transaction(async (tx: any) => {
     const result = await tx.digitisationOrder.updateMany({
       where: { id: order.id, status: 'PENDING_PAYMENT' },
-      data: { status: amountMatches ? 'PAID' : 'ON_HOLD', paidAt: new Date() },
+      data: { status: paidStatus, paidAt: new Date() },
     });
     if (result.count === 0) return;
     moved = true;
@@ -629,7 +681,9 @@ export async function applyPaidDigitisationCheckout(
         type: 'PAID',
         message: order.deliveryMethod === 'DROP_OFF'
           ? 'Payment received - thank you! Your prepaid shipping label follows shortly.'
-          : 'Payment received - thank you! We are booking the courier pickup.',
+          : ownCarrier
+            ? 'Payment received - thank you! Please send your parcel to our studio with the carrier of your choice.'
+            : 'Payment received - thank you! We are booking the courier pickup.',
         data: { sessionId: session.id, merchant: merchant.code },
       },
     });
@@ -643,9 +697,13 @@ export async function applyPaidDigitisationCheckout(
         },
       });
     }
-    await queueOrderMail(tx, merchant.code === 'APOLLON_CH' ? 'PILOT_ORDER_CONFIRMED' : 'ORDER_CONFIRMED', { ...order, status: amountMatches ? 'PAID' : 'ON_HOLD' }, order.user);
+    if (ownCarrier && amountMatches) {
+      await queueOrderMail(tx, 'OWN_CARRIER_CONFIRMED', { ...order, status: paidStatus }, order.user, { labAddress: labAddressLines(labForMail, order.number).join('\n') });
+    } else {
+      await queueOrderMail(tx, merchant.code === 'APOLLON_CH' ? 'PILOT_ORDER_CONFIRMED' : 'ORDER_CONFIRMED', { ...order, status: paidStatus }, order.user);
+    }
   });
-  if (!amountMatches || !moved) return;
+  if (!amountMatches || !moved || ownCarrier) return;
   // Buy the prepaid label right away (the job also runs every 2 minutes).
   // Orders placed before drop-off shipping keep their courier booking.
   if (order.deliveryMethod === 'DROP_OFF') kickDropOffLabels(prisma);
@@ -693,6 +751,14 @@ export async function handleDigitisationMerchantWebhook(
 }
 
 export const digitisationOrderResolvers = {
+  DigitisationOrder: {
+    // Own carrier: where the customer sends the parcel (once paid).
+    async sendTo(order: any, _: unknown, { prisma }: GraphQLContext) {
+      if (order.deliveryMethod !== 'OWN_CARRIER' || ['PENDING_PAYMENT', 'CANCELLED', 'REFUNDED'].includes(order.status)) return null;
+      const lab = await prisma.digitisationLab.findUnique({ where: { code: order.labCode } });
+      return lab ? labAddressLines(lab, order.number) : null;
+    },
+  },
   Query: {
     // Public: the full checkout total for a basket and options (no order
     // is created). Signed-in or not, so the summary can show it early.
@@ -710,6 +776,9 @@ export const digitisationOrderResolvers = {
         serviceCents: prepared.totals.serviceCents,
         totalCents: prepared.totals.totalCents,
         shippingEstimated: prepared.totals.shippingEstimated,
+        inboundShipping: prepared.shippingChoice.inbound,
+        returnShipping: prepared.shippingChoice.ret,
+        ownCrossBorder: prepared.ownCrossBorder,
         lab: prepared.lab ? { code: prepared.lab.code, name: prepared.lab.name, country: prepared.lab.country } : null,
         policies: prepared.policies,
         // Estimated import charges per cross-border leg, with who pays them.
@@ -728,6 +797,10 @@ export const digitisationOrderResolvers = {
       const empty = (problems: string[], mode = 'TEST') => ({ inbound: [], returnOptions: [], problems, mode });
       const prepared = await prepareCheckout(prisma, { ...input, inboundRateId: null, returnRateId: null }, user);
       const blocking = prepared.problems.filter((problem) => !problem.startsWith('Get the price'));
+      const quoteInbound = prepared.shippingChoice.inbound === 'LABEL';
+      const quoteReturn = prepared.originals === 'RETURN' && prepared.shippingChoice.ret === 'LABEL';
+      // Every leg on the customer's own carrier: nothing of ours to price.
+      if (!quoteInbound && !quoteReturn && !blocking.length) return empty([], prepared.sellerMode ?? 'TEST');
       if (!prepared.lab || !prepared.routes.inbound || blocking.length) return empty(blocking.length ? blocking : ['Shipping is not available for your country yet.']);
       let sender: PostalAddress;
       let ret: PostalAddress | null = null;
@@ -746,8 +819,8 @@ export const digitisationOrderResolvers = {
       const mode = prepared.sellerMode!;
       const base = { userId: user.id, lab: prepared.lab, currency: prepared.quote.currency, itemCount: prepared.quote.itemCount, media: prepared.media, declaredValueCents: prepared.declaredValueCents, mode, customsCase: customsCaseFor(prepared.originals) };
       try {
-        const inbound = await quoteRoute(prisma, { ...base, route: prepared.routes.inbound, customer: sender });
-        const back = prepared.originals === 'RETURN' && prepared.routes.ret ? await quoteRoute(prisma, { ...base, route: prepared.routes.ret, customer: ret ?? sender, customsCase: 'RETURN' }) : null;
+        const inbound = quoteInbound ? await quoteRoute(prisma, { ...base, route: prepared.routes.inbound, customer: sender }) : { quote: null, problem: null };
+        const back = quoteReturn && prepared.routes.ret ? await quoteRoute(prisma, { ...base, route: prepared.routes.ret, customer: ret ?? sender, customsCase: 'RETURN' }) : null;
         const problems = [inbound.problem, back?.problem].filter((problem): problem is string => Boolean(problem));
         const present = (entry: any) => ({ ...entry, dropOffCarrier: entry.dropOff?.carrierName ?? null, dropOffUrl: entry.dropOff?.url ?? null });
         return { inbound: inbound.quote ? [present(inbound.quote)] : [], returnOptions: back?.quote ? [present(back.quote)] : [], problems, mode };
@@ -806,10 +879,13 @@ export const digitisationOrderResolvers = {
       if (prepared.problems.length) badInput(prepared.problems.join(' '));
       const lab = prepared.lab!;
       const merchant = prepared.merchant;
-      if (!prepared.quotes.inbound) badInput('Get the price for shipping to our studio first.');
-      if (prepared.originals === 'RETURN' && !prepared.quotes.ret) badInput('Get the price for the return of your originals first.');
+      const choice = prepared.shippingChoice;
+      const deliveryMethod = DELIVERY_METHOD_FOR[choice.inbound];
+      const returnMethod = choice.ret ? RETURN_METHOD_FOR[choice.ret] : null;
+      if (choice.inbound === 'LABEL' && !prepared.quotes.inbound) badInput('Get the price for shipping to our studio first.');
+      if (choice.ret === 'LABEL' && !prepared.quotes.ret) badInput('Get the price for the return of your originals first.');
       const [inboundRow, returnRow] = await Promise.all([
-        prisma.digitisationRateQuote.findUnique({ where: { id: prepared.quotes.inbound!.id } }),
+        prepared.quotes.inbound ? prisma.digitisationRateQuote.findUnique({ where: { id: prepared.quotes.inbound.id } }) : null,
         prepared.quotes.ret ? prisma.digitisationRateQuote.findUnique({ where: { id: prepared.quotes.ret.id } }) : null,
       ]);
       // Price, payment and label in one mode; every leg on a named account.
@@ -837,7 +913,8 @@ export const digitisationOrderResolvers = {
       const allLines = [...prepared.totals.lines, ...prepared.totals.extraLines];
       const account = await prisma.user.findUnique({ where: { id: user.id }, select: { email: true } });
       const order = await prisma.$transaction(async (tx: any) => {
-        if (!(await claimQuotes(tx, [inboundRow!.id, ...(returnRow ? [returnRow.id] : [])]))) {
+        const quoteIds = [inboundRow?.id, returnRow?.id].filter((id): id is string => Boolean(id));
+        if (quoteIds.length && !(await claimQuotes(tx, quoteIds))) {
           badInput('This shipping price was used for another order - please review the price again.');
         }
         const [{ nextval }] = await tx.$queryRaw`SELECT nextval('"DigitisationOrder_number_seq"')::int AS nextval`;
@@ -869,7 +946,8 @@ export const digitisationOrderResolvers = {
             currency: prepared.totals.currency,
             merchant: merchant.code,
             merchantAccountRef,
-            deliveryMethod: NEW_ORDER_DELIVERY,
+            deliveryMethod,
+            returnMethod,
             originalsChoice: prepared.originals,
             pickupAddress,
             returnAddress: returnAddress ?? undefined,
@@ -884,8 +962,9 @@ export const digitisationOrderResolvers = {
               serviceCents: prepared.totals.serviceCents,
               shippingEstimated: prepared.totals.shippingEstimated,
               shipping: {
-                method: NEW_ORDER_DELIVERY,
-                inbound: routeSnapshot(inboundRow),
+                method: deliveryMethod,
+                returnMethod,
+                inbound: inboundRow ? routeSnapshot(inboundRow) : null,
                 return: returnRow ? routeSnapshot(returnRow) : null,
                 importCharges: prepared.importCharges,
               },
@@ -898,7 +977,11 @@ export const digitisationOrderResolvers = {
             events: {
               create: [{
                 type: 'CREATED',
-                message: `Order placed: ${prepared.quote.itemCount} item${prepared.quote.itemCount === 1 ? '' : 's'}. After payment you get a prepaid ${prepared.quotes.inbound!.label} label to drop the parcel off.`,
+                message: `Order placed: ${prepared.quote.itemCount} item${prepared.quote.itemCount === 1 ? '' : 's'}. ${
+                  prepared.quotes.inbound
+                    ? `After payment you get a prepaid ${prepared.quotes.inbound.label} label to drop the parcel off.`
+                    : 'After payment, send the parcel to our studio with the carrier of your choice; the address and the packing slip are on your order page.'
+                }`,
                 actorId: user.id,
                 data: { merchant: merchant.code },
               }],
@@ -966,6 +1049,17 @@ export const digitisationOrderResolvers = {
       requireRole(user, 'ADMIN');
       const order = await loadOrder(prisma, number, user!);
       const dropOff = order.deliveryMethod === 'DROP_OFF';
+      // Own carrier: no label - releasing the hold lets the order wait for the parcel.
+      if (order.deliveryMethod === 'OWN_CARRIER') {
+        if (order.status !== 'ON_HOLD' || !order.paidAt) badInput('This order has no label of ours - the customer sends the parcel themselves.');
+        if (approvedCostCents != null) badInput('There is no carrier price to approve - the customer sends the parcel themselves.');
+        await prisma.$transaction(async (tx: any) => {
+          const moved = await tx.digitisationOrder.updateMany({ where: { id: order.id, status: 'ON_HOLD' }, data: { status: 'AWAITING_PARCEL' } });
+          if (!moved.count) badInput('The order changed meanwhile - please reload.');
+          await tx.orderEvent.create({ data: { orderId: order.id, type: 'HOLD_RELEASED', actorId: user!.id, message: 'Please send your parcel to our studio - the address is on this page.' } });
+        });
+        return presentOrder(await loadOrder(prisma, number, user!), user!);
+      }
       if (!['PAID', 'ON_HOLD'].includes(order.status) || !order.paidAt) badInput(dropOff ? 'Only a paid order without a label can be retried.' : 'Only a paid order without a booked pickup can be booked again.');
       if (approvedCostCents != null && (!dropOff || !Number.isInteger(approvedCostCents) || approvedCostCents <= 0)) badInput('An approved cost is a positive amount in cents, for drop-off orders.');
       await prisma.$transaction(async (tx: any) => {
@@ -992,7 +1086,7 @@ export const digitisationOrderResolvers = {
       const lab = await prisma.digitisationLab.findUnique({ where: { code: order.labCode } });
       if (!lab) badInput('The lab of this order no longer exists.');
       try {
-        if (order.deliveryMethod === 'DROP_OFF') await issueReturnLabel(prisma, order, lab as any, user!.id, { approvedCostCents: approvedCostCents ?? null });
+        if (order.deliveryMethod === 'DROP_OFF' || order.deliveryMethod === 'OWN_CARRIER') await issueReturnLabel(prisma, order, lab as any, user!.id, { approvedCostCents: approvedCostCents ?? null });
         else await buyReturnLabel(prisma, order, lab, user!.id);
       } catch (error: any) {
         if (error instanceof ShippingInputError || error instanceof ShippingUnavailableError) badInput(error.message);
@@ -1003,12 +1097,60 @@ export const digitisationOrderResolvers = {
       return presentOrder(await loadOrder(prisma, number, user!), user!);
     },
 
+    // Own carrier: the customer tells us their parcel is on its way (both
+    // fields optional - tracking is a courtesy, user decision 2026-12-20).
+    async reportDigitisationShipment(_: unknown, { number, carrier, trackingNumber }: { number: string; carrier?: string | null; trackingNumber?: string | null }, { prisma, user }: GraphQLContext) {
+      requireAuth(user);
+      const order = await loadOrder(prisma, number, user);
+      if (order.userId !== user.id) notFound();
+      if (order.deliveryMethod !== 'OWN_CARRIER') badInput('This order travels on our prepaid label.');
+      if (!['AWAITING_PARCEL', 'IN_TRANSIT'].includes(order.status)) badInput('Your parcel has already arrived.');
+      const clean = (value: unknown, max: number) => (value == null ? '' : String(value).replace(/\s+/g, ' ').trim().slice(0, max));
+      const shipment = { carrier: clean(carrier, 60) || null, trackingNumber: clean(trackingNumber, 60) || null, shippedAt: new Date().toISOString() };
+      await prisma.$transaction(async (tx: any) => {
+        const moved = await tx.digitisationOrder.updateMany({
+          where: { id: order.id, status: { in: ['AWAITING_PARCEL', 'IN_TRANSIT'] } },
+          data: { status: 'IN_TRANSIT', ownShipment: shipment },
+        });
+        if (!moved.count) badInput('The order changed meanwhile - please reload.');
+        const what = [shipment.carrier, shipment.trackingNumber ? `tracking ${shipment.trackingNumber}` : null].filter(Boolean).join(', ');
+        await tx.orderEvent.create({ data: { orderId: order.id, type: 'IN_TRANSIT', actorId: user.id, message: `You sent your parcel${what ? ` (${what})` : ''}. We let you know when it arrives.` } });
+      });
+      return presentOrder(await loadOrder(prisma, number, user), user);
+    },
+
+    // Originals back with the customer's own carrier: their prepaid label
+    // (a PDF or photo, uploaded like a support attachment), with the carrier
+    // and tracking number when known. Replacing it is allowed until the lab
+    // has handed the parcel over.
+    async uploadDigitisationReturnLabel(_: unknown, { number, file, carrier, trackingNumber }: any, { prisma, user }: GraphQLContext) {
+      requireAuth(user);
+      const order = await loadOrder(prisma, number, user);
+      if (order.userId !== user.id) notFound();
+      if (order.returnMethod !== 'OWN_LABEL') badInput('Your originals come back on our prepaid label - there is nothing to upload.');
+      if (['COMPLETED', 'CANCELLED', 'REFUNDED', 'PENDING_PAYMENT'].includes(order.status)) badInput('A return label cannot be added to this order now.');
+      const { storeAttachments } = await import('./support.js');
+      const [stored] = await storeAttachments(prisma as any, [file], user.id);
+      if (!stored) badInput('Choose the label file (PDF or photo).');
+      const clean = (value: unknown, max: number) => (value == null ? '' : String(value).replace(/\s+/g, ' ').trim().slice(0, max));
+      const label = { ...stored, carrier: clean(carrier, 60) || null, trackingNumber: clean(trackingNumber, 60) || null, uploadedAt: new Date().toISOString() };
+      await prisma.$transaction(async (tx: any) => {
+        await tx.digitisationOrder.update({ where: { id: order.id }, data: { returnLabel: label } });
+        await tx.orderEvent.create({
+          data: { orderId: order.id, type: 'RETURN_LABEL_RECEIVED', actorId: user.id, message: `Thank you - we have your return label${label.carrier ? ` (${label.carrier})` : ''}. We hand your originals to your carrier when the files are ready.` },
+        });
+      });
+      return presentOrder(await loadOrder(prisma, number, user), user);
+    },
+
     async cancelDigitisationOrder(_: unknown, { number, reason }: { number: string; reason?: string }, { prisma, user }: GraphQLContext) {
       requireAuth(user);
       const order = await loadOrder(prisma, number, user);
       const isAdmin = user.role === 'ADMIN';
       if (!customerCanCancel(order.status) && !(isAdmin && order.status === 'ON_HOLD')) {
-        badInput('Your shipping label has been issued - please contact us through support to change this order.');
+        badInput(order.deliveryMethod === 'OWN_CARRIER'
+          ? 'Your parcel is on its way - please contact us through support to change this order.'
+          : 'Your shipping label has been issued - please contact us through support to change this order.');
       }
       const note = reason ? String(reason).trim().slice(0, 500) : '';
 
@@ -1036,7 +1178,7 @@ export const digitisationOrderResolvers = {
         );
         await prisma.$transaction(async (tx: any) => {
           const moved = await tx.digitisationOrder.updateMany({
-            where: { id: order.id, status: { in: ['PAID', 'ON_HOLD'] } },
+            where: { id: order.id, status: { in: ['PAID', 'AWAITING_PARCEL', 'ON_HOLD'] } },
             data: { status: 'REFUNDED', cancelledAt: new Date(), refundedAt: new Date() },
           });
           if (moved.count === 0) return;

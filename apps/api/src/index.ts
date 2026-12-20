@@ -466,6 +466,21 @@ async function main() {
     }
   });
 
+  // The customer's own prepaid return label (returnMethod OWN_LABEL), for
+  // the owner and the lab. Signed link only (presentOrder hands it out).
+  app.get('/digitisation/orders/:number/return-label', async (req, res) => {
+    try {
+      const order = await prisma.digitisationOrder.findUnique({ where: { number: String(req.params.number) }, select: { id: true, returnLabel: true } });
+      const label = order?.returnLabel as any;
+      if (!order || !label?.sha256 || !verifyLinkToken('return-label', order.id, req.query.t)) return res.status(404).send('Not found');
+      res.setHeader('content-disposition', `inline; filename="return-label-${String(req.params.number).replace(/[^A-Za-z0-9-]/g, '')}"`);
+      return await sendLibraryObject(req, res, label.sha256, { private: true });
+    } catch (error) {
+      logger.error({ error, order: req.params.number }, 'Return label fetch failed');
+      if (!res.headersSent) res.status(500).send('Label unavailable');
+    }
+  });
+
   // All recordings of a digitisation order as one ZIP (stored, streamed).
   // Signed link only: the order page gives it to the owner and admins.
   app.get('/digitisation/orders/:number/recordings.zip', async (req, res) => {

@@ -1,5 +1,6 @@
 import { DEFAULT_RULES, computeQuote, priceTable } from '../lib/digitisationPricing';
-import { OrderInputError, checkoutTotals, customerCanCancel, formatOrderNumber, validateAddress } from '../lib/digitisationOrders';
+import { OrderInputError, checkoutTotals, customerCanCancel, formatOrderNumber, labAddressLines, orderSteps, parseShippingChoice, validateAddress } from '../lib/digitisationOrders';
+
 import { digitisationOrderMail } from '../lib/digitisationMail';
 
 const table = priceTable([
@@ -41,6 +42,34 @@ describe('digitisation orders', () => {
     const donated = checkoutTotals(quote, { labCountry: 'US', originals: 'DONATE', declaredValueCents: 0, insured: false, rules: DEFAULT_RULES });
     expect(donated.extraLines.map((line) => [line.sku, line.totalCents])).toEqual([['SHIPPING_INBOUND', 1995]]);
     expect(() => checkoutTotals(quote, { labCountry: 'CH', originals: 'RETURN', declaredValueCents: 0, insured: true, rules: DEFAULT_RULES })).toThrow('value to insure');
+  });
+
+  it('leaves out shipping and insurance for legs on the customer\'s own carrier', () => {
+    const quote = computeQuote({ country: 'US', lines: [{ sku: 'VINYL_LP', quantity: 10 }] }, table, DEFAULT_RULES);
+    const base = { labCountry: 'CH', originals: 'RETURN' as const, declaredValueCents: 50000, rules: DEFAULT_RULES };
+    const ownIn = checkoutTotals(quote, { ...base, insured: true, inboundShipping: 'OWN', returnShipping: 'LABEL' });
+    // only the return leg on our label: 72.45 and insurance one way = 10
+    expect(ownIn.extraLines.map((line) => [line.sku, line.totalCents])).toEqual([['SHIPPING_RETURN', 7245], ['INSURANCE', 1000]]);
+    expect(ownIn.extraLines.find((line) => line.sku === 'INSURANCE')?.label).toContain('on the way back');
+    const ownBoth = checkoutTotals(quote, { ...base, insured: false, inboundShipping: 'OWN', returnShipping: 'OWN' });
+    expect(ownBoth.extraLines).toEqual([]);
+    expect(ownBoth.totalCents).toBe(33900);
+    expect(() => checkoutTotals(quote, { ...base, insured: true, inboundShipping: 'OWN', returnShipping: 'OWN' })).toThrow('insure the parcel with them');
+    const ownBack = checkoutTotals(quote, { ...base, insured: true, inboundShipping: 'LABEL', returnShipping: 'OWN' });
+    expect(ownBack.extraLines.map((line) => line.sku)).toEqual(['SHIPPING_INBOUND', 'INSURANCE']);
+    expect(ownBack.extraLines.find((line) => line.sku === 'INSURANCE')?.label).toContain('to our studio');
+  });
+
+  it('reads the shipping choice and the steps of an own-carrier order', () => {
+    expect(parseShippingChoice(undefined)).toBe('LABEL');
+    expect(parseShippingChoice('own')).toBe('OWN');
+    expect(() => parseShippingChoice('COURIER')).toThrow(OrderInputError);
+    expect(orderSteps('OWN_CARRIER')).toContain('AWAITING_PARCEL');
+    expect(orderSteps('DROP_OFF')).not.toContain('AWAITING_PARCEL');
+    expect(customerCanCancel('AWAITING_PARCEL')).toBe(true);
+    expect(customerCanCancel('IN_TRANSIT')).toBe(false);
+    expect(labAddressLines({ name: 'MyMusic.Coach (CH)', street1: 'Loretostrasse 3', street2: null, postalCode: '6300', city: 'Zug', region: null, country: 'CH' }, 'MMC-D-2027-0001'))
+      .toEqual(['MyMusic.Coach (CH)', 'Order MMC-D-2027-0001', 'Loretostrasse 3', '6300 Zug', 'Switzerland']);
   });
 
   it('lets customers cancel only until the label is issued', () => {

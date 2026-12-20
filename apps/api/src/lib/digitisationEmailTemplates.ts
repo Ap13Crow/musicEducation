@@ -32,6 +32,20 @@ export const EMAIL_TEMPLATES = [
     intro: 'Hello {{name}}, thank you for trusting us with your recordings. We have received your payment of {{total}}. Your prepaid shipping label follows in a separate e-mail.',
   },
   {
+    kind: 'OWN_CARRIER_CONFIRMED',
+    label: 'Order confirmed - you ship with your own carrier (after payment)',
+    placeholders: [...COMMON, 'total', 'labAddress'],
+    subject: 'Your digitisation order {{orderNumber}} is confirmed - please send your parcel',
+    intro: 'Hello {{name}}, thank you for trusting us with your recordings. We have received your payment of {{total}}. Please send your parcel with the carrier of your choice to:\n{{labAddress}}\nPrint the packing slip from your order page and put it in the box. If you like, add the carrier and tracking number on your order page so we know it is on its way. Parcels from abroad must be sent with all duties and taxes paid by you.',
+  },
+  {
+    kind: 'RETURN_LABEL_NEEDED',
+    label: 'Return label needed (originals back with your own carrier)',
+    placeholders: [...COMMON],
+    subject: 'Your return label, please - order {{orderNumber}}',
+    intro: 'Hello {{name}}, your recordings are ready. To send your originals back with your own carrier, please upload your prepaid return label on your order page. We pack the box and hand it to your carrier as soon as the label is there.',
+  },
+  {
     kind: 'LABEL_READY',
     label: 'Prepaid label ready (drop-off)',
     placeholders: [...COMMON, 'carrier', 'trackingUrl', 'dropOffUrl'],

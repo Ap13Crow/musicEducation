@@ -2706,6 +2706,11 @@ input DigitisationCheckoutInput {
   # the quoted transport instead of the flat estimate.
   inboundRateId: ID
   returnRateId: ID
+  # LABEL (our prepaid label, default) or OWN (the customer's own carrier).
+  inboundShipping: String
+  # When the originals come back: LABEL (our prepaid return label, default)
+  # or OWN (the customer sends us a prepaid label of their carrier).
+  returnShipping: String
 }
 
 input DigitisationShippingInput {
@@ -2719,6 +2724,11 @@ input DigitisationShippingInput {
   # The customer's (sender's) address; the field keeps its old name.
   pickupAddress: DigitisationAddressInput!
   returnAddress: DigitisationAddressInput
+  # LABEL (our prepaid label, default) or OWN (the customer's own carrier).
+  inboundShipping: String
+  # When the originals come back: LABEL (our prepaid return label, default)
+  # or OWN (the customer sends us a prepaid label of their carrier).
+  returnShipping: String
 }
 
 # The quoted transport of one leg on its route (no pickup: the customer
@@ -2790,6 +2800,11 @@ input CreateDigitisationOrderInput {
   customerNotes: String
   inboundRateId: ID
   returnRateId: ID
+  # LABEL (our prepaid label, default) or OWN (the customer's own carrier).
+  inboundShipping: String
+  # When the originals come back: LABEL (our prepaid return label, default)
+  # or OWN (the customer sends us a prepaid label of their carrier).
+  returnShipping: String
 }
 
 type DigitisationCheckoutLine {
@@ -2824,7 +2839,7 @@ type DigitisationSeller {
   legalName: String!
   country: String!
   sellerLine: String!
-  # DROP_OFF (new orders) or COURIER_PICKUP (orders from before)
+  # DROP_OFF (our prepaid label), OWN_CARRIER (own carrier) or COURIER_PICKUP
   deliveryMethod: String!
   policyKind: String!
   policyId: ID
@@ -2850,6 +2865,13 @@ type DigitisationCheckout {
   totalCents: Int!
   # Shipping is a flat estimate until live courier rates are connected.
   shippingEstimated: Boolean!
+  # The chosen way of each leg (LABEL or OWN); returnShipping null when the
+  # originals stay with us.
+  inboundShipping: String!
+  returnShipping: String
+  # A leg crosses a border on the customer's own carrier: they declare the
+  # parcel and pay duties and taxes.
+  ownCrossBorder: Boolean!
   lab: DigitisationCheckoutLab
   policies: [DigitisationCheckoutPolicy!]!
   # Estimated import charges of cross-border legs, separate from shipping.
@@ -2900,14 +2922,46 @@ type DigitisationOrderRecording {
   title: String!
 }
 
+type DigitisationOwnShipment {
+  carrier: String
+  trackingNumber: String
+  shippedAt: String
+}
+
+type DigitisationReturnLabel {
+  name: String!
+  carrier: String
+  trackingNumber: String
+  uploadedAt: String!
+  # Signed link to the file (owner and admins, 6 hours).
+  url: String
+}
+
+input DigitisationReturnLabelFile {
+  fileUrl: String!
+  name: String
+}
+
 type DigitisationOrder {
   id: ID!
   number: String!
   status: String!
   statusLabel: String!
   seller: DigitisationSeller!
-  # DROP_OFF (new orders) or COURIER_PICKUP (orders from before)
+  # DROP_OFF (our prepaid label), OWN_CARRIER (the customer's own carrier)
+  # or COURIER_PICKUP (orders from before)
   deliveryMethod: String!
+  # LABEL (our return label) or OWN_LABEL (the customer's own); null when
+  # the originals stay with us.
+  returnMethod: String
+  # The progress steps for this order's way of shipping.
+  steps: [String!]!
+  # Own carrier: the lab's address to send the parcel to (once paid).
+  sendTo: [String!]
+  ownShipment: DigitisationOwnShipment
+  returnLabel: DigitisationReturnLabel
+  canReportShipment: Boolean!
+  canUploadReturnLabel: Boolean!
   # The private Library items made for this order.
   recordings: [DigitisationOrderRecording!]!
   # Signed ZIP download of all recordings (owner and admins, once ready).
@@ -3920,6 +3974,12 @@ type Mutation {
   # ADMIN: buy the return label for the originals (status RETURN_SHIPPED),
   # only when the customer asked for them back.
   buyDigitisationReturnLabel(number: String!, approvedCostCents: Int): DigitisationOrder!
+  # Own carrier: the customer tells us the parcel is on its way (optional details).
+  reportDigitisationShipment(number: String!, carrier: String, trackingNumber: String): DigitisationOrder!
+  # Own return label: a PDF or photo from requestUploadUrl(purpose: SUPPORT_ATTACHMENT).
+  uploadDigitisationReturnLabel(number: String!, file: DigitisationReturnLabelFile!, carrier: String, trackingNumber: String): DigitisationOrder!
+  # ADMIN: the lab handed the originals to the customer's carrier (own label).
+  handOverDigitisationReturn(number: String!, note: String): DigitisationOrder!
   # ADMIN, Swiss pilot: launch/rollback switch (on only when configured).
   setDigitisationChPilot(enabled: Boolean!): DigitisationChPilotStatus!
   # ADMIN: pilot origins sold by Apollon besides CH (DE, FR, GB, US)

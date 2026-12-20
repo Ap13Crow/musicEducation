@@ -7,11 +7,12 @@ import { createHmac, timingSafeEqual } from 'crypto';
 // recordings (lib/recordingsZip.ts). Same scheme as
 // lib/libraryVisibility.ts mediaToken: "?t=<expires>.<signature>".
 
-export type LinkScope = 'order-zip' | 'recordings-zip';
+export type LinkScope = 'order-zip' | 'recordings-zip' | 'return-label';
 
 const TTL_SECONDS: Record<LinkScope, number> = {
   'order-zip': 6 * 60 * 60,
   'recordings-zip': 6 * 60 * 60,
+  'return-label': 6 * 60 * 60,
 };
 
 function signature(scope: LinkScope, id: string, expires: number): string {

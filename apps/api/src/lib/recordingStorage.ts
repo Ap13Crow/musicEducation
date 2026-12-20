@@ -149,17 +149,22 @@ export async function itemObjectHashes(prisma: PrismaClient, itemId: string): Pr
 
 // Every place that refers to a stored file: Library items and restored
 // versions by relation; policy PDFs and support-ticket attachments by hash
-// (a customer may attach the very audio file of a recording).
+// (a customer may attach the very audio file of a recording), and a
+// digitisation customer's own return label.
 export async function objectInUse(prisma: PrismaClient, sha256: string): Promise<boolean> {
-  const [uses, restorations, policies, attachments] = await Promise.all([
+  const [uses, restorations, policies, attachments, returnLabels] = await Promise.all([
     prisma.libraryItemMedia.count({ where: { sha256 } }),
     (prisma as any).libraryAudioRestoration.count({ where: { sha256 } }),
     (prisma as any).policyDocument.count({ where: { fileSha256: sha256 } }),
     prisma.$queryRaw<Array<{ count: bigint | number }>>`
       SELECT COUNT(*) AS "count" FROM "TicketMessage"
       WHERE "attachments" @> ${JSON.stringify([{ sha256 }])}::jsonb`,
+    // A customer's own return label (digitisation, returnMethod OWN_LABEL).
+    prisma.$queryRaw<Array<{ count: bigint | number }>>`
+      SELECT COUNT(*) AS "count" FROM "DigitisationOrder"
+      WHERE "returnLabel" @> ${JSON.stringify({ sha256 })}::jsonb`,
   ]);
-  return uses > 0 || restorations > 0 || policies > 0 || Number(attachments[0]?.count ?? 0) > 0;
+  return uses > 0 || restorations > 0 || policies > 0 || Number(attachments[0]?.count ?? 0) > 0 || Number(returnLabels[0]?.count ?? 0) > 0;
 }
 
 // Removes stored files nothing uses any more (no item, no restored version),

@@ -18,9 +18,10 @@ import {
 } from '@/lib/digitisation';
 
 // Checkout of the digitisation service: account, the customer's address,
-// the quoted prepaid label to our studio (and the return), insurance,
-// acceptance of the terms, then payment with Stripe. There is no pickup:
-// after payment the customer prints the label and drops the parcel off.
+// how each leg travels - our quoted prepaid label, or the customer's own
+// carrier (to us) and own prepaid label (back) - insurance, acceptance of
+// the terms, then payment with Stripe. There is no pickup: after payment the
+// customer prints our label and drops the parcel off, or sends it their way.
 // The selection comes from the configurator (localStorage), so it survives
 // creating an account on the way.
 
@@ -28,6 +29,7 @@ const GET_CHECKOUT = gql`
   query DigitisationCheckout($input: DigitisationCheckoutInput!) {
     digitisationCheckout(input: $input) {
       available problems currency itemCount serviceCents totalCents shippingEstimated adminTrial customsDeclaration
+      inboundShipping returnShipping ownCrossBorder
       seller { mode }
       importCharges { leg amountCents payer charged customsCase procedure dutyCents taxCents brokerageCents }
       lines { sku label quantity totalCents }
@@ -123,6 +125,28 @@ function CourierChoice({ title, options, value, onChange, name }: { title: strin
   );
 }
 
+type Way = 'LABEL' | 'OWN';
+
+// One leg: our prepaid label, or the customer's own carrier / label.
+function ShippingWay({ title, name, value, onChange, choices }: { title: string; name: string; value: Way; onChange(next: Way): void; choices: Array<{ value: Way; label: string; hint: string }> }) {
+  return (
+    <div role="radiogroup" aria-label={title}>
+      <p className="mb-2 text-sm font-medium text-gray-700">{title}</p>
+      <div className="grid gap-2 sm:grid-cols-2">
+        {choices.map((choice) => (
+          <label key={choice.value} className={`flex cursor-pointer items-start gap-2 rounded-lg border p-3 text-sm ${value === choice.value ? 'border-primary-500 bg-primary-50' : 'border-gray-200'}`}>
+            <input type="radio" name={name} value={choice.value} checked={value === choice.value} onChange={() => onChange(choice.value)} className="mt-1" data-testid={`${name}-${choice.value.toLowerCase()}`} />
+            <span>
+              <span className="block font-medium text-ink">{choice.label}</span>
+              <span className="block text-xs text-muted">{choice.hint}</span>
+            </span>
+          </label>
+        ))}
+      </div>
+    </div>
+  );
+}
+
 export default function DigitiseCheckoutPage() {
   const router = useRouter();
   const { data: session, status } = useSession();
@@ -143,6 +167,8 @@ export default function DigitiseCheckoutPage() {
   const [returnAddress, setReturnAddress] = useState<AddressForm>(EMPTY_ADDRESS);
   const [declaredValue, setDeclaredValue] = useState('');
   const [insured, setInsured] = useState(false);
+  const [inboundWay, setInboundWay] = useState<Way>('LABEL');
+  const [returnWay, setReturnWay] = useState<Way>('LABEL');
   const [notes, setNotes] = useState('');
   const [accepted, setAccepted] = useState<Record<string, boolean>>({});
   const [error, setError] = useState('');
@@ -159,23 +185,32 @@ export default function DigitiseCheckoutPage() {
   // typing does not ask the carrier on every key).
   const country = draft?.country ?? 'US';
   const wantReturn = draft?.originals === 'RETURN';
+  const ownIn = inboundWay === 'OWN';
+  const ownBack = wantReturn && returnWay === 'OWN';
+  // Insurance covers only the legs on our labels.
+  const insurable = !ownIn || (wantReturn && !ownBack);
+  const insuredNow = insured && insurable;
+  const ways = { inboundShipping: inboundWay, returnShipping: wantReturn ? returnWay : null };
   // Parcels to the Swiss lab from abroad carry a customs declaration: the
   // value is needed even without insurance. The server knows the route's lab
   // (every pilot market ships to Switzerland; assume so until it answers).
   const [customs, setCustoms] = useState<{ country: string; value: boolean } | null>(null);
   const crossBorder = customs?.country === country ? customs.value : country !== 'CH';
-  const declared = insured || crossBorder ? declaredValueCents : 0;
+  const declared = insuredNow || crossBorder ? declaredValueCents : 0;
   const shippingInput = useMemo(() => {
     if (!signedIn || !base?.lines.length || !addressComplete(pickup, country)) return null;
     if (wantReturn && !sameReturn && !addressComplete(returnAddress, country)) return null;
+    // Nothing to quote when no leg travels on our label.
+    if (ownIn && (!wantReturn || ownBack)) return null;
     return {
       ...base,
+      ...ways,
       declaredValueCents: declared,
-      insured: insured && declaredValueCents > 0,
+      insured: insuredNow && declaredValueCents > 0,
       pickupAddress: toAddressInput({ ...pickup, email: '' }, country),
       returnAddress: wantReturn && !sameReturn ? toAddressInput(returnAddress, country) : null,
     };
-  }, [signedIn, JSON.stringify(base), JSON.stringify(pickup), JSON.stringify(returnAddress), sameReturn, insured, declared, country, wantReturn]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [signedIn, JSON.stringify(base), JSON.stringify(pickup), JSON.stringify(returnAddress), sameReturn, insuredNow, declared, country, wantReturn, ownIn, ownBack]); // eslint-disable-line react-hooks/exhaustive-deps
   const [shippingDebounced, setShippingDebounced] = useState<any>(null);
   useEffect(() => {
     const timer = setTimeout(() => setShippingDebounced(shippingInput), 900);
@@ -192,7 +227,8 @@ export default function DigitiseCheckoutPage() {
     setInboundRateId((current) => (inbound.some((o: any) => o.id === current) ? current : inbound[0]?.id ?? ''));
     setReturnRateId((current) => (back.some((o: any) => o.id === current) ? current : back[0]?.id ?? ''));
   }, [shipping]);
-  const ratesChosen = Boolean(inboundRateId) && (!wantReturn || Boolean(returnRateId));
+  const ratesChosen = (ownIn || Boolean(inboundRateId)) && (!wantReturn || ownBack || Boolean(returnRateId));
+  const addressReady = signedIn && addressComplete(pickup, country) && (!wantReturn || sameReturn || addressComplete(returnAddress, country));
   const pendingRates = Boolean(shippingInput) && (JSON.stringify(shippingInput) !== JSON.stringify(shippingDebounced) || shippingLoading);
 
   const checkoutInput = useMemo(
@@ -200,13 +236,14 @@ export default function DigitiseCheckoutPage() {
       base && base.lines.length
         ? {
             ...base,
+            ...ways,
             declaredValueCents: declared,
-            insured: insured && declaredValueCents > 0,
-            inboundRateId: shipping && inboundRateId ? inboundRateId : null,
-            returnRateId: shipping && wantReturn && returnRateId ? returnRateId : null,
+            insured: insuredNow && declaredValueCents > 0,
+            inboundRateId: shipping && !ownIn && inboundRateId ? inboundRateId : null,
+            returnRateId: shipping && wantReturn && !ownBack && returnRateId ? returnRateId : null,
           }
         : null,
-    [JSON.stringify(base), insured, declared, inboundRateId, returnRateId, Boolean(shipping), wantReturn], // eslint-disable-line react-hooks/exhaustive-deps
+    [JSON.stringify(base), insuredNow, declared, inboundRateId, returnRateId, Boolean(shipping), wantReturn, ownIn, ownBack], // eslint-disable-line react-hooks/exhaustive-deps
   );
   const { data, previousData, loading, error: checkoutError } = useQuery(GET_CHECKOUT, { variables: { input: checkoutInput }, skip: !checkoutInput });
   const checkout = (data ?? previousData)?.digitisationCheckout;
@@ -243,12 +280,13 @@ export default function DigitiseCheckoutPage() {
         variables: {
           input: {
             ...base,
+            ...ways,
             declaredValueCents: declared,
-            insured: insured && declaredValueCents > 0,
+            insured: insuredNow && declaredValueCents > 0,
             pickupAddress: toAddressInput({ ...pickup, email: pickup.email || session?.user?.email || '' }, draft!.country),
             returnAddress: draft!.originals === 'RETURN' && !sameReturn ? toAddressInput(returnAddress, draft!.country) : null,
-            inboundRateId,
-            returnRateId: wantReturn ? returnRateId : null,
+            inboundRateId: ownIn ? null : inboundRateId,
+            returnRateId: wantReturn && !ownBack ? returnRateId : null,
             acceptedPolicyIds: (checkout?.policies ?? []).filter((doc: any) => accepted[doc.id]).map((doc: any) => doc.id),
             customerNotes: notes || null,
           },
@@ -312,10 +350,38 @@ export default function DigitiseCheckoutPage() {
                 <fieldset className="card space-y-4 p-5" data-testid="checkout-courier">
                   <legend className="sr-only">Shipping</legend>
                   <h2 className="flex items-center gap-2 text-lg font-semibold text-ink"><PackageCheck className="h-5 w-5 text-primary-600" /> Shipping</h2>
-                  <p className="text-sm text-muted">
-                    After payment you get a prepaid label. Print it, stick it on the box and hand the parcel in at a drop-off point near you - no need to wait at home for a courier.
-                  </p>
-                  {!shippingInput ? (
+                  <ShippingWay
+                    title="How does your parcel get to our studio?"
+                    name="inbound-way"
+                    value={inboundWay}
+                    onChange={setInboundWay}
+                    choices={[
+                      { value: 'LABEL', label: 'Our prepaid label', hint: 'After payment you print the label and hand the parcel in at a drop-off point near you.' },
+                      { value: 'OWN', label: 'My own carrier', hint: 'You send the parcel yourself, with any carrier you like, and pay them directly. We send you our address.' },
+                    ]}
+                  />
+                  {wantReturn && (
+                    <ShippingWay
+                      title="How do your originals come back?"
+                      name="return-way"
+                      value={returnWay}
+                      onChange={setReturnWay}
+                      choices={[
+                        { value: 'LABEL', label: 'Our prepaid return label', hint: 'We buy the return label and send the box back to you.' },
+                        { value: 'OWN', label: 'My own prepaid label', hint: 'You upload a prepaid label of your carrier on your order page; we pack the box and hand it over.' },
+                      ]}
+                    />
+                  )}
+                  {(ownIn || ownBack) && (
+                    <div className="rounded-lg bg-gray-50 px-3 py-2 text-xs text-gray-700" data-testid="own-shipping-note">
+                      {ownIn && <p>Your parcel travels at your risk until it arrives in our studio - insure it with your carrier if you like. Adding the carrier and tracking number on your order page is optional.</p>}
+                      {ownBack && <p className={ownIn ? 'mt-1' : ''}>We hold your originals until your return label arrives; the terms say for how long.</p>}
+                      {checkout?.ownCrossBorder && (
+                        <p className="mt-1 font-medium">Across a border, you are the shipper: declare the parcel with your carrier and pay all duties and taxes, so nothing is due on arrival (DDP). We cannot accept a parcel with charges to pay.</p>
+                      )}
+                    </div>
+                  )}
+                  {ownIn && (!wantReturn || ownBack) ? null : !shippingInput ? (
                     <p className="text-sm text-muted">Enter your address above{crossBorder ? ' and the value of your recordings' : ''} to see the shipping price.</p>
                   ) : pendingRates && !shipping ? (
                     <p className="text-sm text-muted">Asking the carrier for the price…</p>
@@ -344,11 +410,17 @@ export default function DigitiseCheckoutPage() {
                 <fieldset className="card space-y-3 p-5">
                   <legend className="sr-only">Insurance</legend>
                   <h2 className="flex items-center gap-2 text-lg font-semibold text-ink"><ShieldCheck className="h-5 w-5 text-primary-600" /> Shipping insurance</h2>
-                  <label className="flex items-start gap-2 text-sm">
-                    <input type="checkbox" checked={insured} onChange={(event) => setInsured(event.target.checked)} className="mt-1" />
-                    <span>Insure the parcel{draft.originals === 'RETURN' ? ' both ways' : ''} for its replacement value. Sentimental value cannot be insured.</span>
-                  </label>
-                  {insured && (
+                  {!insurable ? (
+                    <p className="text-sm text-muted">Our insurance covers only parcels on our labels. With your own carrier, insure the parcel with them.</p>
+                  ) : (
+                    <label className="flex items-start gap-2 text-sm">
+                      <input type="checkbox" checked={insured} onChange={(event) => setInsured(event.target.checked)} className="mt-1" />
+                      <span>
+                        Insure the parcel{!wantReturn ? '' : ownIn ? ' on the way back' : ownBack ? ' on the way to our studio' : ' both ways'} for its replacement value. Sentimental value cannot be insured.
+                      </span>
+                    </label>
+                  )}
+                  {insuredNow && (
                     <label className="block text-sm">
                       <span className="font-medium text-gray-700">Value of the contents ({currency})</span>
                       <input value={declaredValue} onChange={(event) => setDeclaredValue(event.target.value)} inputMode="decimal" className="input mt-1 w-40" placeholder="500" />
@@ -415,13 +487,13 @@ export default function DigitiseCheckoutPage() {
               <button
                 type="submit"
                 form="checkout-form"
-                disabled={!signedIn || !checkout?.available || creating || !allAccepted || requiredPolicies.length === 0 || !ratesChosen || pendingRates || checkout?.shippingEstimated}
+                disabled={!signedIn || !checkout?.available || creating || !allAccepted || requiredPolicies.length === 0 || !ratesChosen || pendingRates || checkout?.shippingEstimated || !addressReady}
                 className="btn-primary flex w-full items-center justify-center gap-2"
                 data-testid="checkout-pay"
               >
                 <Lock className="h-4 w-4" /> {creating ? 'Opening payment…' : checkout ? `Pay ${formatMoney(checkout.totalCents, currency)}` : 'Pay'}
               </button>
-              <p className="text-center text-xs text-muted">Secure card payment with Stripe. You can cancel for a full refund until your shipping label is issued.</p>
+              <p className="text-center text-xs text-muted">Secure card payment with Stripe. {ownIn ? 'You can cancel for a full refund until you send your parcel.' : 'You can cancel for a full refund until your shipping label is issued.'}</p>
             </div>
           </aside>
         </div>

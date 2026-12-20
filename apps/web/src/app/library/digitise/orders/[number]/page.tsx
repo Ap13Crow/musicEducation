@@ -8,13 +8,17 @@ import { signIn, useSession } from 'next-auth/react';
 import { ArrowLeft, Check, CircleDot, Download, ExternalLink, Headphones, LifeBuoy, Printer, Truck } from 'lucide-react';
 import { hasRole } from '@/lib/roles';
 import { COUNTRY_NAMES, formatMoney } from '@/lib/digitisation';
+import { ReturnLabelCard, SendToCard } from '@/components/digitisation/OwnShippingCards';
 
 // One digitisation order: where it is, its timeline, what was ordered, the
 // packing slip to put in the box, and cancel / pay now while that is still
 // possible. Stripe returns here after payment (?session_id=…).
 
 const ORDER_FIELDS = `
-  id number status statusLabel currency totalCents itemCount originalsChoice pickupAddress returnAddress
+  id number status statusLabel country currency totalCents itemCount originalsChoice pickupAddress returnAddress
+  deliveryMethod returnMethod steps sendTo canReportShipment canUploadReturnLabel
+  ownShipment { carrier trackingNumber shippedAt }
+  returnLabel { name carrier trackingNumber uploadedAt url }
   insured declaredValueCents shippingEstimated canCancel canPay createdAt paidAt customerNotes
   lines { sku label quantity totalCents }
   events { id type message createdAt }
@@ -27,19 +31,25 @@ const RECONCILE = gql`mutation ReconcileDigitisationPayment($sessionId: String!)
 const CANCEL = gql`mutation CancelDigitisationOrder($number: String!, $reason: String) { cancelDigitisationOrder(number: $number, reason: $reason) { ${ORDER_FIELDS} } }`;
 const RETRY_SHIPPING = gql`mutation RetryDigitisationShipping($number: String!, $approvedCostCents: Int) { retryDigitisationShipping(number: $number, approvedCostCents: $approvedCostCents) { ${ORDER_FIELDS} } }`;
 const RETURN_LABEL = gql`mutation BuyDigitisationReturnLabel($number: String!, $approvedCostCents: Int) { buyDigitisationReturnLabel(number: $number, approvedCostCents: $approvedCostCents) { ${ORDER_FIELDS} } }`;
+const REPORT_SHIPMENT = gql`mutation ReportDigitisationShipment($number: String!, $carrier: String, $trackingNumber: String) { reportDigitisationShipment(number: $number, carrier: $carrier, trackingNumber: $trackingNumber) { ${ORDER_FIELDS} } }`;
+const UPLOAD_RETURN_LABEL = gql`mutation UploadDigitisationReturnLabel($number: String!, $file: DigitisationReturnLabelFile!, $carrier: String, $trackingNumber: String) { uploadDigitisationReturnLabel(number: $number, file: $file, carrier: $carrier, trackingNumber: $trackingNumber) { ${ORDER_FIELDS} } }`;
+const HAND_OVER = gql`mutation HandOverDigitisationReturn($number: String!) { handOverDigitisationReturn(number: $number) { ${ORDER_FIELDS} } }`;
 const PAY = gql`mutation PayDigitisationOrder($number: String!) { payDigitisationOrder(number: $number) { number checkoutUrl } }`;
 
-const STEPS = [
-  { status: 'PAID', label: 'Paid' },
-  { status: 'LABEL_READY', label: 'Label ready' },
-  { status: 'IN_TRANSIT', label: 'On the way' },
-  { status: 'RECEIVED', label: 'Arrived' },
-  { status: 'IN_PROGRESS', label: 'Digitising' },
-  { status: 'FILES_READY', label: 'Ready to listen' },
-  { status: 'COMPLETED', label: 'Completed' },
-];
+// The steps come with the order (they differ with the customer's own carrier).
+const STEP_LABELS: Record<string, string> = {
+  PAID: 'Paid',
+  LABEL_READY: 'Label ready',
+  AWAITING_PARCEL: 'Send your parcel',
+  IN_TRANSIT: 'On the way',
+  RECEIVED: 'Arrived',
+  IN_PROGRESS: 'Digitising',
+  FILES_READY: 'Ready to listen',
+  COMPLETED: 'Completed',
+};
+const DEFAULT_STEPS = ['PAID', 'LABEL_READY', 'IN_TRANSIT', 'RECEIVED', 'IN_PROGRESS', 'FILES_READY', 'COMPLETED'];
 // Orders from before drop-off shipping have PICKUP_BOOKED in that place.
-const ORDER_RANK = ['PENDING_PAYMENT', 'PAID', 'LABEL_READY', 'IN_TRANSIT', 'RECEIVED', 'IN_PROGRESS', 'QUALITY_CHECK', 'FILES_READY', 'RETURN_SHIPPED', 'COMPLETED'];
+const ORDER_RANK = ['PENDING_PAYMENT', 'PAID', 'LABEL_READY', 'AWAITING_PARCEL', 'IN_TRANSIT', 'RECEIVED', 'IN_PROGRESS', 'QUALITY_CHECK', 'FILES_READY', 'RETURN_SHIPPED', 'COMPLETED'];
 const ORIGINALS = { RETURN: 'Sent back to you', DONATE: 'Passed on for reuse', DISPOSE: 'Recycled' } as Record<string, string>;
 
 function Address({ value }: { value: any }) {
@@ -71,6 +81,9 @@ export default function DigitisationOrderPage() {
   const [pay, { loading: paying }] = useMutation(PAY);
   const [retryShipping, { loading: retrying }] = useMutation(RETRY_SHIPPING);
   const [buyReturn, { loading: buyingReturn }] = useMutation(RETURN_LABEL);
+  const [reportShipment, { loading: reporting }] = useMutation(REPORT_SHIPMENT);
+  const [uploadReturnLabel, { loading: uploadingLabel }] = useMutation(UPLOAD_RETURN_LABEL);
+  const [handOver, { loading: handingOver }] = useMutation(HAND_OVER);
   const [message, setMessage] = useState<{ ok: boolean; text: string } | null>(null);
   const reconciled = useRef(false);
   const order = data?.digitisationOrder;
@@ -99,6 +112,8 @@ export default function DigitisationOrderPage() {
   const rank = ORDER_RANK.indexOf(order.status === 'PICKUP_BOOKED' ? 'LABEL_READY' : order.status);
   const closed = ['CANCELLED', 'REFUNDED'].includes(order.status);
   const payment = search.get('payment');
+  const steps = (order.steps?.length ? order.steps : DEFAULT_STEPS).map((status: string) => ({ status, label: STEP_LABELS[status] ?? status }));
+  const ownLabel = order.returnMethod === 'OWN_LABEL';
 
   async function onCancel() {
     const paid = order.status !== 'PENDING_PAYMENT';
@@ -155,10 +170,10 @@ export default function DigitisationOrderPage() {
 
         {!closed && rank >= 1 && (
           <ol className="mt-8 grid grid-cols-2 gap-3 sm:grid-cols-4 lg:grid-cols-7" aria-label="Progress">
-            {STEPS.map((step) => {
+            {steps.map((step: { status: string; label: string }) => {
               const stepRank = ORDER_RANK.indexOf(step.status);
               const done = rank >= stepRank;
-              const current = step.status === [...STEPS].reverse().find((s) => ORDER_RANK.indexOf(s.status) <= rank)?.status;
+              const current = step.status === [...steps].reverse().find((s) => ORDER_RANK.indexOf(s.status) <= rank)?.status;
               return (
                 <li key={step.status} className={`flex items-center gap-2 rounded-lg border px-3 py-2 text-sm ${done ? 'border-primary-200 bg-white text-primary-800' : 'border-gray-200 text-gray-400'}`}>
                   {done ? (current ? <CircleDot className="h-4 w-4 shrink-0" /> : <Check className="h-4 w-4 shrink-0" />) : <span className="h-4 w-4 shrink-0 rounded-full border border-gray-300" />}
@@ -237,6 +252,12 @@ export default function DigitisationOrderPage() {
           </div>
 
           <aside className="space-y-6">
+            <SendToCard order={order} reporting={reporting} report={(carrier, trackingNumber) => reportShipment({ variables: { number: order.number, carrier: carrier || null, trackingNumber: trackingNumber || null } })} />
+            <ReturnLabelCard
+              order={order}
+              uploading={uploadingLabel}
+              upload={(file, carrier, trackingNumber) => uploadReturnLabel({ variables: { number: order.number, file, carrier: carrier || null, trackingNumber: trackingNumber || null } })}
+            />
             {order.shipments.length > 0 && (
               <section className="card space-y-4 p-5" data-testid="order-shipments">
                 <h3 className="flex items-center gap-2 text-sm font-semibold text-ink"><Truck className="h-4 w-4 text-primary-600" /> Shipping</h3>
@@ -280,10 +301,10 @@ export default function DigitisationOrderPage() {
                 )}
                 {['PAID', 'ON_HOLD'].includes(order.status) && order.paidAt && (
                   <>
-                    <button type="button" disabled={retrying} onClick={() => adminAction(() => retryShipping({ variables: { number: order.number } }), 'Label job ran - see the shipping card and the timeline.')} className="btn-secondary w-full">
-                      {retrying ? 'Working…' : 'Issue label again'}
+                    <button type="button" disabled={retrying} onClick={() => adminAction(() => retryShipping({ variables: { number: order.number } }), order.deliveryMethod === 'OWN_CARRIER' ? 'Released - the order waits for the parcel.' : 'Label job ran - see the shipping card and the timeline.')} className="btn-secondary w-full">
+                      {retrying ? 'Working…' : order.deliveryMethod === 'OWN_CARRIER' ? 'Release the hold' : 'Issue label again'}
                     </button>
-                    {(
+                    {order.deliveryMethod !== 'OWN_CARRIER' && (
                       <button
                         type="button"
                         disabled={retrying}
@@ -299,7 +320,22 @@ export default function DigitisationOrderPage() {
                     )}
                   </>
                 )}
-                {order.originalsChoice === 'RETURN' && ['RECEIVED', 'IN_PROGRESS', 'QUALITY_CHECK', 'FILES_READY'].includes(order.status) && !order.shipments.some((s: any) => s.direction === 'RETURN' && s.status !== 'CANCELLED') && (
+                {ownLabel && order.status === 'FILES_READY' && (
+                  <>
+                    {order.returnLabel?.url
+                      ? <a href={order.returnLabel.url} target="_blank" rel="noreferrer" className="btn-secondary flex w-full items-center justify-center gap-2"><Printer className="h-4 w-4" /> Print the customer&rsquo;s label</a>
+                      : <p className="text-xs text-amber-900">Waiting for the customer&rsquo;s return label.</p>}
+                    <button
+                      type="button"
+                      disabled={handingOver || !order.returnLabel}
+                      onClick={() => window.confirm('Mark the originals as handed to the customer\'s carrier? The order is then complete.') && adminAction(() => handOver({ variables: { number: order.number } }), 'Handed over - the order is complete.')}
+                      className="btn-secondary w-full"
+                    >
+                      {handingOver ? 'Saving…' : 'Handed over on the customer\'s label'}
+                    </button>
+                  </>
+                )}
+                {!ownLabel && order.originalsChoice === 'RETURN' && ['RECEIVED', 'IN_PROGRESS', 'QUALITY_CHECK', 'FILES_READY'].includes(order.status) && !order.shipments.some((s: any) => s.direction === 'RETURN' && s.status !== 'CANCELLED') && (
                   <button
                     type="button"
                     disabled={buyingReturn}
@@ -319,7 +355,7 @@ export default function DigitisationOrderPage() {
                     {order.status === 'PENDING_PAYMENT' ? 'Cancel order' : 'Cancel and refund'}
                   </button>
                 )}
-                {order.canCancel && order.status !== 'PENDING_PAYMENT' && <p className="text-xs text-muted">Possible until your shipping label is issued.</p>}
+                {order.canCancel && order.status !== 'PENDING_PAYMENT' && <p className="text-xs text-muted">{order.deliveryMethod === 'OWN_CARRIER' ? 'Possible until you send your parcel.' : 'Possible until your shipping label is issued.'}</p>}
               </section>
             )}
             <section className="card space-y-4 p-5">
@@ -329,7 +365,7 @@ export default function DigitisationOrderPage() {
               </div>
               <div>
                 <h3 className="mb-1 text-sm font-semibold text-ink">Originals afterwards</h3>
-                <p className="text-sm text-gray-700">{ORIGINALS[order.originalsChoice]}</p>
+                <p className="text-sm text-gray-700">{ORIGINALS[order.originalsChoice]}{ownLabel ? ' on your own prepaid label' : ''}</p>
                 {order.originalsChoice === 'RETURN' && order.returnAddress && JSON.stringify(order.returnAddress) !== JSON.stringify(order.pickupAddress) && (
                   <div className="mt-2"><Address value={order.returnAddress} /></div>
                 )}
@@ -344,7 +380,7 @@ export default function DigitisationOrderPage() {
                 ))}
               </ul>
             </section>
-            {!closed && rank >= 1 && rank <= ORDER_RANK.indexOf('LABEL_READY') && (
+            {!closed && !order.sendTo?.length && rank >= 1 && rank <= ORDER_RANK.indexOf('LABEL_READY') && (
               <section className="card space-y-2 p-5">
                 <h3 className="text-sm font-semibold text-ink">Packing slip</h3>
                 <p className="text-sm text-muted">Print it and put it in the box, on top of your recordings.</p>
@@ -360,6 +396,12 @@ export default function DigitisationOrderPage() {
         <p className="text-sm">mymusic.coach - digitisation service</p>
         <h1 className="mt-2 text-4xl font-bold">{order.number}</h1>
         <p className="mt-2">{order.pickupAddress?.name} · {order.itemCount} item{order.itemCount === 1 ? '' : 's'}</p>
+        {order.sendTo?.length > 0 && (
+          <div className="mt-6 w-fit border-2 border-black p-4 text-lg leading-snug">
+            <p className="mb-1 text-xs uppercase">Send to</p>
+            {order.sendTo.map((line: string) => <p key={line}>{line}</p>)}
+          </div>
+        )}
         <table className="mt-6 w-full text-left">
           <thead><tr><th className="border-b py-1">Item</th><th className="border-b py-1 text-right">Quantity</th></tr></thead>
           <tbody>
