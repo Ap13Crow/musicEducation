@@ -55,6 +55,19 @@ function rolesFromAccessToken(accessToken?: string): AppRole[] {
   }
 }
 
+// First and last name as registered in Keycloak (separate fields there):
+// forms prefill them instead of guessing the order from the display name.
+function namesFromAccessToken(accessToken?: string): { givenName?: string; familyName?: string } {
+  if (!accessToken) return {};
+  try {
+    const payload = JSON.parse(Buffer.from(accessToken.split('.')[1], 'base64url').toString('utf8'));
+    const clean = (value: unknown) => (typeof value === 'string' && value.trim() ? value.trim().slice(0, 100) : undefined);
+    return { givenName: clean(payload.given_name), familyName: clean(payload.family_name) };
+  } catch {
+    return {};
+  }
+}
+
 function tokenFromAccount(account: Account): AuthToken {
   return {
     accessToken: account.access_token,
@@ -127,6 +140,7 @@ const authOptions: NextAuthOptions = {
       return Object.assign(session, {
         accessToken: authToken.accessToken,
         roles: identity ? normalizeRoles([identity.role]) : (authToken.roles ?? []),
+        ...namesFromAccessToken(authToken.accessToken),
         error: authToken.error,
       });
     },

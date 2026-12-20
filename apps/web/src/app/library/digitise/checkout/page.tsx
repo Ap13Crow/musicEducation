@@ -14,6 +14,7 @@ import {
   formatMoney,
   policySlug,
   type AddressForm,
+  fullName,
   type DigitiseDraft,
 } from '@/lib/digitisation';
 
@@ -71,8 +72,9 @@ function AddressFields({ value, onChange, country, idPrefix }: { value: AddressF
   );
   return (
     <div className="grid gap-3 sm:grid-cols-2">
-      {input('name', 'Full name', { autoComplete: 'name', required: true })}
-      {input('company', 'Company (optional)', { autoComplete: 'organization' })}
+      {input('firstName', 'First name', { autoComplete: 'given-name', required: true })}
+      {input('lastName', 'Last name', { autoComplete: 'family-name', required: true })}
+      <div className="sm:col-span-2">{input('company', 'Company (optional)', { autoComplete: 'organization' })}</div>
       <div className="sm:col-span-2">{input('street1', 'Street and number', { autoComplete: 'address-line1', required: true })}</div>
       <div className="sm:col-span-2">{input('street2', 'Apartment, floor, c/o (optional)', { autoComplete: 'address-line2' })}</div>
       {input('postalCode', country === 'US' ? 'ZIP code' : 'Postal code', { autoComplete: 'postal-code', required: true })}
@@ -88,7 +90,7 @@ function AddressFields({ value, onChange, country, idPrefix }: { value: AddressF
 }
 
 const toAddressInput = (form: AddressForm, country: string) => ({
-  name: form.name,
+  name: fullName(form),
   company: form.company || null,
   street1: form.street1,
   street2: form.street2 || null,
@@ -101,7 +103,7 @@ const toAddressInput = (form: AddressForm, country: string) => ({
 });
 
 const addressComplete = (form: AddressForm, country: string) =>
-  Boolean(form.name.trim() && form.street1.trim() && form.postalCode.trim() && form.city.trim() && form.phone.trim() && (country !== 'US' || form.region.trim()));
+  Boolean(form.firstName.trim() && form.lastName.trim() && form.street1.trim() && form.postalCode.trim() && form.city.trim() && form.phone.trim() && (country !== 'US' || form.region.trim()));
 
 function CourierChoice({ title, options, value, onChange, name }: { title: string; options: any[]; value: string; onChange(id: string): void; name: string }) {
   return (
@@ -175,8 +177,12 @@ export default function DigitiseCheckoutPage() {
   const [createOrder, { loading: creating }] = useMutation(CREATE_ORDER);
 
   useEffect(() => {
-    if (session?.user?.name) setPickup((current) => (current.name ? current : { ...current, name: session.user!.name! }));
-  }, [session?.user?.name]);
+    // Prefilled from the first and last name registered in Keycloak (never
+    // guessed by splitting the display name).
+    const firstName = session?.givenName ?? '';
+    const lastName = session?.familyName ?? '';
+    if (firstName || lastName) setPickup((current) => (current.firstName || current.lastName ? current : { ...current, firstName, lastName }));
+  }, [session?.givenName, session?.familyName]);
 
   const base = draft ? draftToInput(draft) : null;
   const declaredValueCents = Math.round((Number(declaredValue.replace(',', '.')) || 0) * 100);

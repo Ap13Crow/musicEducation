@@ -354,7 +354,8 @@ export default function ProfilePage() {
                 <User className="h-4 w-4 text-primary-600" /> Personal information
               </h2>
               <div className="space-y-4">
-                <Field label="Full name" icon={<User className="h-4 w-4" />}
+                <Field label="Display name" icon={<User className="h-4 w-4" />}
+                  hint="How your name appears on MyMusic.Coach - not your legal name."
                   editing={editing} value={me?.displayName ?? displayName}
                   editNode={
                     <input className="input w-full" value={edit.displayName}

@@ -13,6 +13,7 @@ const GET = gql`
     me { id displayName }
     myTeacherApplication {
       id status headline bio instruments experienceYears birthdate gender motivation videoUrl
+      firstName lastName
       street houseNumber postalCode city state country
       hasCv hasAudioSample documentCount imageUrl
     }
@@ -182,7 +183,7 @@ interface WizardDraft {
   stepIndex: number;
 }
 const INITIAL_FORM = {
-  fullName: '', birthdate: '', gender: '',
+  firstName: '', lastName: '', fullName: '', birthdate: '', gender: '',
   street: '', houseNumber: '', postalCode: '', city: '', state: '', country: '',
   headline: '', bio: '', experienceYears: '', motivation: '', videoUrl: '',
 };
@@ -365,6 +366,10 @@ export default function BecomeTeacherPage() {
     const draft = me?.id ? loadDraft(me.id) : null;
     setForm((f) => ({
       ...f,
+      // First/last name: the earlier application, else as registered in
+      // Keycloak (separate fields there) - never split from a display name.
+      firstName: f.firstName || draft?.form.firstName || application?.firstName || session?.givenName || '',
+      lastName: f.lastName || draft?.form.lastName || application?.lastName || session?.familyName || '',
       fullName: f.fullName || draft?.form.fullName || me?.displayName || '',
       street: f.street || draft?.form.street || application?.street || '',
       houseNumber: f.houseNumber || draft?.form.houseNumber || application?.houseNumber || '',
@@ -406,7 +411,9 @@ export default function BecomeTeacherPage() {
 
   function validateStep(index: number): string | null {
     if (index === 0) {
-      if (!form.fullName.trim()) return 'Enter your full name.';
+      if (!form.firstName.trim()) return 'Enter your first name.';
+      if (!form.lastName.trim()) return 'Enter your last name.';
+      if (!form.fullName.trim()) return 'Enter the name to show on your profile.';
       if (!STREET_PATTERN.test(form.street.trim())) return 'Enter a valid street name.';
       if (!HOUSE_NUMBER_PATTERN.test(form.houseNumber.trim())) return 'Enter a valid house/street number (must include a number).';
       if (!CITY_PATTERN.test(form.city.trim())) return 'Enter a valid town/city.';
@@ -474,6 +481,8 @@ export default function BecomeTeacherPage() {
     await apply({
       variables: {
         input: {
+          firstName: form.firstName.trim(),
+          lastName: form.lastName.trim(),
           fullName: form.fullName.trim(),
           headline: form.headline.trim() || null,
           bio: form.bio.trim() || null,
@@ -561,14 +570,40 @@ export default function BecomeTeacherPage() {
 
               {stepIndex === 0 && (
                 <div className="space-y-4">
+                  {/* First and last name separately (never one "Full name"
+                      field, where people guess the order) - for our
+                      records. The profile name below is what students see. */}
+                  <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                    <label className="block min-w-0 text-sm font-medium">
+                      First name
+                      <input
+                        className="input mt-1 w-full"
+                        autoComplete="given-name"
+                        maxLength={100}
+                        value={form.firstName}
+                        onChange={(e) => setForm({ ...form, firstName: e.target.value, fullName: form.fullName === `${form.firstName} ${form.lastName}`.trim() ? `${e.target.value} ${form.lastName}`.trim() : form.fullName })}
+                      />
+                    </label>
+                    <label className="block min-w-0 text-sm font-medium">
+                      Last name
+                      <input
+                        className="input mt-1 w-full"
+                        autoComplete="family-name"
+                        maxLength={100}
+                        value={form.lastName}
+                        onChange={(e) => setForm({ ...form, lastName: e.target.value, fullName: form.fullName === `${form.firstName} ${form.lastName}`.trim() ? `${form.firstName} ${e.target.value}`.trim() : form.fullName })}
+                      />
+                    </label>
+                  </div>
                   <label className="block text-sm font-medium">
-                    Full name
+                    Name on your profile
                     <input
                       className="input mt-1 w-full"
+                      maxLength={100}
                       value={form.fullName}
                       onChange={(e) => setForm({ ...form, fullName: e.target.value })}
                     />
-                    <span className="mt-1 block text-xs text-gray-400">This is what students will see on your public profile.</span>
+                    <span className="mt-1 block text-xs text-gray-400">What students see on your public profile, for example with a title or your stage name.</span>
                   </label>
                   {/* Structured address (street/number/postal code/city/
                       state/country) instead of one free-text line - keeps
@@ -822,7 +857,8 @@ export default function BecomeTeacherPage() {
                 <div className="space-y-3 text-sm">
                   <p className="text-gray-600">Review your application before submitting.</p>
                   <dl className="space-y-2 rounded-lg bg-gray-50 p-4">
-                    <div><dt className="font-medium">Name</dt><dd className="text-gray-600">{form.fullName}</dd></div>
+                    <div><dt className="font-medium">First and last name</dt><dd className="text-gray-600">{form.firstName} {form.lastName}</dd></div>
+                    <div><dt className="font-medium">Name on your profile</dt><dd className="text-gray-600">{form.fullName}</dd></div>
                     <div><dt className="font-medium">Instruments</dt><dd className="text-gray-600">{selectedInstruments.join(', ') || '—'}</dd></div>
                     <div><dt className="font-medium">Headline</dt><dd className="text-gray-600">{form.headline || '—'}</dd></div>
                     <div><dt className="font-medium">Experience</dt><dd className="text-gray-600">{form.experienceYears ? `${form.experienceYears} years` : '—'}</dd></div>

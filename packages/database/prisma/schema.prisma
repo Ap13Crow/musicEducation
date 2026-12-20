@@ -354,6 +354,9 @@ model TeacherCertification {
 model TeacherApplication {
   id              String                    @id @default(cuid())
   userId          String                    @unique
+  // The applicant's name as two fields (075), never one "full name".
+  firstName       String?
+  lastName        String?
   headline        String?
   bio             String?
   instruments     String[]

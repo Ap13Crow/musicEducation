@@ -191,6 +191,16 @@ export const teacherApplicationResolvers = {
         throw new GraphQLError('Your application is already pending review.', { extensions: { code: 'BAD_USER_INPUT' } });
       }
 
+      // First and last name separately, never one "full name" field.
+      const personName = (value: unknown, label: string) => {
+        const clean = typeof value === 'string' ? value.replace(/\s+/g, ' ').trim() : '';
+        if (!clean) throw new GraphQLError(`${label} is required to apply.`, { extensions: { code: 'BAD_USER_INPUT' } });
+        if (clean.length > 100 || /[<>@\d]/.test(clean)) throw new GraphQLError(`${label} looks wrong - letters only, please.`, { extensions: { code: 'BAD_USER_INPUT' } });
+        return clean;
+      };
+      const firstName = personName(input.firstName, 'First name');
+      const lastName = personName(input.lastName, 'Last name');
+
       if (!input.birthdate) {
         throw new GraphQLError('Date of birth is required to apply.', { extensions: { code: 'BAD_USER_INPUT' } });
       }
@@ -273,6 +283,8 @@ export const teacherApplicationResolvers = {
         create: {
           userId: user.id,
           status: 'PENDING',
+          firstName,
+          lastName,
           headline: input.headline ?? null,
           bio: input.bio ?? null,
           instruments: input.instruments ?? [],
@@ -293,6 +305,8 @@ export const teacherApplicationResolvers = {
           videoUrl: input.videoUrl,
         },
         update: {
+          firstName,
+          lastName,
           headline: input.headline ?? null,
           bio: input.bio ?? null,
           instruments: input.instruments ?? [],

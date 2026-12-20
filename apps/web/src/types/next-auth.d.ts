@@ -6,6 +6,9 @@ declare module 'next-auth' {
     accessToken?: string;
     roles: AppRole[];
     error?: 'RefreshAccessTokenError';
+    // Keycloak given_name / family_name.
+    givenName?: string;
+    familyName?: string;
   }
 }
 

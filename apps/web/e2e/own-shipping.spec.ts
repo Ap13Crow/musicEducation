@@ -57,7 +57,8 @@ test('checkout with the customer\'s own carrier both ways: no quote, no shipping
   await page.addInitScript((draft) => localStorage.setItem('mmc-digitise-draft', JSON.stringify(draft)), DRAFT);
   await page.goto('/library/digitise/checkout');
 
-  await page.locator('#sender-name').fill('Heidi Muster');
+  await page.locator('#sender-firstName').fill('Heidi');
+  await page.locator('#sender-lastName').fill('Muster');
   await page.locator('#sender-street1').fill('Bahnhofstrasse 1');
   await page.locator('#sender-postalCode').fill('8001');
   await page.locator('#sender-city').fill('Zürich');
@@ -82,6 +83,8 @@ test('checkout with the customer\'s own carrier both ways: no quote, no shipping
   await expect.poll(() => sent.find((body) => body?.operationName === 'CreateDigitisationOrder')?.variables?.input).toMatchObject({
     inboundShipping: 'OWN', returnShipping: 'OWN', inboundRateId: null, returnRateId: null, insured: false,
   });
+  // First and last name are asked separately and sent as one, in that order.
+  expect(JSON.stringify(sent.find((body) => body?.operationName === 'CreateDigitisationOrder').variables.input)).toContain('"name":"Heidi Muster"');
 });
 
 test('mixed legs: own carrier to us, our return label back - only the return is quoted', async ({ page, context }) => {
@@ -90,7 +93,8 @@ test('mixed legs: own carrier to us, our return label back - only the return is 
   await mockCheckout(page, sent);
   await page.addInitScript((draft) => localStorage.setItem('mmc-digitise-draft', JSON.stringify(draft)), DRAFT);
   await page.goto('/library/digitise/checkout');
-  await page.locator('#sender-name').fill('Heidi Muster');
+  await page.locator('#sender-firstName').fill('Heidi');
+  await page.locator('#sender-lastName').fill('Muster');
   await page.locator('#sender-street1').fill('Bahnhofstrasse 1');
   await page.locator('#sender-postalCode').fill('8001');
   await page.locator('#sender-city').fill('Zürich');

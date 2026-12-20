@@ -304,7 +304,7 @@ function UsersTab() {
 const GET_TEACHER_APPLICATIONS = gql`
   query TeacherApplicationsQueue($status: TeacherApplicationStatus) {
     teacherApplications(status: $status) {
-      id headline bio instruments experienceYears status createdAt address street houseNumber postalCode city state country birthdate gender motivation
+      id firstName lastName headline bio instruments experienceYears status createdAt address street houseNumber postalCode city state country birthdate gender motivation
       cvUrl audioSampleUrl documentUrls videoUrl imageUrl
       user { id displayName email }
     }
@@ -428,6 +428,9 @@ function ApplicationCard({ app, reviewing, onReview }: { app: any; reviewing: bo
           </div>
           <div className="min-w-0">
             <p className="font-medium">{app.user?.displayName} <span className="text-gray-400 font-normal">· {app.user?.email}</span></p>
+            {(app.firstName || app.lastName) && (
+              <p className="text-sm text-gray-600" data-testid="application-legal-name">First name: {app.firstName} · Last name: {app.lastName}</p>
+            )}
             <p className="mt-0.5 text-xs text-gray-400">
               Applied {new Date(app.createdAt).toLocaleDateString()} · {attachmentCount} attachment{attachmentCount === 1 ? '' : 's'} on file
               {' · '}{expanded ? 'Hide full application' : 'View full application'}

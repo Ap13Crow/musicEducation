@@ -12,6 +12,8 @@ import { setKeycloakUserRealmRole } from '../lib/keycloakAdmin';
 
 const studentUser = { id: 'student-1', role: 'STUDENT' } as const;
 const VALID_INPUT = {
+  firstName: 'Anna',
+  lastName: 'Weber',
   birthdate: '2000-01-01',
   videoUrl: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ',
   street: 'Bahnhofstrasse',
@@ -399,5 +401,33 @@ describe('calculateAge', () => {
 
   it('handles the day just before the birthday this year', () => {
     expect(calculateAge(new Date('2008-08-19'), asOf)).toBe(17);
+  });
+});
+
+// User decision 2026-12-20: first and last name are asked separately (never
+// one "Full name" field, where people guess the order) and stored with the
+// application.
+describe('applyForTeacher: first and last name', () => {
+  it('stores both names, trimmed', async () => {
+    const prisma = fakePrisma();
+    const result = await teacherApplicationResolvers.Mutation.applyForTeacher(
+      null,
+      { input: { ...VALID_INPUT, firstName: '  Anna  Maria ', lastName: ' von Weber ' } },
+      { prisma, user: studentUser } as any,
+    );
+    expect(result.firstName).toBe('Anna Maria');
+    expect(result.lastName).toBe('von Weber');
+  });
+
+  it.each([
+    ['firstName', '', 'First name is required'],
+    ['lastName', '   ', 'Last name is required'],
+    ['lastName', 'anna@example.com', 'letters only'],
+    ['firstName', 'Anna2', 'letters only'],
+  ])('rejects %s %j', async (field, value, message) => {
+    const prisma = fakePrisma();
+    await expect(
+      teacherApplicationResolvers.Mutation.applyForTeacher(null, { input: { ...VALID_INPUT, [field]: value } }, { prisma, user: studentUser } as any),
+    ).rejects.toThrow(message);
   });
 });
