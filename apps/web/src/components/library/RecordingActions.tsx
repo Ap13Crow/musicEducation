@@ -20,7 +20,7 @@ export const RELEASE_RULES = gql`
   query RecordingReleaseRules { recordingReleaseRules { latestPublishedYear latestComposerDeathYear rightsGrant } }
 `;
 export const OWN_RECORDING_FIELDS = `
-  canDeleteRecording canRequestRelease deleteAfter
+  canDeleteRecording canRequestRelease deleteAfter lessonUseCount
   releaseRequest { id status reason createdAt decidedAt }
 `;
 const REQUEST_RELEASE = gql`
@@ -303,7 +303,7 @@ export function ReleaseStatus({ item, onChanged }: { item: { id: string; visibil
 }
 
 // Asks twice: what happens, then a last "Yes, delete it".
-export function DeleteRecordingDialog({ item, onClose, onDone }: { item: { id: string; title: string; visibility: string }; onClose(): void; onDone?(deleteAfter: string): void }) {
+export function DeleteRecordingDialog({ item, onClose, onDone }: { item: { id: string; title: string; visibility: string; lessonUseCount?: number | null }; onClose(): void; onDone?(deleteAfter: string): void }) {
   const [step, setStep] = useState<1 | 2>(1);
   const [error, setError] = useState('');
   const [remove, { loading }] = useMutation(DELETE_MINE);
@@ -335,6 +335,11 @@ export function DeleteRecordingDialog({ item, onClose, onDone }: { item: { id: s
             <>
               <p>The recording and its audio files will be deleted for good on <strong>{until}</strong>.</p>
               <p>Until then it is under &ldquo;Deleted recordings&rdquo; and you can restore it. It keeps using your recording space until it is gone.</p>
+              {(item.lessonUseCount ?? 0) > 0 && (
+                <p className="rounded-lg bg-amber-50 p-3 text-amber-900" data-testid="delete-lesson-warning">
+                  It is used in {item.lessonUseCount} lesson{item.lessonUseCount === 1 ? '' : 's'}: your students will see &ldquo;no longer available&rdquo; there from now on. Restoring it brings it back.
+                </p>
+              )}
             </>
           )
         ) : (

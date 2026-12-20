@@ -423,7 +423,10 @@ export async function deleteLibraryRecording(prisma: PrismaClient, user: User, i
 // event (canUseInTeaching): uploads first - a teacher's own plus other
 // teachers' public-domain ones, an admin's every one - then the open
 // Library's recordings.
-export async function teachingRecordings(prisma: PrismaClient, user: User, query: string | null | undefined, limit = 20) {
+// includePrivate (lesson picker only): also the caller's own private
+// recordings - teacher uploads and digitised records - still in their
+// account. They go into the caller's own lessons only, never on events.
+export async function teachingRecordings(prisma: PrismaClient, user: User, query: string | null | undefined, limit = 20, includePrivate = false) {
   const take = Math.min(Math.max(limit, 1), 50);
   const words = (query ?? '').trim().split(/\s+/).filter(Boolean).slice(0, 6);
   const where: any = {
@@ -435,12 +438,11 @@ export async function teachingRecordings(prisma: PrismaClient, user: User, query
       OR: ['title', 'creator', 'performers'].map((field) => ({ [field]: { contains: word, mode: 'insensitive' } })),
     })),
   };
+  const open = { ...where, source: 'UPLOAD', ...(user.role === 'ADMIN' ? {} : { OR: [{ uploadedById: user.id, ownerRemovedAt: null }, { isPublicDomainWork: true }] }) };
+  const { visibility: _public, ...anyVisibility } = where;
+  const own = { ...anyVisibility, source: 'UPLOAD', visibility: { not: 'PUBLIC' }, uploadedById: user.id, deleteAfter: null, ownerRemovedAt: null };
   const uploads = await prisma.libraryItem.findMany({
-    where: {
-      ...where,
-      source: 'UPLOAD',
-      ...(user.role === 'ADMIN' ? {} : { OR: [{ uploadedById: user.id, ownerRemovedAt: null }, { isPublicDomainWork: true }] }),
-    },
+    where: includePrivate ? { OR: [open, own] } : open,
     orderBy: { ingestedAt: 'desc' },
     take,
   });

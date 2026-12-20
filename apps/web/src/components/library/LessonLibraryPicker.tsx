@@ -14,22 +14,23 @@ export type LessonLibraryRef = {
   id: string;
   note: string | null;
   order: number;
+  lessonOnly?: boolean;
   item: { id: string; title: string; creator: string | null; source: string } | null;
   folder: { id: string; name: string; items: { id: string }[] } | null;
 };
 
-export const LESSON_LIBRARY_REFERENCE_FIELDS = 'id note order item{id title creator source} folder{id name items{id}}';
+export const LESSON_LIBRARY_REFERENCE_FIELDS = 'id note order lessonOnly item{id title creator source} folder{id name items{id}}';
 
 const SEARCH = gql`
   query LessonPickerSearch($input: LibrarySearchInput!) {
-    searchLibrary(input: $input) { totalCount nodes { id title creator date source category availableHere canUseInTeaching } }
+    searchLibrary(input: $input) { totalCount nodes { id title creator date source category availableHere canUseInTeaching visibility } }
   }
 `;
 const MINE = gql`
   query LessonPickerMine {
     myLibraryFolders { id name parentId itemCount }
-    myLibraryFavorites(limit: 50) { nodes { id title creator date source category availableHere canUseInTeaching } }
-    teachingRecordings(limit: 50) { id title creator date source category availableHere canUseInTeaching }
+    myLibraryFavorites(limit: 50) { nodes { id title creator date source category availableHere canUseInTeaching visibility } }
+    teachingRecordings(limit: 50, includePrivate: true) { id title creator date source category availableHere canUseInTeaching visibility }
   }
 `;
 const ADD = gql`
@@ -64,7 +65,8 @@ function ItemRow({ item, attached, onAdd }: { item: any; attached: boolean; onAd
         <p className="text-xs text-gray-500">
           {[item.creator, item.date].filter(Boolean).join(' · ')}
           {item.availableHere === false && ' · opens at the source for now'}
-          {!usable && ' · another teacher’s copyright - share the link instead'}
+          {!usable && (item.visibility && item.visibility !== 'PUBLIC' ? ' · private - not yours to use' : ' · another teacher’s copyright - share the link instead')}
+          {usable && item.visibility && item.visibility !== 'PUBLIC' && ' · private - plays only for your enrolled students'}
         </p>
       </div>
       <button
@@ -164,7 +166,9 @@ export function LessonLibraryPicker({
                       ) : (
                         <p className="text-sm text-gray-500">No longer in the Library</p>
                       )}
-                      {ref.item?.creator && <p className="text-xs text-gray-500">{ref.item.creator}</p>}
+                      {(ref.item?.creator || ref.lessonOnly) && (
+                        <p className="text-xs text-gray-500">{[ref.item?.creator, ref.lessonOnly ? 'Private - plays only for your enrolled students' : null].filter(Boolean).join(' · ')}</p>
+                      )}
                     </div>
                     <div className="flex shrink-0 items-center">
                       <button type="button" disabled={index === 0} onClick={() => void move(index, -1)} aria-label="Move up" className="inline-flex h-9 w-9 items-center justify-center rounded-md text-gray-500 hover:bg-gray-100 disabled:opacity-30"><ArrowUp className="h-4 w-4" /></button>

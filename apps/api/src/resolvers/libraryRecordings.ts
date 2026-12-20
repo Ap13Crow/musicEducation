@@ -158,9 +158,16 @@ export const libraryRecordingResolvers = {
       // Never the email address - it is a public page.
       return { id: user.id, name: user.profile?.displayName || 'A mymusic.coach teacher' };
     },
-    // A private item (e.g. digitised records) never goes into a lesson or event.
-    canUseInTeaching: (item: { source: string; uploadedById?: string | null; visibility?: string | null }, _: unknown, { user }: GraphQLContext) =>
-      !isPrivateItem(item) && canUseInTeaching(user, item),
+    // A private item goes into the owner's own lessons only (step 4), never
+    // into an event or another teacher's course.
+    canUseInTeaching: (item: OwnedItem & { visibility?: string | null; isPublicDomainWork?: boolean | null }, _: unknown, { user }: GraphQLContext) =>
+      isPrivateItem(item)
+        ? Boolean(user && ['TEACHER', 'ADMIN'].includes(user.role) && item.uploadedById === user.id && !item.deleteAfter && !(item as any).ownerRemovedAt)
+        : canUseInTeaching(user, item),
+    // Owner and admins: in how many lessons the recording is used (shown
+    // before deleting it).
+    lessonUseCount: (item: OwnedItem, _: unknown, { prisma, user }: GraphQLContext) =>
+      isOwnerOrAdmin(user, item) ? prisma.lessonLibraryReference.count({ where: { itemId: (item as any).id } }) : null,
     canEditRecording: (item: OwnedItem, _: unknown, { user }: GraphQLContext) =>
       item.source === 'UPLOAD' && (user?.role === 'ADMIN' || (isOwner(user, item) && !item.deleteAfter)),
     // The owner, while it is in their account (30 days to restore).
@@ -212,9 +219,9 @@ export const libraryRecordingResolvers = {
         take: 500,
       });
     },
-    async teachingRecordings(_: unknown, { query, limit }: { query?: string | null; limit?: number | null }, { prisma, user }: GraphQLContext) {
+    async teachingRecordings(_: unknown, { query, limit, includePrivate }: { query?: string | null; limit?: number | null; includePrivate?: boolean | null }, { prisma, user }: GraphQLContext) {
       requireRole(user, 'TEACHER', 'ADMIN');
-      return teachingRecordings(prisma, user!, query, limit ?? 20);
+      return teachingRecordings(prisma, user!, query, limit ?? 20, Boolean(includePrivate));
     },
     libraryRecordingRightsGrant: () => RIGHTS_GRANT,
     // Any signed-in owner (teacher uploads, digitised records): recordings

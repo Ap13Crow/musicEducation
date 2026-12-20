@@ -639,6 +639,8 @@ type LessonLibraryReference {
   order: Int!
   item: LibraryItem
   folder: LessonLibraryFolder
+  # A private recording of the course's teacher: it plays only in the lesson.
+  lessonOnly: Boolean!
 }
 
 input AddLessonLibraryReferenceInput {
@@ -990,8 +992,11 @@ type LibraryItem {
   rightsHolder: String
   # The caller may present this item in their courses and on their events:
   # admins any item, teachers any open item, their own uploads and other
-  # teachers' uploads released into the public domain.
+  # teachers' uploads released into the public domain. A private item: only
+  # its owner, and only in their own lessons (never on events).
   canUseInTeaching: Boolean!
+  # Owner and admins: in how many lessons the recording is used.
+  lessonUseCount: Int
   # The caller uploaded it, or is an admin: they may correct its labels.
   canEditRecording: Boolean!
   # Its owner, while it is in their account: deleteMyRecording (30 days to
@@ -3724,7 +3729,9 @@ type Query {
   # TEACHER/ADMIN: recordings they may present in a course or on an event -
   # their uploads (an admin: every upload) first, then, when searching, the
   # open Library's recordings.
-  teachingRecordings(query: String, limit: Int): [LibraryItem!]!
+  # includePrivate (lesson picker): also the caller's own private recordings,
+  # which go into their own lessons only.
+  teachingRecordings(query: String, limit: Int, includePrivate: Boolean): [LibraryItem!]!
   # The rights grant an uploader confirms for a recording under copyright.
   libraryRecordingRightsGrant: String!
   # Signed in: the caller's deleted recordings, restorable until deleteAfter.
