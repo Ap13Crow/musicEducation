@@ -4,10 +4,11 @@ import { useEffect, useState } from 'react';
 import { gql, useApolloClient, useQuery, useMutation } from '@apollo/client';
 import { useSession } from 'next-auth/react';
 import Link from 'next/link';
-import { Calendar, CalendarX, Search, SlidersHorizontal, Sparkles, X } from 'lucide-react';
+import { Calendar, CalendarX, List, Map as MapIcon, MapPin, Search, SlidersHorizontal, Sparkles, X } from 'lucide-react';
 import { PillarHeader } from '@/components/PillarHeader';
 import { SEARCH_INFO_FIELDS, SearchNotice } from '@/components/SearchNotice';
 import { EVENT_RECORDING_FIELDS, EventRecordingsPlayer } from '@/components/events/EventRecordings';
+import { EventsMap, type EventCity } from '@/components/events/EventsMap';
 import { INSTRUMENTS, MUSIC_STYLES } from '@/lib/musicVocabulary';
 
 const SKILL_LEVELS = ['BEGINNER', 'ELEMENTARY', 'INTERMEDIATE', 'ADVANCED', 'PROFESSIONAL'];
@@ -50,6 +51,15 @@ const GET_MORE_EXTERNAL = gql`
         instruments musicStyles skillLevels recommendationScore attendanceXp
       }
       pageInfo { hasNextPage totalCount }
+    }
+  }
+`;
+
+const GET_EVENT_CITIES = gql`
+  query GetEventCities($filter: EventFilterInput, $extFilter: ExternalEventFilterInput) {
+    eventCities(filter: $filter, extFilter: $extFilter) {
+      cities { key name country latitude longitude count cities }
+      unplaced
     }
   }
 `;
@@ -197,20 +207,27 @@ export default function EventsPage() {
   const [skillLevel, setSkillLevel] = useState('');
   const [fromDate, setFromDate] = useState('');
   const [showFilters, setShowFilters] = useState(false);
+  const [view, setView] = useState<'list' | 'map'>('list');
+  // A city picked on the map: filters both lists by its listings' names.
+  const [city, setCity] = useState<EventCity | null>(null);
   // Computed once per page load, not on every render: `new Date()` differs
   // by milliseconds each call, which Apollo would otherwise see as changed
   // query variables on every render and refetch accordingly.
   const [now] = useState(() => new Date().toISOString());
 
-  const hasActiveFilters = Boolean(search || instrument || musicStyle || skillLevel || fromDate);
+  const hasActiveFilters = Boolean(search || instrument || musicStyle || skillLevel || fromDate || city);
   const minDate = fromDate ? new Date(fromDate).toISOString() : now;
-  const sharedFilter = {
+  const baseFilter = {
     search: search || undefined,
     instrument: instrument || undefined,
     musicStyle: musicStyle || undefined,
     skillLevel: skillLevel || undefined,
     minDate,
   };
+  // The map counts every city under the other filters; the lists also
+  // narrow to the city picked.
+  const mapFilter = baseFilter;
+  const sharedFilter = city ? { ...baseFilter, cities: city.cities } : baseFilter;
 
   const { data, loading, error } = useQuery(GET_EVENTS, {
     variables: { filter: sharedFilter, extFilter: sharedFilter },
@@ -241,6 +258,10 @@ export default function EventsPage() {
       setLoadingMore(false);
     }
   }
+  const { data: citiesData, loading: citiesLoading } = useQuery(GET_EVENT_CITIES, {
+    variables: { filter: mapFilter, extFilter: mapFilter },
+    skip: !liveApiEnabled || view !== 'map',
+  });
   const { data: recommendedData } = useQuery(GET_RECOMMENDED, { skip: !liveApiEnabled || !session });
   const [recordExternalEventView] = useMutation(RECORD_EXTERNAL_EVENT_VIEW);
   // Signed-out visitors can still browse and click through to external
@@ -285,7 +306,7 @@ export default function EventsPage() {
     : null;
 
   function clearFilters() {
-    setSearch(''); setInstrument(''); setMusicStyle(''); setSkillLevel(''); setFromDate('');
+    setSearch(''); setInstrument(''); setMusicStyle(''); setSkillLevel(''); setFromDate(''); setCity(null);
   }
 
   return (
@@ -421,9 +442,47 @@ export default function EventsPage() {
               ? (hasActiveFilters ? 'No events found' : 'No upcoming events')
               : `${totalFound.toLocaleString('en')} ${totalFound === 1 ? 'event' : 'events'} ${hasActiveFilters ? 'found' : 'coming up'}`}
             {search && totalFound > 0 ? ` for “${search}”` : ''}
-            {totalFound > events.length + externalEvents.length ? ` · showing ${(events.length + externalEvents.length).toLocaleString('en')}` : ''}
+            {city ? ` in ${city.name}` : ''}
+            {view === 'list' && totalFound > events.length + externalEvents.length ? ` · showing ${(events.length + externalEvents.length).toLocaleString('en')}` : ''}
           </p>
         )}
+
+        {!usingFallback && (
+          <div className="mb-6 flex flex-wrap items-center gap-3">
+            <div className="inline-flex rounded-lg border border-gray-300 bg-white p-0.5" role="group" aria-label="Show events as">
+              <button type="button" onClick={() => setView('list')} aria-pressed={view === 'list'} className={`flex items-center gap-1.5 rounded-md px-3 py-1.5 text-sm ${view === 'list' ? 'bg-primary-600 text-white' : 'text-gray-700 hover:bg-gray-50'}`}>
+                <List className="h-4 w-4" /> List
+              </button>
+              <button type="button" onClick={() => setView('map')} aria-pressed={view === 'map'} className={`flex items-center gap-1.5 rounded-md px-3 py-1.5 text-sm ${view === 'map' ? 'bg-primary-600 text-white' : 'text-gray-700 hover:bg-gray-50'}`} data-testid="events-view-map">
+                <MapIcon className="h-4 w-4" /> Map
+              </button>
+            </div>
+            {city && (
+              <span className="inline-flex items-center gap-1 rounded-full bg-primary-50 px-3 py-1 text-sm text-primary-800" data-testid="events-city">
+                <MapPin className="h-3.5 w-3.5" /> {city.name}
+                <button type="button" onClick={() => setCity(null)} aria-label={`Show events in all cities, not only ${city.name}`} className="ml-1 rounded-full hover:text-primary-950"><X className="h-3.5 w-3.5" /></button>
+              </span>
+            )}
+          </div>
+        )}
+
+        {view === 'map' && !usingFallback && (
+          citiesLoading && !citiesData ? (
+            <div className="h-72 animate-pulse rounded-xl bg-gray-100" />
+          ) : (
+            <EventsMap
+              cities={citiesData?.eventCities?.cities ?? []}
+              unplaced={citiesData?.eventCities?.unplaced ?? 0}
+              selected={city?.key ?? null}
+              onSelect={(picked) => {
+                setCity(picked);
+                setView('list');
+              }}
+            />
+          )
+        )}
+
+        {view === 'list' && (<>
 
         {(loading || events.length > 0 || externalEvents.length === 0) && (
           <>
@@ -498,6 +557,8 @@ export default function EventsPage() {
             )}
           </div>
         )}
+
+        </>)}
 
         <div className="mt-12">
           <Link href="/courses" className="btn-secondary">
