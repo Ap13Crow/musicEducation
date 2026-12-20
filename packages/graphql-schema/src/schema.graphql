@@ -2974,6 +2974,11 @@ type DigitisationCheckout {
   # A leg crosses a border on the customer's own carrier: they declare the
   # parcel and pay duties and taxes.
   ownCrossBorder: Boolean!
+  # Whether our prepaid label can be chosen for the way in and the way back
+  # (the route is open, or an admin test order); otherwise only the
+  # customer's own carrier or own label.
+  labelInboundAvailable: Boolean!
+  labelReturnAvailable: Boolean!
   lab: DigitisationCheckoutLab
   policies: [DigitisationCheckoutPolicy!]!
   # Estimated import charges of cross-border legs, separate from shipping.

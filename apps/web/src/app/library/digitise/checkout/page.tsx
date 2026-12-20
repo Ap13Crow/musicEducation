@@ -30,7 +30,7 @@ import { MY_POSTAL_ADDRESS, SAVE_POSTAL_ADDRESS, countryName, formatAddress, typ
 const GET_CHECKOUT = gql`
   query DigitisationCheckout($input: DigitisationCheckoutInput!) {
     digitisationCheckout(input: $input) {
-      available problems currency itemCount serviceCents totalCents shippingEstimated adminTrial customsDeclaration
+      available problems currency itemCount serviceCents totalCents shippingEstimated adminTrial customsDeclaration labelInboundAvailable labelReturnAvailable
       inboundShipping returnShipping ownCrossBorder
       seller { mode }
       importCharges { leg amountCents payer charged customsCase procedure dutyCents taxCents brokerageCents }
@@ -131,17 +131,17 @@ function CourierChoice({ title, options, value, onChange, name }: { title: strin
 type Way = 'LABEL' | 'OWN';
 
 // One leg: our prepaid label, or the customer's own carrier / label.
-function ShippingWay({ title, name, value, onChange, choices }: { title: string; name: string; value: Way; onChange(next: Way): void; choices: Array<{ value: Way; label: string; hint: string }> }) {
+function ShippingWay({ title, name, value, onChange, choices }: { title: string; name: string; value: Way; onChange(next: Way): void; choices: Array<{ value: Way; label: string; hint: string; unavailable?: string | null }> }) {
   return (
     <div role="radiogroup" aria-label={title}>
       <p className="mb-2 text-sm font-medium text-gray-700">{title}</p>
       <div className="grid gap-2 sm:grid-cols-2">
         {choices.map((choice) => (
-          <label key={choice.value} className={`flex cursor-pointer items-start gap-2 rounded-lg border p-3 text-sm ${value === choice.value ? 'border-primary-500 bg-primary-50' : 'border-gray-200'}`}>
-            <input type="radio" name={name} value={choice.value} checked={value === choice.value} onChange={() => onChange(choice.value)} className="mt-1" data-testid={`${name}-${choice.value.toLowerCase()}`} />
+          <label key={choice.value} className={`flex items-start gap-2 rounded-lg border p-3 text-sm ${choice.unavailable ? 'cursor-not-allowed border-gray-200 bg-gray-50 opacity-70' : value === choice.value ? 'cursor-pointer border-primary-500 bg-primary-50' : 'cursor-pointer border-gray-200'}`}>
+            <input type="radio" name={name} value={choice.value} checked={value === choice.value} disabled={Boolean(choice.unavailable)} onChange={() => onChange(choice.value)} className="mt-1" data-testid={`${name}-${choice.value.toLowerCase()}`} />
             <span>
               <span className="block font-medium text-ink">{choice.label}</span>
-              <span className="block text-xs text-muted">{choice.hint}</span>
+              <span className="block text-xs text-muted" data-testid={choice.unavailable ? `${name}-${choice.value.toLowerCase()}-unavailable` : undefined}>{choice.unavailable ?? choice.hint}</span>
             </span>
           </label>
         ))}
@@ -286,6 +286,16 @@ export default function DigitiseCheckoutPage() {
   );
   const { data, previousData, loading, error: checkoutError } = useQuery(GET_CHECKOUT, { variables: { input: checkoutInput }, skip: !checkoutInput });
   const checkout = (data ?? previousData)?.digitisationCheckout;
+  // Where our prepaid label is not open yet, the checkout starts on the
+  // customer's own carrier (or own label) instead of showing an error.
+  const labelIn = checkout?.labelInboundAvailable ?? null;
+  const labelBack = checkout?.labelReturnAvailable ?? null;
+  useEffect(() => {
+    if (labelIn === false && inboundWay === 'LABEL') setInboundWay('OWN');
+    if (labelBack === false && returnWay === 'LABEL') setReturnWay('OWN');
+  }, [labelIn, labelBack]); // eslint-disable-line react-hooks/exhaustive-deps
+  const switchingWays = (labelIn === false && inboundWay === 'LABEL') || (wantReturn && labelBack === false && returnWay === 'LABEL');
+  const labelNote = (way: 'in' | 'back') => `Not available ${way === 'in' ? 'in' : 'for'} ${COUNTRY_NAMES[draft?.country ?? ''] ?? 'your country'} yet.`;
   const customsAnswer = data?.digitisationCheckout?.customsDeclaration;
   useEffect(() => {
     if (typeof customsAnswer === 'boolean') setCustoms({ country, value: customsAnswer });
@@ -439,7 +449,7 @@ export default function DigitiseCheckoutPage() {
                     value={inboundWay}
                     onChange={setInboundWay}
                     choices={[
-                      { value: 'LABEL', label: 'Our prepaid label', hint: 'After payment you print the label and hand the parcel in at a drop-off point near you.' },
+                      { value: 'LABEL', label: 'Our prepaid label', hint: 'After payment you print the label and hand the parcel in at a drop-off point near you.', unavailable: labelIn === false ? labelNote('in') : null },
                       { value: 'OWN', label: 'My own carrier', hint: 'You send the parcel yourself, with any carrier you like, and pay them directly. We send you our address.' },
                     ]}
                   />
@@ -450,7 +460,7 @@ export default function DigitiseCheckoutPage() {
                       value={returnWay}
                       onChange={setReturnWay}
                       choices={[
-                        { value: 'LABEL', label: 'Our prepaid return label', hint: 'We buy the return label and send the box back to you.' },
+                        { value: 'LABEL', label: 'Our prepaid return label', hint: 'We buy the return label and send the box back to you.', unavailable: labelBack === false ? labelNote('back') : null },
                         { value: 'OWN', label: 'My own prepaid label', hint: 'You upload a prepaid label of your carrier on your order page; we pack the box and hand it over.' },
                       ]}
                     />
@@ -470,7 +480,7 @@ export default function DigitiseCheckoutPage() {
                     <p className="text-sm text-muted">Asking the carrier for the price…</p>
                   ) : shipping ? (
                     <div className={`space-y-4 ${pendingRates ? 'opacity-60' : ''}`}>
-                      {shipping.problems.map((problem: string) => <p key={problem} className="rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-900">{problem}</p>)}
+                      {!switchingWays && shipping.problems.map((problem: string) => <p key={problem} className="rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-900">{problem}</p>)}
                       {shipping.inbound.length > 0 && (
                         <>
                           <CourierChoice title="Prepaid label to our studio" name="inbound-rate" options={shipping.inbound} value={inboundRateId} onChange={setInboundRateId} />
@@ -563,7 +573,7 @@ export default function DigitiseCheckoutPage() {
                     ))}
                   {checkout.seller?.mode === 'TEST' && <p className="rounded-lg bg-sky-50 px-3 py-2 text-xs text-sky-900">Test order: paid with a Stripe test payment - nothing is charged. Live orders open per country only after explicit activation.</p>}
                   {checkout.adminTrial && <p className="rounded-lg bg-sky-50 px-3 py-2 text-xs text-sky-900">Admin test: this shipping route is not live yet (EasyPost test key).</p>}
-                  {checkout.problems.map((problem: string) => <p key={problem} className="rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-900">{problem}</p>)}
+                  {!switchingWays && checkout.problems.map((problem: string) => <p key={problem} className="rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-900">{problem}</p>)}
                 </>
               )}
               {error && <p className="text-sm text-red-700" role="alert">{error}</p>}

@@ -825,6 +825,9 @@ suite('Swiss pilot and drop-off shipping (database)', () => {
     const input = { ...chInput(), inboundShipping: 'OWN', returnShipping: 'OWN' };
     const checkout = await Q.digitisationCheckout(null, { input }, ctx('customer'));
     expect(checkout).toMatchObject({ problems: [], inboundShipping: 'OWN', returnShipping: 'OWN', ownCrossBorder: false, customsDeclaration: false });
+    // Which of our labels the checkout may offer (it starts on the own way where not).
+    expect(typeof checkout.labelInboundAvailable).toBe('boolean');
+    expect(typeof checkout.labelReturnAvailable).toBe('boolean');
     expect(checkout.lines.map((line: any) => line.sku)).not.toEqual(expect.arrayContaining(['SHIPPING_INBOUND']));
     expect(checkout.lines.map((line: any) => line.sku).filter((sku: string) => sku.startsWith('SHIPPING_'))).toEqual([]);
     const options = await Q.digitisationShippingOptions(null, { input }, ctx('customer'));
