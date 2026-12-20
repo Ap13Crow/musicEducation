@@ -1127,6 +1127,10 @@ const TABS: { id: Tab; label: string; icon: any }[] = [
 // tab to check ("I don't see any reminder or notification as an admin" -
 // direct user feedback). This runs once at the page level regardless of
 // which tab is active, and only needs id fields - cheap enough to poll.
+const GET_SECOND_FACTOR = gql`
+  query MySecondFactor { mySecondFactor }
+`;
+
 const GET_ADMIN_BADGES = gql`
   query AdminNavBadges {
     teacherApplications(status: PENDING) { id }
@@ -1154,6 +1158,7 @@ export default function AdminPage() {
     fetchPolicy: 'cache-and-network',
   });
   const pendingApplicationCount: number = badgeData?.teacherApplications?.length ?? 0;
+  const { data: secondFactorData } = useQuery(GET_SECOND_FACTOR, { skip: !isAdmin, fetchPolicy: 'cache-and-network' });
   const deadLetterMailCount: number = badgeData?.mailOutbox?.length ?? 0;
   const tabBadgeCount: Partial<Record<Tab, number>> = {
     applications: pendingApplicationCount,
@@ -1197,10 +1202,14 @@ export default function AdminPage() {
           <p className="text-sm text-gray-500">Manage users, content, and platform settings. Secrets remain in protected deployment configuration.</p>
           {/* Students and teachers must use a second factor at login
               (deploy/scripts/configure-keycloak-2fa.py); admins may opt in. */}
-          <p className="mt-3 flex flex-wrap items-center gap-x-2 gap-y-1 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900">
-            <Shield className="h-4 w-4 shrink-0" /> Protect your admin account: add a passkey (Face ID, Touch ID, Windows Hello) or an authenticator app.
-            <a href={keycloakSigningInUrl} target="_blank" rel="noopener noreferrer" className="font-medium underline">Set it up</a>
-          </p>
+          {/* Only when Keycloak says this admin has neither a passkey nor an
+              authenticator app (null - unknown - shows nothing). */}
+          {secondFactorData?.mySecondFactor === false && (
+            <p className="mt-3 flex flex-wrap items-center gap-x-2 gap-y-1 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900" data-testid="admin-2fa-banner">
+              <Shield className="h-4 w-4 shrink-0" /> Protect your admin account: add a passkey (Face ID, Touch ID, Windows Hello) or an authenticator app.
+              <a href={keycloakSigningInUrl} target="_blank" rel="noopener noreferrer" className="font-medium underline">Set it up</a>
+            </p>
+          )}
         </div>
       </div>
 
