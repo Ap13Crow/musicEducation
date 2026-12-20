@@ -112,13 +112,14 @@ export const eventResolvers = {
         if (filter.instrument) where.instruments = { has: filter.instrument };
         if (filter.musicStyle) where.musicStyles = { has: filter.musicStyle };
         if (filter.skillLevel) where.skillLevels = { has: filter.skillLevel };
-        if (filter.minDate || filter.maxDate) {
-          where.startsAt = {};
-          if (filter.minDate) where.startsAt.gte = new Date(filter.minDate);
-          if (filter.maxDate) where.startsAt.lte = new Date(filter.maxDate);
-        }
+        if (filter.maxDate) where.startsAt = { lte: new Date(filter.maxDate) };
         if (filter.maxPrice !== undefined) where.price = { lte: filter.maxPrice };
       }
+      // The public list shows bookable events only: never one that has
+      // started, even with no or an earlier "from" date.
+      const now = new Date();
+      const from = filter?.minDate ? new Date(filter.minDate) : null;
+      where.startsAt = { ...(where.startsAt ?? {}), gte: from && !Number.isNaN(from.getTime()) && from > now ? from : now };
       const search = await siteSearch(prisma, EVENT_SEARCH, filter?.search);
       if (search) where.id = { in: search.ids };
 
