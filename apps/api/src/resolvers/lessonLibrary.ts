@@ -4,6 +4,7 @@ import { requireOwnedCourse, resolveLessonAccess } from './courses.js';
 import { canUseInTeaching } from '../lib/libraryRecordings.js';
 import type { GraphQLContext } from '../types.js';
 import { isPrivateItem } from '../lib/libraryVisibility.js';
+import { enrollmentGrantsAccess } from '../lib/courseAccess.js';
 
 // Library items and folders as lesson references. A teacher attaches pieces
 // from the Library - one item, or a whole folder of their own - to a lesson
@@ -13,6 +14,14 @@ import { isPrivateItem } from '../lib/libraryVisibility.js';
 // Recordings uploaded by teachers are the exception: under copyright only
 // their uploader (and admins) may use them, released into the public domain
 // every teacher (lib/libraryRecordings.ts canUseInTeaching).
+//
+// Private recordings (teacher-recordings step 4, decision 5): the course's
+// teacher may build their OWN private recordings into their lessons. They
+// play inside the lesson (signed media links, as for the owner) for the
+// teacher, admins and enrolled students only - never in a free preview for
+// visitors, never in the Library, search or for other teachers. A private
+// recording that is deleted, removed from its owner's account or no longer
+// the course teacher's reads as "no longer available".
 
 const MAX_REFERENCES_PER_LESSON = 50;
 const MAX_FOLDER_ITEMS = 200;
@@ -31,7 +40,7 @@ async function loadOwnedLesson(prisma: any, user: any, lessonId: string) {
 
 // Who teaches the lesson's course: an upload in a folder shows in the lesson
 // only if that teacher may use it.
-async function lessonTeacher(prisma: any, lessonId: string): Promise<{ id: string; role: string } | null> {
+export async function lessonTeacher(prisma: any, lessonId: string): Promise<{ id: string; role: string } | null> {
   const lesson = await prisma.lesson.findUnique({
     where: { id: lessonId },
     select: { section: { select: { course: { select: { teacherProfile: { select: { user: { select: { id: true, role: true } } } } } } } } },
@@ -44,6 +53,37 @@ async function loadOwnedReference(prisma: any, user: any, id: string) {
   if (!reference) throw new GraphQLError('Reference not found.', { extensions: { code: 'NOT_FOUND' } });
   await loadOwnedLesson(prisma, user, reference.lessonId);
   return reference;
+}
+
+// Private recordings in a lesson: who may play them. The course's teacher
+// and admins; otherwise an enrollment that still opens the course - also
+// for a free-preview lesson, which visitors may open.
+export async function canPlayPrivateInLesson(prisma: any, user: any, lessonId: string, teacher: { id: string } | null): Promise<boolean> {
+  if (!user) return false;
+  if (user.role === 'ADMIN' || (teacher && teacher.id === user.id)) return true;
+  const lesson = await prisma.lesson.findUnique({ where: { id: lessonId }, select: { section: { select: { course: { select: { id: true, teacherProfileId: true } } } } } });
+  const course = lesson?.section?.course;
+  if (!course) return false;
+  const enrollment = await prisma.enrollment.findUnique({ where: { userId_courseId: { userId: user.id, courseId: course.id } } });
+  return enrollmentGrantsAccess(prisma, enrollment, course);
+}
+
+// A private recording the course's teacher may put into their lessons:
+// their own, still in their account.
+export function teacherOwnsPrivate(teacher: { id: string } | null, item: any): boolean {
+  return Boolean(teacher && item.uploadedById === teacher.id && !item.deleteAfter && !item.ownerRemovedAt);
+}
+
+// Per reference (one GraphQL request): the lesson's teacher and whether the
+// viewer may play private recordings, computed once.
+async function privateContext(prisma: any, user: any, reference: any) {
+  if (!reference.__private) {
+    reference.__private = (async () => {
+      const teacher = await lessonTeacher(prisma, reference.lessonId);
+      return { teacher, allowed: await canPlayPrivateInLesson(prisma, user, reference.lessonId, teacher) };
+    })();
+  }
+  return reference.__private as Promise<{ teacher: { id: string; role: string } | null; allowed: boolean }>;
 }
 
 function cleanNote(note: unknown): string | null {
@@ -76,29 +116,44 @@ export const lessonLibraryResolvers = {
 
   LessonLibraryReference: {
     // A hidden item reads as null - the lesson shows "no longer available".
-    async item(reference: any, _: unknown, { prisma }: GraphQLContext) {
+    async item(reference: any, _: unknown, { prisma, user }: GraphQLContext) {
       if (!reference.itemId) return null;
       const item = await prisma.libraryItem.findUnique({ where: { id: reference.itemId } });
-      return item && !item.hiddenAt && !isPrivateItem(item) ? item : null;
+      if (!item || item.hiddenAt) return null;
+      if (!isPrivateItem(item)) return item;
+      const { teacher, allowed } = await privateContext(prisma, user, reference);
+      return allowed && teacherOwnsPrivate(teacher, item) ? item : null;
     },
-    async folder(reference: any, _: unknown, { prisma }: GraphQLContext) {
+    // The item plays only here (a private recording of the teacher's).
+    async lessonOnly(reference: any, _: unknown, { prisma }: GraphQLContext) {
+      if (!reference.itemId) return false;
+      const item = await prisma.libraryItem.findUnique({ where: { id: reference.itemId }, select: { visibility: true } });
+      return isPrivateItem(item);
+    },
+    async folder(reference: any, _: unknown, { prisma, user }: GraphQLContext) {
       if (!reference.folderId) return null;
       const folder = await prisma.libraryFolder.findUnique({ where: { id: reference.folderId }, select: { id: true, name: true } });
       if (!folder) return null;
       const ids = await folderTreeIds(prisma, folder.id);
+      // The teacher's own private recordings in the folder count too (for
+      // those who may play them).
+      const { teacher, allowed } = await privateContext(prisma, user, reference);
       const entries = await prisma.libraryFolderItem.findMany({
-        where: { folderId: { in: ids }, item: { hiddenAt: null, visibility: 'PUBLIC' } },
+        where: {
+          folderId: { in: ids },
+          item: allowed && teacher
+            ? { hiddenAt: null, OR: [{ visibility: 'PUBLIC' }, { uploadedById: teacher.id, deleteAfter: null, ownerRemovedAt: null }] }
+            : { hiddenAt: null, visibility: 'PUBLIC' },
+        },
         include: { item: true },
         orderBy: { addedAt: 'asc' },
         take: MAX_FOLDER_ITEMS,
       });
       const seen = new Set<string>();
-      const hasUploads = entries.some((entry: any) => entry.item.source === 'UPLOAD');
-      const teacher = hasUploads ? await lessonTeacher(prisma, reference.lessonId) : null;
       const items = entries
         .map((entry: any) => entry.item)
         .filter((item: any) => !seen.has(item.id) && seen.add(item.id))
-        .filter((item: any) => item.source !== 'UPLOAD' || canUseInTeaching(teacher, item));
+        .filter((item: any) => (isPrivateItem(item) ? teacherOwnsPrivate(teacher, item) : item.source !== 'UPLOAD' || canUseInTeaching(teacher, item)));
       return { id: folder.id, name: folder.name, items };
     },
   },
@@ -112,9 +167,20 @@ export const lessonLibraryResolvers = {
       const note = cleanNote(input.note);
 
       if (itemId) {
-        const item = await prisma.libraryItem.findUnique({ where: { id: itemId }, select: { hiddenAt: true, visibility: true, source: true, uploadedById: true, isPublicDomainWork: true } });
-        if (!item || item.hiddenAt || isPrivateItem(item)) throw new GraphQLError('Library item not found.', { extensions: { code: 'NOT_FOUND' } });
-        if (!canUseInTeaching(user, item)) {
+        const item = await prisma.libraryItem.findUnique({
+          where: { id: itemId },
+          select: { hiddenAt: true, visibility: true, source: true, uploadedById: true, isPublicDomainWork: true, deleteAfter: true, ownerRemovedAt: true },
+        });
+        if (!item || item.hiddenAt) throw new GraphQLError('Library item not found.', { extensions: { code: 'NOT_FOUND' } });
+        if (isPrivateItem(item)) {
+          // Only the course teacher's own private recordings - and only into
+          // their own course (an admin editing another teacher's course
+          // cannot put anyone's private recording there).
+          const teacher = await lessonTeacher(prisma, lessonId);
+          if (!teacherOwnsPrivate(teacher, item) || (user!.role !== 'ADMIN' && item.uploadedById !== user!.id)) {
+            throw new GraphQLError('Library item not found.', { extensions: { code: 'NOT_FOUND' } });
+          }
+        } else if (!canUseInTeaching(user, item)) {
           throw new GraphQLError('This recording is under another teacher’s copyright - you can recommend its link to students, but not build it into your course.', {
             extensions: { code: 'FORBIDDEN' },
           });
