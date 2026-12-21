@@ -442,14 +442,21 @@ export default function EventsPage() {
             yet): the external section becomes the primary "Upcoming
             Events" list instead of the page looking empty/broken behind a
             "check back soon" wall. */}
-        {!loading && totalFound !== null && (
-          <p className="mb-6 text-sm text-gray-600" role="status" data-testid="events-found">
+        {/* The line stays while a new count loads (picking a city on the map
+            reloads it): if it disappeared, the map below jumped up and back,
+            which Safari showed as a white flash. */}
+        {!usingFallback && (loading || totalFound !== null) && (
+          <p className="mb-6 min-h-[1.25rem] text-sm text-gray-600" role="status" data-testid="events-found">
+            {loading || totalFound === null
+              ? `Counting events${citiesText ? ` in ${citiesText}` : ''}…`
+              : <>
             {totalFound === 0
               ? (hasActiveFilters ? 'No events found' : 'No upcoming events')
               : `${totalFound.toLocaleString('en')} ${totalFound === 1 ? 'event' : 'events'} ${hasActiveFilters ? 'found' : 'coming up'}`}
             {search && totalFound > 0 ? ` for “${search}”` : ''}
             {citiesText ? ` in ${citiesText}` : ''}
             {view === 'list' && totalFound > events.length + externalEvents.length ? ` · showing ${(events.length + externalEvents.length).toLocaleString('en')}` : ''}
+              </>}
           </p>
         )}
 

@@ -13,11 +13,12 @@ const CITIES = [
   { key: 'de-chemnitz', name: 'Chemnitz', country: 'DE', latitude: 50.83, longitude: 12.92, count: 3, cities: ['Chemnitz'] },
 ];
 
-async function mockEvents(page: Page, sent: any[]) {
+async function mockEvents(page: Page, sent: any[], delayMs = 0) {
   await page.route('**/graphql', async (route) => {
     const body = route.request().postDataJSON();
     sent.push(body);
     const op = body?.operationName;
+    if (delayMs && op === 'GetEvents' && body?.variables?.extFilter?.cities) await new Promise((resolve) => setTimeout(resolve, delayMs));
     const picked: string[] = body?.variables?.extFilter?.cities ?? [];
     const total = picked.length ? CITIES.filter((city) => picked.includes(city.name)).reduce((sum, city) => sum + city.count, 0) : 185;
     const data =
@@ -120,4 +121,21 @@ test.describe('on a phone', () => {
     await page.touchscreen.tap(target.x, target.y);
     await expect(page.getByTestId('events-city')).toHaveText(['Zwickau']);
   });
+});
+
+// Picking a city reloads the count; the map must not move meanwhile (the
+// count line used to vanish while loading, and Safari flashed the map).
+test('the map stays in place while a picked city reloads the count', async ({ page }) => {
+  await mockEvents(page, [], 1500);
+  await page.goto('/events');
+  await page.getByTestId('events-view-map').click();
+  const map = page.getByRole('group', { name: 'Map of events by city' });
+  await expect(page.getByTestId('events-map-city')).toHaveCount(4);
+  await expect(page.getByTestId('events-found')).toContainText('185 events');
+  const before = (await map.boundingBox())!;
+  await city(page, 'Hamburg').click();
+  await expect(page.getByTestId('events-found')).toHaveText('Counting events in Hamburg…');
+  expect((await map.boundingBox())!.y).toBe(before.y);
+  await expect(page.getByTestId('events-found')).toContainText('120 events found in Hamburg');
+  expect((await map.boundingBox())!.y).toBe(before.y);
 });

@@ -202,7 +202,9 @@ export function EventsMap({ cities, unplaced, selected, onSelect }: { cities: Ev
   const buttonClass = 'flex h-9 w-9 items-center justify-center rounded-lg border border-gray-300 bg-white text-gray-700 shadow-sm hover:bg-gray-50 disabled:opacity-40';
   return (
     <div data-testid="events-map" className="mx-auto w-full max-w-2xl">
-      <div ref={box} className="relative overflow-hidden rounded-xl border border-gray-200 bg-sky-50/60 [color-scheme:light]">
+      {/* No tap highlight or long-press callout: iPhone Safari grey-flashed
+          the whole map (it carries the touch handlers) on every tap. */}
+      <div ref={box} className="relative overflow-hidden rounded-xl border border-gray-200 bg-sky-50/60 [color-scheme:light] [-webkit-tap-highlight-color:transparent] [-webkit-touch-callout:none]">
         <svg
           ref={svg}
           viewBox={`${view.x} ${view.y} ${view.w} ${view.w * ASPECT}`}
