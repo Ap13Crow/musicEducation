@@ -139,3 +139,18 @@ test('the map stays in place while a picked city reloads the count', async ({ pa
   await expect(page.getByTestId('events-found')).toContainText('120 events found in Hamburg');
   expect((await map.boundingBox())!.y).toBe(before.y);
 });
+
+// Safari's Adaptive Dark Mode (27.3) recolours light pages; the map opts out
+// with "only light" so its colours cannot change when a city is picked.
+// Chromium has no such mode: this checks the opt-out, not Safari's painting.
+test('the map opts out of automatic dark recolouring, before and after a pick', async ({ page }) => {
+  await mockEvents(page, []);
+  await page.goto('/events');
+  await page.getByTestId('events-view-map').click();
+  const map = page.getByRole('group', { name: 'Map of events by city' });
+  const scheme = () => map.evaluate((element) => getComputedStyle(element).colorScheme.split(' ').sort().join(' '));
+  expect(await scheme()).toBe('light only');
+  await city(page, 'Hamburg').click();
+  await expect(page.getByTestId('events-city')).toHaveText(['Hamburg']);
+  expect(await scheme()).toBe('light only');
+});
